@@ -2744,11 +2744,21 @@ async function checkWorkbookRouteFromDrive() {
     }
 
     try {
-        const token = await requestDriveToken();
-        const result = await syncWorkbookInboxFrom(
-            () => loadAddressInboxFromDrive(token),
-            { allowStaleConfirmation: true },
-        );
+        let result;
+        if (globalThis.FMRStartup) {
+            const connection = globalThis.FMRRouteConnection;
+            if (!connection) throw Error("Google connection is not ready. Check Settings.");
+            result = await syncWorkbookInboxFrom(
+                async () => JSON.stringify(await connection.request("workbookInbox")),
+                { allowStaleConfirmation: true },
+            );
+        } else {
+            const token = await requestDriveToken();
+            result = await syncWorkbookInboxFrom(
+                () => loadAddressInboxFromDrive(token),
+                { allowStaleConfirmation: true },
+            );
+        }
 
         if (checkStatus) {
             if (result === "newer" || result === "pending") {
