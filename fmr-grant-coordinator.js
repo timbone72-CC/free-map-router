@@ -141,7 +141,7 @@ function createGrantCoordinator({ store, vault, authorization, allowedEmail, clo
                 result = await authorization.exchange(exchangeInput);
             } catch (e) {
                 // Known rejected exchanges cannot have returned a replacement credential.
-                if (e instanceof OAuthError && ["LOGIN_EXPIRED", "CREDENTIAL_UNAVAILABLE", "GOOGLE_RETRY_LATER"].includes(e.code)) {
+                if (e instanceof OAuthError && ["LOGIN_EXPIRED", "CREDENTIAL_UNAVAILABLE", "GOOGLE_RETRY_LATER", "ACCOUNT_NOT_ALLOWED"].includes(e.code)) {
                     await unlock(item);
                 }
                 throw e;
