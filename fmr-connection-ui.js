@@ -29,6 +29,9 @@
         DRIVE_TOKEN_REJECTED: "Google Drive rejected the connection. Check status in Settings.",
         DRIVE_UNAVAILABLE: "Google Drive is temporarily unavailable. Keep local work and retry.",
         CANDIDATE_DATA_DISABLED: "Shared Drive operations are not enabled on this candidate.",
+        HANDOFF_INVALID: "The workbook send has invalid or mismatched data. Nothing was sent.",
+        HANDOFF_PARTIAL: "Gig handoff saved, but the route order was not confirmed. Keep local work and verify before retrying.",
+        HANDOFF_UNCONFIRMED: "The workbook send could not be confirmed. Keep local work and verify before retrying.",
         CSRF_REQUIRED: "Check the connection status in Settings and retry.",
     });
     const fallback = MESSAGES.AUTH_UNAVAILABLE;
@@ -113,8 +116,8 @@
         }
         async function executePermanentRequest(kind, payload) {
             if (refreshing) await refreshing;
-            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work", optimize: "/optimize", workbookInbox: "/workbook-inbox" };
-            if (!Object.hasOwn(paths, kind) || (kind === "optimize" && payload === undefined) || (kind === "workbookInbox" && payload !== undefined)) throw Error("Unknown Google operation.");
+            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work", optimize: "/optimize", workbookInbox: "/workbook-inbox", routeOrder: "/api/drive/route-order", gigHandoff: "/api/drive/gig-handoff" };
+            if (!Object.hasOwn(paths, kind) || (["optimize", "routeOrder", "gigHandoff"].includes(kind) && payload === undefined) || (kind === "workbookInbox" && payload !== undefined)) throw Error("Unknown Google operation.");
             if (!online()) throw Error("Offline. Saved work stays on this device.");
             if (busy) throw Error("Google connection is being checked. Retry this action.");
             busy = true;
@@ -132,7 +135,7 @@
                     }
                     state = "connected"; email = data.email; csrf = data.csrfToken;
                 }
-                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf, kind === "optimize" ? 120000 : kind === "workbookInbox" ? 15000 : 30000);
+                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf, ["optimize", "routeOrder", "gigHandoff"].includes(kind) ? 120000 : kind === "workbookInbox" ? 15000 : 30000);
                 lastNotice = "";
                 return result;
             } catch (error) {
@@ -184,6 +187,21 @@
         return Object.freeze({ read, save, checkNewCorrections });
     }
 
+    function createWorkbookHandoff({ request } = {}) {
+        async function send(kind, payload, updatedAt, gigHandoffSaved) {
+            const result = await request(kind, payload);
+            if (result?.ok !== true || result.updatedAt !== updatedAt ||
+                result.routeOrderSaved !== (kind === "routeOrder") || result.gigHandoffSaved !== gigHandoffSaved) {
+                throw Error("The workbook send could not be confirmed. Keep local work and verify before retrying.");
+            }
+            return result;
+        }
+        return Object.freeze({
+            routeOrder: (routeOrder, gigHandoff) => send("routeOrder", { routeOrder, gigHandoff }, routeOrder.updatedAt, gigHandoff !== null),
+            gigHandoff: handoff => send("gigHandoff", handoff, handoff.updatedAt, true),
+        });
+    }
+
     function mount(root) {
         const doc = root.document;
         const panel = doc.getElementById("fmrConnectionPanel");
@@ -210,6 +228,7 @@
                 for (const button of [connect, reconnect, disconnect, check]) button.disabled = view.busy || !view.online;
             },
         });
+        root.FMRWorkbookHandoff = createWorkbookHandoff({ request: controller.permanentRequest });
         root.FMRRouteConnection = Object.freeze({ request: controller.permanentRequest, isConnected: controller.isConnected, subscribe: controller.subscribe });
         root.FMRPermanentRecords = createPermanentRecords({ request: controller.permanentRequest, crypto: root.crypto });
         connect.addEventListener("click", () => void controller.connect(false));
@@ -232,5 +251,5 @@
         return controller;
     }
 
-    return Object.freeze({ createConnection, createPermanentRecords, mount });
+    return Object.freeze({ createConnection, createPermanentRecords, createWorkbookHandoff, mount });
 });
