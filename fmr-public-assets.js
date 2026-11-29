@@ -18,7 +18,7 @@ const PUBLIC_FILES = Object.freeze([
     "route-work-controls.js", "planner-model.js", "route-plan-controls.js",
     "assumed-route-location.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
     "vendor/leaflet.css", "vendor/leaflet.js", "fmr-connection-ui.js",
-    "fmr-device-recovery.js", "fmr-startup.js", "work-item-planning-controls.js",
+    "fmr-device-recovery.js", "fmr-rolling-backup-ui.js", "fmr-startup.js", "work-item-planning-controls.js",
 ]);
 const FILES = new Map(PUBLIC_FILES.map(file => ["/" + file, file]));
 FILES.set("/", "index.html");
@@ -126,7 +126,7 @@ async function serveCandidateAsset(request, response) {
                         if (!PUBLIC_FILES.includes(asset) || !allowedQuery(asset, src.slice(asset.length))) throw Error("Unlisted candidate startup asset.");
                         return '<script type="application/json" data-fmr-src="' + src + '"></script>';
                     })
-                    .replace("</body>", '<script src="fmr-startup.js?v=1.0.0"></script>\n    </body>');
+                    .replace("</body>", '<script src="fmr-startup.js?v=1.1.0"></script>\n    </body>');
             }
             headers["content-security-policy"] = documentPolicy(html);
             content = Buffer.from(html);
