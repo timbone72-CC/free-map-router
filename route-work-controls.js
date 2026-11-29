@@ -164,6 +164,7 @@
     }
 
     function initialize() {
+        loadPlanningControls();
         document
             .getElementById("clearInspectorAdeJobs")
             ?.addEventListener("click", clearInspectorAdeJobs);
@@ -184,6 +185,6 @@
         }
     }
 
-    loadPlanningControls();
-    document.addEventListener("DOMContentLoaded", initialize, { once: true });
+    if (root.FMRStartup) root.FMRStartup.onReady(initialize);
+    else document.addEventListener("DOMContentLoaded", initialize, { once: true });
 })(typeof globalThis !== "undefined" ? globalThis : this);
