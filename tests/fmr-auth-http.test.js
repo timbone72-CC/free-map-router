@@ -32,7 +32,7 @@ function memory() {
         async remove(key) { rows.delete(key); },
     };
 }
-async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null) {
+async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null, backupOperations = null) {
     let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
@@ -58,7 +58,7 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
             const v = String(secrets.size + 1); secrets.set(v, structuredClone(g)); return v;
         } },
     });
-    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, limitStart: async () => { limits++; } });
+    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, backupOperations, limitStart: async () => { limits++; } });
     const server = http.createServer(createRequestHandler({
         candidateAuth, optimize: async () => { throw Error("live optimization called"); },
         readInbox: async () => { throw Error("live inbox called"); },
@@ -431,5 +431,132 @@ test("configured candidate denies live handoff sends", async t => {
     const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
     for (const path of ["/api/drive/route-order", "/api/drive/gig-handoff"]) {
         assert.equal((await f.post(path, {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
+    }
+});
+
+
+test("rolling backup HTTP operations use verified session and actual revision coordinator, including exact route clear", async t => {
+    const { createRollingBackupCoordinator } = require("../fmr-rolling-backup.js");
+    const { createBackup } = require("../backup.js");
+    const { normalizeStopList, normalizeHome } = require("../contract.js");
+    const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_BACKUP_NAME } = require("../google-drive.js");
+    const stops = normalizeStopList([{ id: "a", address: "100 Main St, Elk City, OK" }]);
+    const backup = JSON.parse(JSON.stringify(createBackup({ home: normalizeHome({ address: "Home, Cordell, OK" }),
+        stops, gigs: [], planning: [], routeIds: ["a"] })));
+    const p = backup.routes.activePlan, d = p.days.find(day => day.dayId === p.activeDayId);
+    const target = { planId: p.planId, planRevision: p.revision, dayId: d.dayId, dayRevision: d.revision, slot: "google" };
+    const op = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+    let row = null, revision = 0, fileVersion = 1, writes = 0, reads = 0, uncertain = false;
+    let contents = JSON.stringify(backup);
+    const store = {
+        async read() { return structuredClone(row); },
+        async compareAndSet(expected, state) {
+            if ((row?.version ?? null) !== expected) return false;
+            row = { version: String(++revision), state: structuredClone(state) };
+            return true;
+        },
+    };
+    const meta = () => ({ id: "backup-file", name: DRIVE_BACKUP_NAME, mimeType: "application/json",
+        parents: [WORKBOOK_FOLDER_ID], trashed: false, version: String(fileVersion), size: String(Buffer.byteLength(contents)) });
+    const coordinator = createRollingBackupCoordinator({ fileId: "backup-file", store,
+        fetchImpl: async (url, options) => {
+            reads++;
+            assert.equal(options.headers.authorization, "Bearer not-browser-access");
+            const u = new URL(url);
+            assert.equal(u.origin, "https://www.googleapis.com");
+            if (u.pathname === "/drive/v3/files/" + WORKBOOK_FOLDER_ID) return Response.json({
+                id: WORKBOOK_FOLDER_ID, name: DRIVE_FOLDER_NAME, mimeType: "application/vnd.google-apps.folder", trashed: false,
+            });
+            if (u.pathname === "/drive/v3/files") return Response.json({ files: [meta()] });
+            assert.ok(u.pathname.endsWith("/backup-file"));
+            if (options.method === "PATCH") {
+                writes++;
+                assert.ok(row.state.pending);
+                contents = options.body; fileVersion++;
+                if (uncertain) throw Error("provider response lost");
+                return Response.json(meta());
+            }
+            return u.searchParams.get("alt") === "media" ? new Response(contents) : Response.json(meta());
+        },
+    });
+    await coordinator.initialize("not-browser-access", { confirmedQuiescent: true });
+    const f = await fixture(t, null, null, null, null, coordinator);
+    const path = "/api/drive/backup", clearPath = path + "/clear";
+    const input = { expectedRevision: 1, operationId: op(1), deviceLabel: "Laptop", backup };
+    const before = reads;
+    assert.equal((await f.request(path, { headers: { authorization: "Bearer old" } })).status, 401);
+    assert.equal((await f.post(path, input)).status, 401);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    assert.equal((await f.post(path, input, { cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal((await f.post(path, input, { ...headers, origin: "https://evil.example" })).status, 403);
+    assert.equal((await f.request(path, { headers: { ...headers, "sec-fetch-site": "cross-site" } })).status, 403);
+    assert.equal((await f.request(path + "?fileId=other", { headers })).status, 400);
+    assert.equal((await f.request(clearPath, { headers })).status, 405);
+    assert.equal((await f.post(path, { ...input, fileId: "other" }, headers)).body.code, "BACKUP_INVALID");
+    assert.equal((await f.post(clearPath, { expectedRevision: 1, operationId: op(2), deviceLabel: "Phone", target: {} }, headers)).body.code, "BACKUP_INVALID");
+    assert.equal((await f.post(path + "/initialize", {}, headers)).status, 404);
+    assert.equal((await f.post(path + "/reconcile", {}, headers)).status, 404);
+    assert.equal(reads, before);
+    assert.equal(writes, 0);
+    const first = await f.request(path, { headers });
+    assert.equal(first.body.revision, 1);
+    assert.equal(first.headers["cache-control"], "no-store");
+    assert.deepEqual(JSON.parse(first.body.contents), backup);
+    assert.equal(first.body.digest, createHash("sha256").update(first.body.contents).digest("hex"));
+    const saved = await f.post(path, input, headers);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.revision, 2);
+    assert.deepEqual((await f.post(path, input, headers)).body, saved.body);
+    assert.equal(writes, 1);
+    const cleared = await f.post(clearPath, { expectedRevision: 2, operationId: op(2), deviceLabel: "Phone", target }, headers);
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.revision, 3);
+    const current = await f.request(path, { headers });
+    const actual = JSON.parse(current.body.contents);
+    assert.deepEqual(actual.stops, backup.stops);
+    assert.deepEqual(actual.home, backup.home);
+    assert.ok(!actual.routes.activePlan.days[0].google?.routeIds.length);
+    assert.equal(current.body.deviceLabel, "Phone");
+    assert.equal((await f.post(path, { ...input, operationId: op(3) }, headers)).body.code, "BACKUP_STALE");
+    uncertain = true;
+    assert.equal((await f.post(path, { ...input, expectedRevision: 3, operationId: op(4) }, headers)).body.code, "BACKUP_RECOVERY_REQUIRED");
+    assert.equal((await f.request(path, { headers })).body.code, "BACKUP_RECOVERY_REQUIRED");
+    assert.doesNotMatch(JSON.stringify([first, saved, cleared, current]), /not-browser-access|not-browser-refresh|backup-file|requestDigest|pendingOperation/);
+    await f.post("/auth/disconnect", {}, headers);
+    assert.equal((await f.request(path, { headers })).status, 401);
+    assert.equal(writes, 3);
+});
+
+test("rolling backup HTTP rejects unverified receipts and configured candidate denies live backup", async t => {
+    const f = await fixture(t, null, null, null, null, {
+        async read() { return { revision: 1, digest: "a".repeat(64), deviceLabel: "Phone",
+            updatedAt: "2026-11-29T12:00:00.000Z", contents: "{}", fileId: "private" }; },
+        async save() { throw Error("unexpected save"); },
+        async clear() { return { revision: 5, digest: "a".repeat(64), deviceLabel: "Phone",
+            updatedAt: "2026-11-29T12:00:00.000Z", operationId: "wrong" }; },
+    });
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    const read = await f.request("/api/drive/backup", { headers });
+    assert.equal(read.body.code, "BACKUP_UNCONFIRMED");
+    assert.doesNotMatch(read.raw, /private/);
+    const clear = await f.post("/api/drive/backup/clear", {
+        expectedRevision: 1, operationId: "00000000-0000-4000-8000-000000000001", deviceLabel: "Phone",
+        target: { planId: "plan", planRevision: 1, dayId: "day", dayRevision: 1, slot: "google" },
+    }, headers);
+    assert.equal(clear.body.code, "BACKUP_UNCONFIRMED");
+    const disabled = await fixture(t);
+    const loggedIn = await disabled.finish(await disabled.start());
+    const disabledCookie = loggedIn.headers["set-cookie"][1].split(";")[0];
+    const s = await disabled.request("/auth/status", { headers: { cookie: disabledCookie } });
+    const h = { cookie: disabledCookie, "x-fmr-csrf": s.body.csrfToken };
+    assert.equal((await disabled.request("/api/drive/backup", { headers: h })).body.code, "CANDIDATE_DATA_DISABLED");
+    for (const path of ["/api/drive/backup", "/api/drive/backup/clear"]) {
+        assert.equal((await disabled.post(path, {}, h)).body.code, "CANDIDATE_DATA_DISABLED");
     }
 });
