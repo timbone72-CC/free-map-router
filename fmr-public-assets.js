@@ -17,7 +17,7 @@ const PUBLIC_FILES = Object.freeze([
     "manual-gigs.js", "work-item-planning-runtime.js", "gig-handoff-ui.js",
     "route-work-controls.js", "planner-model.js", "route-plan-controls.js",
     "assumed-route-location.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
-    "vendor/leaflet.css", "vendor/leaflet.js",
+    "vendor/leaflet.css", "vendor/leaflet.js", "fmr-connection-ui.js",
 ]);
 const FILES = new Map(PUBLIC_FILES.map(file => ["/" + file, file]));
 FILES.set("/", "index.html");
@@ -27,6 +27,22 @@ const TYPES = Object.freeze({
     ".css": "text/css; charset=utf-8",
 });
 const HOST = new URL(ORIGINS.candidate).host;
+const SETTINGS_MARKER = "<h2>Settings</h2>";
+const CONNECTION_PANEL = `
+            <section id="fmrConnectionPanel" aria-labelledby="fmrConnectionHeading">
+                <h3 id="fmrConnectionHeading">Google Connection</h3>
+                <p id="fmrConnectionStatus" role="status" aria-live="polite">Connection not verified</p>
+                <div class="btnRow">
+                    <button id="fmrConnectionConnect" class="btn btnSmall" type="button" hidden disabled>Connect</button>
+                    <button id="fmrConnectionReconnect" class="btn btnSmall" type="button" hidden disabled>Reconnect</button>
+                    <button id="fmrConnectionDisconnect" class="btn btnSmall" type="button" hidden disabled>Disconnect this device</button>
+                    <button id="fmrConnectionCheck" class="btn btnSmall" type="button" disabled>Check status</button>
+                </div>
+                <p id="fmrConnectionNotice" class="tiny muted" role="status" aria-live="polite"></p>
+                <p class="tiny muted">Reconnect only when Google requires renewed permission. Disconnect affects this device only. Saved work is unchanged.</p>
+                <p class="tiny muted">Candidate: Google business operations are not enabled yet.</p>
+            </section>
+            <hr />`;
 const GIS_TAG = '<script src="https://accounts.google.com/gsi/client" async></script>';
 
 function documentPolicy(html) {
@@ -95,12 +111,11 @@ async function serveCandidateAsset(request, response) {
         const headers = { "content-type": TYPES[path.extname(file)] };
         if (file.endsWith(".html")) {
             let html = content.toString("utf8");
-            // Candidate has no legacy browser OAuth. The permanent account UI is
-            // integrated later; leave the live GitHub Pages index untouched.
+            // Same-origin account controls are delivered only by candidate hosting.
             if (file === "index.html") {
-                if (html.includes(GIS_TAG)) html = html.replace(GIS_TAG, "");
-                // Until the account integration batch, local-only candidate UI
-                // must not acquire browser Google credentials or contact live APIs.
+                if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
+                html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
+                    .replace("</body>", '<script src="fmr-connection-ui.js?v=1.0.0"></script>\n    </body>');
             }
             headers["content-security-policy"] = documentPolicy(html);
             content = Buffer.from(html);
