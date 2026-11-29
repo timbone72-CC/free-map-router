@@ -59,7 +59,7 @@ function defaultVerifier() {
 
 function createGoogleAuthorization({ environment, allowedEmail, readClientSecret,
     fetchImpl = globalThis.fetch, verifyIdentity, clock = Date.now } = {}) {
-    const origin = ORIGINS[environment];
+    const origin = Object.hasOwn(ORIGINS, environment) ? ORIGINS[environment] : null;
     const approved = String(allowedEmail ?? "").trim().toLowerCase();
     if (!origin || !approved || typeof readClientSecret !== "function" || typeof fetchImpl !== "function") {
         throw new Error("Google authorization configuration is incomplete.");
@@ -165,7 +165,7 @@ function defaultSecretRequest() {
 }
 
 function createCredentialVault({ environment, clientSecretVersion, request } = {}) {
-    if (!ORIGINS[environment] || !VERSION.test(clientSecretVersion ?? "")) {
+    if (!Object.hasOwn(ORIGINS, environment) || typeof clientSecretVersion !== "string" || !VERSION.test(clientSecretVersion)) {
         throw new Error("Credential vault configuration is incomplete.");
     }
     const send = request || defaultSecretRequest();
