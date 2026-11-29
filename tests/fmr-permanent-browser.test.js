@@ -1,0 +1,147 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { webcrypto, createHash } = require("node:crypto");
+const { createConnection, createPermanentRecords } = require("../fmr-connection-ui.js");
+const corrections = require("../address-corrections.js");
+const library = require("../manual-work-library.js");
+const date = new Date("2026-11-29T12:00:00Z");
+const hash = s => createHash("sha256").update(s).digest("hex");
+const csrf = "a".repeat(64);
+const record = (address, alias) => corrections.createCorrectionRecord([{ id: "a", address, addressAliases: [alias] }], date);
+function fixture() {
+    let online = true, connected = true, failed = false;
+    const files = {
+        corrections: JSON.stringify(corrections.createCorrectionRecord([], date)),
+        manualWork: JSON.stringify(library.emptyLibrary(date)),
+    };
+    const calls = [];
+    let navigation = 0, pause = null;
+    const controller = createConnection({
+        online: () => online, navigate: () => { navigation++; }, render() {},
+        request: async (url, options) => {
+            calls.push({ url, options });
+            assert.equal(options.credentials, "same-origin");
+            assert.equal(options.redirect, "error");
+            if (url === "/auth/status") return Response.json(connected
+                ? { connected: true, email: "company@example.com", csrfToken: csrf } : { connected: false });
+            const kind = url === "/api/drive/address-corrections" ? "corrections" :
+                url === "/api/drive/manual-work" ? "manualWork" : null;
+            assert.ok(kind, url);
+            if (!connected) return Response.json({ code: "SESSION_REQUIRED" }, { status: 401 });
+            if (options.method === "GET") return Response.json({ contents: files[kind] });
+            assert.equal(options.headers["x-fmr-csrf"], csrf);
+            const input = JSON.parse(options.body);
+            if (pause) await pause(kind);
+            if (failed || hash(files[kind]) !== input.expectedDigest) return Response.json({ code: "DRIVE_SAVE_STALE" }, { status: 409 });
+            const merged = kind === "corrections"
+                ? corrections.mergeCorrectionRecords(JSON.parse(files[kind]), input.record, date)
+                : library.mergeManualWorkLibraries(JSON.parse(files[kind]), input.record, date);
+            files[kind] = JSON.stringify(merged);
+            return Response.json({ contents: files[kind], digest: hash(files[kind]) });
+        },
+    });
+    const api = createPermanentRecords({ request: controller.permanentRequest, crypto: webcrypto });
+    return { api, controller, files, calls, offline: () => { online = false; },
+        disconnect: () => { connected = false; }, fail: () => { failed = true; },
+        navigation: () => navigation, pause: fn => { pause = fn; } };
+}
+const legacy = () => { assert.fail("legacy browser Google authorization called"); };
+function correctionOwner(f) {
+    const source = fs.readFileSync(path.join(__dirname, "../app.js"), "utf8");
+    const start = source.indexOf("async function loadPermanentAddressCorrections()");
+    const end = source.indexOf("async function sendDisplayedRouteOrderToWorkbook()", start);
+    assert.ok(start >= 0 && end > start);
+    const ctx = {
+        FMRStartup: {}, FMRPermanentRecords: f.api, ...corrections,
+        correctionObservedDigest: null, correctionWriteQueue: Promise.resolve(),
+        streetCorrectionRecord: corrections.createCorrectionRecord([], date),
+        currentDriveToken: legacy, requestDriveToken: legacy,
+        loadAddressCorrectionsFromDrive: legacy, saveAddressCorrectionsToDrive: legacy,
+        setAddressCorrectionStatus(message) { ctx.status = message; },
+        plannerFocusedStopId: null, renderJobsList() {}, renderRouteList() {},
+    };
+    vm.runInNewContext(source.slice(start, end), ctx);
+    return ctx;
+}
+test("existing correction owner uses one session, verifies saves, rejects stale edits without a fresh-digest resend", async () => {
+    const f = fixture(), owner = correctionOwner(f);
+    await owner.loadPermanentAddressCorrections();
+    const first = await owner.commitCorrectionDelta(record("100 Main St, Elk City, OK", "100 Mane St, Elk City, OK"));
+    assert.equal(first.corrections.length, 1);
+    assert.equal(owner.correctionObservedDigest, hash(f.files.corrections));
+    f.files.corrections = JSON.stringify(corrections.mergeCorrectionRecords(JSON.parse(f.files.corrections),
+        record("200 Main St, Elk City, OK", "200 Mane St, Elk City, OK"), date));
+    const prior = f.files.corrections;
+    const failed = await owner.commitCorrectionDelta(record("100 Maine St, Elk City, OK", "100 Mane St, Elk City, OK"));
+    assert.equal(failed, null);
+    assert.match(owner.status, /Another device changed/);
+    assert.equal(f.files.corrections, prior);
+    assert.equal(f.calls.filter(c => c.url === "/auth/status").length, 1);
+    assert.equal(f.calls.filter(c => c.options.method === "POST").length, 2);
+    assert.equal(f.navigation(), 0);
+});
+test("unobserved conflicting correction stops before POST; offline and expired session never prompt", async () => {
+    const f = fixture(), owner = correctionOwner(f);
+    f.files.corrections = JSON.stringify(record("100 Main St, Elk City, OK", "100 Mane St, Elk City, OK"));
+    assert.equal(await owner.commitCorrectionDelta(record("100 Maine St, Elk City, OK", "100 Mane St, Elk City, OK")), null);
+    assert.match(owner.status, /different shared correction/);
+    assert.equal(f.calls.filter(c => c.options.method === "POST").length, 0);
+    f.disconnect();
+    await assert.rejects(owner.loadPermanentAddressCorrections(), /Connect Google in Settings/);
+    f.offline();
+    const count = f.calls.length;
+    assert.equal(await owner.commitCorrectionDelta(record("200 Main St, Elk City, OK", "200 Mane St, Elk City, OK")), null);
+    assert.equal(f.calls.length, count);
+    assert.equal(f.navigation(), 0);
+});
+function libraryOwner(f, local) {
+    const source = fs.readFileSync(path.join(__dirname, "../manual-gigs.js"), "utf8");
+    const start = source.indexOf("    async function syncSessionManualWorkLibrary(");
+    const end = source.indexOf("    async function savePropertyPermanently(", start);
+    assert.ok(start >= 0 && end > start);
+    const map = new Map();
+    const localStorage = { getItem: k => map.get(k) ?? null, setItem: (k,v) => map.set(k, String(v)) };
+    library.writeManualWork(localStorage, local);
+    const ctx = {
+        root: { FMRStartup: {}, FMRPermanentRecords: f.api }, ...library,
+        localStorage, manualWorkLibrary: local, manualWorkSyncPromise: null, jobs: [],
+        requestDriveToken: legacy, loadManualWorkFromDrive: legacy, saveManualWorkToDrive: legacy,
+        persistManualWork(next) { ctx.manualWorkLibrary = library.writeManualWork(localStorage, next); },
+        writeJobs(next) { ctx.jobs = next; },
+        renderManualWorkList() {}, renderHomeDueSummary() {}, renderJobsList() {},
+        setManualWorkStatus(message) { ctx.status = message; },
+    };
+    vm.runInNewContext(source.slice(start, end), ctx);
+    return ctx;
+}
+test("existing library sync owner preserves an unsent schedule on failure and verifies it on explicit retry", async () => {
+    const f = fixture();
+    let local = library.upsertPropertyFromStop(library.emptyLibrary(date), { id: "a", address: "100 Main St, Elk City, OK" }, { now: date, idFactory: () => "property-1" });
+    local = library.upsertRepeatTemplate(local, "property-1", { source: "HNP", expectedPay: "18", recurrenceCount: 30, recurrenceUnit: "days", nextDueDate: "2026-12-01" }, { now: date, idFactory: () => "template-1" });
+    const owner = libraryOwner(f, local);
+    f.fail();
+    assert.equal((await owner.syncManualWorkLibrary("Saved")).saved, false);
+    assert.equal(library.readManualWork(owner.localStorage).templates[0].nextDueDate, "2026-12-01");
+    assert.equal(JSON.parse(f.files.manualWork).templates.length, 0);
+    // New successful request uses the original local record, not the failed response.
+    const retry = fixture();
+    owner.root.FMRPermanentRecords = retry.api;
+    assert.equal((await owner.syncManualWorkLibrary("Saved")).saved, true);
+    assert.equal(JSON.parse(retry.files.manualWork).templates[0].nextDueDate, "2026-12-01");
+    assert.equal(retry.navigation(), 0);
+});
+test("both permanent record actions serialize through the same session without competing sign-in prompts", async () => {
+    const f = fixture();
+    const [a,b] = await Promise.all([
+        f.api.read("corrections", corrections.parseCorrectionRecord),
+        f.api.read("manualWork", library.parseManualWorkRecord),
+    ]);
+    assert.equal(a.digest, hash(f.files.corrections));
+    assert.equal(b.digest, hash(f.files.manualWork));
+    assert.equal(f.calls.filter(c => c.url === "/auth/status").length, 1);
+    assert.equal(f.navigation(), 0);
+});
