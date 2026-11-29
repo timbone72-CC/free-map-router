@@ -100,6 +100,25 @@ function createGrantCoordinator({ store, vault, authorization, allowedEmail, clo
         return { ...binding(pointer), accessToken: cache.accessToken, expiresAt: cache.expiresAt };
     }
     return Object.freeze({
+        // Internal recovery only; caller must establish old worker quiescence before calling.
+        // Never infer quiescence from an expired timeout or accept an arbitrary latest version.
+        async recoverInterrupted({ operationId, secretVersion, confirmedQuiescent } = {}) {
+            const item = await read();
+            const pending = item.state.pending;
+            if (confirmedQuiescent !== true || !pending || pending.id !== operationId ||
+                pending.phase !== "running" || typeof secretVersion !== "string" || !VERSION.test(secretVersion)) throw recovery();
+            const grant = await vault.readGrant(secretVersion);
+            const old = item.state.active;
+            if (grant.operationId !== operationId || grant.email !== approved ||
+                (old && (grant.subject !== old.subject || (!item.state.reconnect && grant.generation !== old.generation))) ||
+                !ID.test(grant.generation)) throw recovery();
+            const next = { ...binding(grant), version: secretVersion };
+            const staged = await write(item, { ...item.state, pending: { ...pending, phase: "staged", next } });
+            if (staged.state.pending?.id !== operationId) throw busy();
+            const committed = await finalize(staged);
+            cache = null;
+            return binding(committed.state.active);
+        },
         async currentBinding() {
             const { state } = await ready();
             return state.active && !state.reconnect ? binding(state.active) : null;
@@ -113,7 +132,7 @@ function createGrantCoordinator({ store, vault, authorization, allowedEmail, clo
                 result = await authorization.exchange(exchangeInput);
             } catch (e) {
                 // Known rejected exchanges cannot have returned a replacement credential.
-                if (e instanceof OAuthError && ["LOGIN_EXPIRED", "ACCOUNT_NOT_ALLOWED", "IDENTITY_NOT_VERIFIED", "SCOPE_NOT_GRANTED", "CREDENTIAL_UNAVAILABLE"].includes(e.code)) {
+                if (e instanceof OAuthError && ["LOGIN_EXPIRED", "CREDENTIAL_UNAVAILABLE", "GOOGLE_RETRY_LATER"].includes(e.code)) {
                     await unlock(item);
                 }
                 throw e;
@@ -155,7 +174,7 @@ function createGrantCoordinator({ store, vault, authorization, allowedEmail, clo
                 if (e instanceof OAuthError && e.code === "REAUTHORIZATION_REQUIRED") {
                     cache = null;
                     await unlock(locked, true);
-                } else if (e instanceof OAuthError && e.code === "CREDENTIAL_UNAVAILABLE") {
+                } else if (e instanceof OAuthError && ["CREDENTIAL_UNAVAILABLE", "GOOGLE_RETRY_LATER"].includes(e.code)) {
                     await unlock(locked);
                 }
                 // Transport/unknown outcomes remain locked for explicit reconciliation.
