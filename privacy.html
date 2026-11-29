@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy | Free Map Router</title>
+  <style>
+    body { font: 16px/1.65 system-ui, sans-serif; color: #172534; background: #f4f7fa; margin: 0; }
+    main { max-width: 760px; margin: 2rem auto; padding: clamp(1rem, 4vw, 2.5rem); background: white; }
+    h1, h2 { line-height: 1.25; } h2 { margin-top: 1.8rem; font-size: 1.25rem; }
+    a { color: #075b86; } nav { border-bottom: 1px solid #d5dfe7; padding-bottom: 1rem; }
+    nav a { display: inline-block; margin-right: 1rem; }
+    footer { margin-top: 2rem; border-top: 1px solid #d5dfe7; padding-top: 1rem; font-size: .9rem; }
+  </style>
+</head>
+<body>
+<main>
+  <nav aria-label="Site navigation"><a href="about.html">About FMR</a> <a href="privacy.html">Privacy policy</a> <a href="terms.html">Terms of service</a></nav>
+  <h1>Privacy Policy</h1>
+  <p>Effective November 28, 2026</p>
+  <p>This policy describes how Free Map Router handles information for its authorized business users. FMR is a field-work planning and route-management application.</p>
+  <h2>Information accessed</h2>
+  <p>Google sign-in provides an identity credential containing account information, including the account email address and unique Google account identifier. The backend verifies the credential and checks the approved business account. FMR requests the Google Drive <code>drive.file</code> permission to access specific files used by the application. Its existing backend workbook reader uses a dedicated service account to read the designated workbook route inbox.</p>
+  <p>App records can include home and job addresses, map coordinates, work-order identifiers, labels, notes, manual jobs, pay and scheduling information, route orders, completion state, and address corrections. These records come from user entries or the connected business workbook. The application may also use device location when an operator explicitly requests a location feature and grants browser permission.</p>
+  <h2>How information is used and shared</h2>
+  <p>FMR uses account information for authentication and access control. Work and address data is used to display, plan, optimize and navigate routes, synchronize the application's designated business records, and support backup and recovery. Google Drive files are read or updated for these purposes through the approved application workflow. Route optimization sends the required addresses, coordinates and workday timing information to the Google Cloud backend and Google's routing and geocoding services.</p>
+  <p>Address searches and maps may use OpenStreetMap/Nominatim, Geoapify and USGS imagery services. Opening Google Maps sends the applicable navigation addresses or coordinates to Google Maps. These services receive the information needed to fulfill the requested lookup, map or route and operate under their respective privacy policies. Workbook handoffs share the relevant work records with the designated business workbook; downloaded backups or exports are under the operator's control.</p>
+  <p>FMR does not sell Google user data or use it for advertising, profiling for advertising, or unrelated purposes. Use and transfer of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements.</p>
+  <h2>Storage, security and retention</h2>
+  <p>Saved addresses, routes, work records and settings are kept in local browser storage. Designated business records and operator-requested backups can also be stored in the app's Free Map Router Google Drive folder. The current browser authorization implementation keeps Google identity and Drive access tokens in memory, rather than writing them to app backups or persistent browser storage. The app uses HTTPS and verifies approved account identity for its protected backend requests. Access is limited to the permissions and resources required by the supported workflows.</p>
+  <p>Local records and Drive copies remain until removed or replaced by authorized operators. Downloaded backups may remain separately on the devices or storage locations where they were saved. Infrastructure providers may retain operational or diagnostic logs according to their configuration and policies. FMR does not promise a fixed infrastructure-log retention period.</p>
+  <h2>Your choices and data deletion</h2>
+  <p>You can manage Google permissions through <a href="https://myaccount.google.com/connections">Google Account connections</a>. Revoking access prevents future authorized access but does not automatically erase local records, previously saved Drive files, workbook records or downloaded backups. To remove app data, use the relevant app deletion controls or manage the stored files through the authorized business account. Clearing browser site data also removes locally saved records; export any needed recovery backup before doing so. For assistance with access, correction, export or deletion of information, contact the support email below. Business records may need to be retained for applicable operational or legal obligations.</p>
+  <h2>Questions and changes</h2>
+  <p>Contact <a href="mailto:timbone72@gmail.com">timbone72@gmail.com</a> with privacy questions or requests. This policy will be updated when the application's data-handling practices materially change.</p>
+  <footer>Free Map Router &middot; Support: <a href="mailto:timbone72@gmail.com">timbone72@gmail.com</a></footer>
+</main>
+</body>
+</html>
