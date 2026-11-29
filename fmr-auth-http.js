@@ -1,7 +1,7 @@
 "use strict";
 
 const { timingSafeEqual } = require("node:crypto");
-const { DriveRecordError } = require("./fmr-drive-records.js");
+const { DriveRecordError, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
 const { createLoginTransactions, createFirestoreLoginStore, readLoginCookie, clearLoginCookie } = require("./fmr-login-transaction.js");
@@ -45,7 +45,7 @@ function checkOrigin(request, origin, write) {
         throw bad(403, "ORIGIN_NOT_ALLOWED", "Use Free Map Router from its authorized address.");
     }
 }
-async function body(request) {
+async function body(request, maxBytes = AUTH_MAX_BYTES) {
     if (!/^application\/json(?:\s*;|$)/i.test(String(request.headers["content-type"] ?? ""))) {
         throw bad(415, "JSON_REQUIRED", "Content-Type must be application/json.");
     }
@@ -53,7 +53,7 @@ async function body(request) {
     let size = 0;
     for await (const chunk of request) {
         size += chunk.length;
-        if (size > AUTH_MAX_BYTES) throw bad(413, "REQUEST_TOO_LARGE", "Request body is too large.");
+        if (size > maxBytes) throw bad(413, "REQUEST_TOO_LARGE", "Request body is too large.");
         chunks.push(chunk);
     }
     try {
@@ -119,12 +119,15 @@ const DRIVE_READ_PATHS = Object.freeze({
     "/api/drive/manual-work": "manualWork",
 });
 
-function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null } = {}) {
+function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null } = {}) {
     if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
         throw Error("Candidate authentication configuration is incomplete.");
     }
     if (businessReads && Object.values(DRIVE_READ_PATHS).some(name => typeof businessReads[name] !== "function")) {
         throw Error("Named business read handlers are incomplete.");
+    }
+    if (businessWrites && (!businessReads || Object.values(DRIVE_READ_PATHS).some(name => typeof businessWrites[name] !== "function"))) {
+        throw Error("Named business write handlers are incomplete.");
     }
     return async function handle(request, response, url) {
         // Candidate business reads require an explicitly supplied isolated provider.
@@ -199,18 +202,37 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                 return json(response, 200, { connected: false }, { "set-cookie": [cleared, clearLoginCookie()] });
             }
             if (Object.hasOwn(DRIVE_READ_PATHS, url.pathname)) {
-                requireMethod(request, "GET");
-                checkOrigin(request, origin, false);
+                const write = request.method === "POST";
+                if (!write) requireMethod(request, "GET");
+                checkOrigin(request, origin, write);
                 if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact named Drive operation.");
-                if (!businessReads) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                const handlers = write ? businessWrites : businessReads;
+                // The configured candidate supplies neither live reader nor writer.
+                if (!handlers) {
+                    if (write && businessReads) throw bad(405, "METHOD_NOT_ALLOWED", "Permanent record saves are not enabled.");
+                    throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                }
                 const token = readSessionCookie(request.headers.cookie);
                 if (!token) throw bad(401, "SESSION_REQUIRED", "Connect Google in Settings first.");
+                if (write && !same(request.headers["x-fmr-csrf"], sessionCsrfToken(token))) {
+                    throw bad(403, "CSRF_REQUIRED", "Refresh the connection status and try again.");
+                }
                 const grant = await grants.currentBinding();
                 const session = grant ? await sessions.authenticate(token, grant) : null;
                 if (!session) return json(response, 401, { ok: false, code: "SESSION_REQUIRED", message: "Connect Google in Settings first." }, { "set-cookie": clearSessionCookie() });
+                const input = write ? await body(request, DRIVE_MAX_BYTES) : undefined;
+                if (write && (Object.keys(input).length !== 2 || typeof input.expectedDigest !== "string" ||
+                    !/^[a-f0-9]{64}$/.test(input.expectedDigest) || !input.record || typeof input.record !== "object" || Array.isArray(input.record))) {
+                    throw bad(400, "INVALID_SAVE", "A record and its last observed digest are required.");
+                }
                 const access = await grants.access(grant);
-                const result = await businessReads[DRIVE_READ_PATHS[url.pathname]](access.accessToken);
-                if (!result || (result.contents !== null && typeof result.contents !== "string")) throw Error("Invalid read result.");
+                const handler = handlers[DRIVE_READ_PATHS[url.pathname]];
+                const result = write ? await handler(access.accessToken, input) : await handler(access.accessToken);
+                if (!result || (result.contents !== null && typeof result.contents !== "string")) throw Error("Invalid Drive result.");
+                if (write) {
+                    if (typeof result.contents !== "string" || !/^[a-f0-9]{64}$/.test(result.digest ?? "")) throw Error("Invalid save result.");
+                    return json(response, 200, { contents: result.contents, digest: result.digest });
+                }
                 return json(response, 200, { contents: result.contents });
             }
             if (["/optimize", "/workbook-inbox"].includes(url.pathname)) {

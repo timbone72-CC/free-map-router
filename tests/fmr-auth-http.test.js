@@ -32,7 +32,7 @@ function memory() {
         async remove(key) { rows.delete(key); },
     };
 }
-async function fixture(t, businessReads = null) {
+async function fixture(t, businessReads = null, businessWrites = null) {
     let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
@@ -58,7 +58,7 @@ async function fixture(t, businessReads = null) {
             const v = String(secrets.size + 1); secrets.set(v, structuredClone(g)); return v;
         } },
     });
-    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, limitStart: async () => { limits++; } });
+    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, limitStart: async () => { limits++; } });
     const server = http.createServer(createRequestHandler({
         candidateAuth, optimize: async () => { throw Error("live optimization called"); },
         readInbox: async () => { throw Error("live inbox called"); },
@@ -271,5 +271,57 @@ test("configured candidate without an isolated business reader rejects both name
     const cookie = callback.headers["set-cookie"][1].split(";")[0];
     for (const path of ["/api/drive/address-corrections", "/api/drive/manual-work"]) {
         assert.equal((await f.request(path, { headers: { cookie } })).body.code, "CANDIDATE_DATA_DISABLED");
+    }
+});
+
+
+test("permanent record save boundary rejects wrong origin, missing CSRF, stale sessions and malformed input", async t => {
+    const { createCorrectionRecord } = require("../address-corrections.js");
+    const { DriveRecordError } = require("../fmr-drive-records.js");
+    const record = createCorrectionRecord([], new Date("2026-11-29T12:00:00Z"));
+    const input = { record, expectedDigest: "a".repeat(64) };
+    let writes = 0, stale = false;
+    const reads = { corrections: async () => ({ contents: null }), manualWork: async () => ({ contents: null }) };
+    const write = async (token, actual) => {
+        writes++;
+        assert.equal(token, "not-browser-access");
+        assert.deepEqual(actual, input);
+        if (stale) throw new DriveRecordError(409, "DRIVE_SAVE_STALE", "Reload and review.");
+        const contents = JSON.stringify(actual.record);
+        return { contents, digest: createHash("sha256").update(contents).digest("hex") };
+    };
+    const f = await fixture(t, reads, { corrections: write, manualWork: write });
+    const path = "/api/drive/address-corrections";
+    assert.equal((await f.post(path, input, { authorization: "Bearer legacy" })).status, 401);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    assert.equal((await f.post(path, input, { ...headers, origin: "https://evil.example" })).status, 403);
+    assert.equal((await f.post(path, input, { cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal((await f.post(path + "?fileId=other", input, headers)).status, 400);
+    assert.equal((await f.post(path, { ...input, fileId: "other" }, headers)).body.code, "INVALID_SAVE");
+    assert.equal(writes, 0);
+    const saved = await f.post(path, input, headers);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(JSON.parse(saved.body.contents), record);
+    assert.equal(saved.body.digest, createHash("sha256").update(saved.body.contents).digest("hex"));
+    assert.doesNotMatch(saved.raw, /not-browser-access|not-browser-refresh/);
+    stale = true;
+    assert.equal((await f.post(path, input, headers)).body.code, "DRIVE_SAVE_STALE");
+    await f.post("/auth/disconnect", {}, headers);
+    assert.equal((await f.post(path, input, headers)).status, 401);
+    assert.equal(writes, 2);
+});
+
+test("configured candidate refuses permanent record writes even after verified login", async t => {
+    const f = await fixture(t);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    for (const path of ["/api/drive/address-corrections", "/api/drive/manual-work"]) {
+        const result = await f.post(path, { expectedDigest: "a".repeat(64), record: {} },
+            { cookie, "x-fmr-csrf": status.body.csrfToken });
+        assert.equal(result.body.code, "CANDIDATE_DATA_DISABLED");
     }
 });
