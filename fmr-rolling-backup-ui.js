@@ -155,12 +155,12 @@
             if(busy)return false;
             try {
                 const allowed=await readyForReplacement();
-                if(!allowed||busy)return false;
+                if(!allowed||busy||get().pending)return false;
                 busy=true;
                 let s=device(get());if(!s)return false;
                 const current=await api().read();
                 const parsed=await inspectSnapshot(current,crypto);
-                const warning=s.baseline?.revision===current.revision&&s.baseline.digest===current.digest?"":"\nThis device has not applied that revision. Review the shared backup before replacing it.";
+                const warning=s.baseline?.revision===current.revision&&s.baseline.digest===current.digest?"":"\nThis device has not applied that revision. Restore from Drive to review it, or explicitly replace it here. Replacing may bring back locally retained older routes.";
                 if(!confirm("Replace the shared backup from "+describe(current)+"?\n"+parsed.stops.length+" saved addresses. "+warning+"\nYour current local work will become the shared backup."))return false;
                 const record=capture();
                 const input={expectedRevision:current.revision,operationId:crypto.randomUUID(),deviceLabel:s.deviceLabel,backup:record};
@@ -176,7 +176,7 @@
             if(busy)return false;
             try{
                 const allowed=await readyForReplacement();
-                if(!allowed||busy)return false;
+                if(!allowed||busy||get().pending)return false;
                 busy=true;
                 const current=await api().read(),parsed=await inspectSnapshot(current,crypto);
                 const before=recovery.restoreBasis(storage);
@@ -195,14 +195,14 @@
             try{
                 let s=get(),record=capture();
                 if(s.pending){
-                    if(s.pending.phase==="prepared"&&localMatch(record,s.pending.request.target)&&s.pending.request.target.slot===slot){
+                    if(s.pending.phase==="prepared"&&same(currentTarget(record,s,slot),s.pending.request.target)){
                         if(clearLocal(slot)===false)throw Error("Local route clear not confirmed.");
                         if(capture().routes.activePlan?.days.find(d=>d.dayId===s.pending.request.target.dayId)?.[slot]?.routeIds.length)throw Error("Local route clear not confirmed.");
                         put(storage,{...s,pending:{...s.pending,phase:"ready"}});
-                        void resolvePending();return true;
+                        void resolvePending().catch(e=>report(e,routeStatus));return true;
                     }
                     routeStatus("A shared clear is pending. Review the backup or reconnect before clearing another route.");
-                    void resolvePending();return false;
+                    void resolvePending().catch(e=>report(e,routeStatus));return false;
                 }
                 const target=currentTarget(record,s,slot);
                 if(!target){
@@ -210,15 +210,16 @@
                     if(clearLocal(slot)===false)throw Error("Local route clear not confirmed.");
                     routeStatus("Route cleared locally. Shared backup unchanged (no matching verified route).");return true;
                 }
+                s=device(s);if(!s)return false;
                 // Persist exact shared target and operation ID BEFORE changing local route.
                 s=put(storage,{...s,pending:{phase:"prepared",request:{
                     expectedRevision:s.baseline.revision,operationId:crypto.randomUUID(),
-                    deviceLabel:s.deviceLabel||"This device",target,
+                    deviceLabel:s.deviceLabel,target,
                 }}});
                 if(clearLocal(slot)===false)throw Error("Local route clear not confirmed.");
                 if(capture().routes.activePlan?.days.find(d=>d.dayId===target.dayId)?.[slot]?.routeIds.length)throw Error("Local route clear not confirmed.");
                 put(storage,{...s,pending:{...s.pending,phase:"ready"}});
-                void resolvePending();return true;
+                void resolvePending().catch(e=>report(e,routeStatus));return true;
             }catch(e){report(e,routeStatus);return false;}
         }
         return Object.freeze({save,restore,clear,resume:()=>resolvePending(),state:get});
