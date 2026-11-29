@@ -84,7 +84,7 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
         const result = await f.request("/" + file + "?v=1.0");
         assert.equal(result.status, 200, file);
         assert.equal(result.body, fs.readFileSync(path.join(root, file), "utf8"), file);
-        assert.match(result.headers["content-type"], file.endsWith(".js") ? /javascript/ : /text\/css/);
+        assert.match(result.headers["content-type"], file.endsWith(".js") ? /javascript/ : file.endsWith(".css") ? /text\/css/ : file.endsWith(".svg") ? /image\/svg\+xml/ : /application\/manifest\+json/);
     }
     assert.equal((await f.request("/?update=1700000000000")).status, 200);
     assert.equal((await f.request("/index.html?update=1700000000000")).status, 200);
