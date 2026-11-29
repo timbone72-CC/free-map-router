@@ -1,6 +1,6 @@
 "use strict";
 
-const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_CORRECTIONS_NAME, DRIVE_ROUTE_ORDER_NAME } = require("./google-drive.js");
+const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_CORRECTIONS_NAME, DRIVE_ROUTE_ORDER_NAME, DRIVE_BACKUP_NAME } = require("./google-drive.js");
 const { DRIVE_GIG_HANDOFF_NAME, buildGigHandoff } = require("./gig-handoff.js");
 const { DRIVE_MANUAL_WORK_NAME } = require("./manual-work-drive.js");
 const { createHash, randomUUID } = require("node:crypto");
@@ -475,4 +475,17 @@ function createGovernedHandoffWriter({ fetchImpl, store, fileIds, clock = Date.n
         gigHandoff: (token,payload) => send("gigHandoff",token,payload), reconcile });
 }
 
-module.exports = { createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+// Internal fixed-file transport for the rolling backup coordinator. It does not
+// expose a caller-selected filename or a public generic Drive operation.
+function createRollingBackupTransport({ fetchImpl, parse } = {}) {
+    if (typeof parse !== "function") throw Error("Backup parser required.");
+    const transport = createTransport({ fetchImpl, types: Object.freeze({
+        backup: Object.freeze({ name: DRIVE_BACKUP_NAME, parse }),
+    }) });
+    return Object.freeze({
+        read: token => transport.read("backup", token),
+        update: (token, file, contents) => transport.update("backup", token, file, contents),
+    });
+}
+
+module.exports = { createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
