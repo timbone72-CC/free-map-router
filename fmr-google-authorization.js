@@ -89,6 +89,9 @@ function createGoogleAuthorization({ environment, allowedEmail, readClientSecret
                     isRefresh ? "Reconnect the approved Google account." : "Start Google sign-in again.");
             }
             if (body?.error === "invalid_client") fail("CREDENTIAL_UNAVAILABLE", "Google client configuration is unavailable.");
+            if (response.status === 429 || body?.error === "temporarily_unavailable") {
+                fail("GOOGLE_RETRY_LATER", "Google authorization is temporarily unavailable.");
+            }
             fail("GOOGLE_UNAVAILABLE", "Google authorization is temporarily unavailable.");
         }
         if (!credential(body?.access_token) || String(body.token_type ?? "").toLowerCase() !== "bearer" ||
@@ -185,11 +188,13 @@ function createCredentialVault({ environment, clientSecretVersion, request } = {
     function validateGrant(value) {
         if (value?.environment !== environment || !credential(value.subject) || value.subject.length > 255 ||
             !credential(value.email) || !credential(value.refreshToken) ||
-            typeof value.generation !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.generation)) {
+            typeof value.generation !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value.generation) ||
+            (value.operationId !== undefined && (typeof value.operationId !== "string" || !OPAQUE.test(value.operationId)))) {
             fail("CREDENTIAL_UNAVAILABLE", "Google credential binding is invalid.");
         }
         return { environment, subject: value.subject, email: value.email,
-            generation: value.generation, scope: validateScope(value.scope, true), refreshToken: value.refreshToken };
+            generation: value.generation, scope: validateScope(value.scope, true), refreshToken: value.refreshToken,
+            ...(value.operationId === undefined ? {} : { operationId: value.operationId }) };
     }
     return Object.freeze({
         async readClientSecret() {
