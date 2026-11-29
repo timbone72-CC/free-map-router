@@ -348,6 +348,7 @@ let editingJobId = null;
 let routeEditReturnStopId = null;
 let streetCorrectionRecord = createCorrectionRecord([], new Date(0));
 let correctionWriteQueue = Promise.resolve();
+let correctionObservedDigest = null;
 let formPinStatus = "unverified";
 let locationMap = null;
 let locationMarker = null;
@@ -1078,7 +1079,9 @@ async function removeSelectedStreetCorrection() {
         els.streetCorrectionManageStatus.textContent = saved
             ? "Street correction removed and synced. " +
                 effectiveStreetRules(streetCorrectionRecord).length + " remaining."
-            : "Could not sync the removal. The shared rule was not changed.";
+            : globalThis.FMRStartup
+                ? "Removal not confirmed. Reload shared corrections and review before retrying."
+                : "Could not sync the removal. The shared rule was not changed.";
     }
     if (!saved) button.disabled = false;
 }
@@ -1093,7 +1096,7 @@ async function manageStreetCorrections() {
     try {
         // Only the user-clicked manager may request interactive Drive consent.
         // Automatic workbook import still requires an existing token.
-        await requestDriveToken();
+        if (!globalThis.FMRStartup) await requestDriveToken();
         streetCorrectionRecord = await loadPermanentAddressCorrections();
         renderJobsList();
         renderRouteList();
@@ -2493,6 +2496,13 @@ if (els.closeStreetCorrectionManage) {
 }
 
 async function loadPermanentAddressCorrections() {
+    if (globalThis.FMRStartup) {
+        const api = globalThis.FMRPermanentRecords;
+        if (!api) throw Error("Google connection is not ready. Retry this action.");
+        const snapshot = await api.read("corrections", parseCorrectionRecord);
+        correctionObservedDigest = snapshot.digest;
+        return snapshot.record;
+    }
     const token = currentDriveToken();
     if (!token) {
         throw new Error(
@@ -2507,16 +2517,34 @@ async function loadPermanentAddressCorrections() {
 }
 
 function commitCorrectionDelta(localRecord) {
+    // Capture the version the operator actually saw, not a later queue's read.
+    const observedDigest = globalThis.FMRStartup ? correctionObservedDigest : null;
     const action = async () => {
         setAddressCorrectionStatus("Saving shared corrections to Google Drive…");
-        const token = await requestDriveToken();
-        const raw = await loadAddressCorrectionsFromDrive(token);
-        const remote = raw
-            ? parseCorrectionRecord(raw)
-            : createCorrectionRecord([], new Date(0));
-        const merged = mergeCorrectionRecords(remote, localRecord);
-        await saveAddressCorrectionsToDrive(token, merged);
-        streetCorrectionRecord = merged;
+        let savedRecord;
+        if (globalThis.FMRStartup) {
+            const api = globalThis.FMRPermanentRecords;
+            if (!api) throw Error("Google connection is not ready. Retry this action.");
+            let expected = observedDigest;
+            if (!expected) {
+                const current = await api.read("corrections", parseCorrectionRecord);
+                api.checkNewCorrections(current.record, localRecord);
+                expected = current.digest;
+            }
+            const verified = await api.save("corrections", localRecord, expected, parseCorrectionRecord);
+            correctionObservedDigest = verified.digest;
+            savedRecord = verified.record;
+        } else {
+            const token = await requestDriveToken();
+            const raw = await loadAddressCorrectionsFromDrive(token);
+            const remote = raw
+                ? parseCorrectionRecord(raw)
+                : createCorrectionRecord([], new Date(0));
+            const merged = mergeCorrectionRecords(remote, localRecord);
+            await saveAddressCorrectionsToDrive(token, merged);
+            savedRecord = merged;
+        }
+        streetCorrectionRecord = savedRecord;
         setAddressCorrectionStatus("Corrections saved in Google Drive for your devices.");
         const focusedStop = plannerFocusedStopId;
         renderJobsList();
@@ -2527,7 +2555,7 @@ function commitCorrectionDelta(localRecord) {
             ).find((card) => card.dataset.stopId === focusedStop);
             focusedCard?.scrollIntoView?.({ block: "nearest" });
         }
-        return merged;
+        return savedRecord;
     };
     // One device never overlaps its own correction writes.
     const pending = correctionWriteQueue.catch(() => {}).then(action);
