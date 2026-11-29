@@ -119,6 +119,15 @@ function createGrantCoordinator({ store, vault, authorization, allowedEmail, clo
             cache = null;
             return binding(committed.state.active);
         },
+        // If no recoverable version exists, a verified-quiescent operation can be
+        // abandoned only by requiring a fresh explicit reconnect, not by retrying blindly.
+        async abandonInterrupted({ operationId, confirmedQuiescent } = {}) {
+            const item = await read();
+            const pending = item.state.pending;
+            if (confirmedQuiescent !== true || !pending || pending.id !== operationId || pending.phase !== "running") throw recovery();
+            await unlock(item, true);
+            cache = null;
+        },
         async currentBinding() {
             const { state } = await ready();
             return state.active && !state.reconnect ? binding(state.active) : null;
@@ -144,7 +153,9 @@ function createGrantCoordinator({ store, vault, authorization, allowedEmail, clo
             if (!result.refreshToken) {
                 if (!old || item.state.reconnect) { await unlock(item); throw reconnect(); }
                 // Existing same-subject grant is retained, never overwritten with null.
-                const prior = await load(old);
+                let prior;
+                try { prior = await load(old); }
+                catch (e) { await unlock(item); throw e; }
                 if (prior.scope !== result.scope) { await unlock(item); throw error("SCOPE_NOT_GRANTED", "Google did not confirm the existing limited access."); }
                 await unlock(item);
                 cache = null;
