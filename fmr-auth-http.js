@@ -1,0 +1,221 @@
+"use strict";
+
+const { timingSafeEqual } = require("node:crypto");
+const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
+const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
+const { createLoginTransactions, createFirestoreLoginStore, readLoginCookie, clearLoginCookie } = require("./fmr-login-transaction.js");
+const { createSessionService, createFirestoreSessionStore, readSessionCookie, clearSessionCookie, sessionCsrfToken } = require("./fmr-server-session.js");
+
+const AUTH_MAX_BYTES = 16384;
+const AUTH_WINDOW_MS = 600000;
+const AUTH_START_LIMIT = 20;
+const BASE = "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_auth_limits/";
+
+class AuthHttpError extends Error {
+    constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+}
+const bad = (status, code, message) => new AuthHttpError(status, code, message);
+const HEADERS = Object.freeze({
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+});
+
+function json(response, status, payload, headers = {}) {
+    response.writeHead(status, { ...HEADERS, "content-type": "application/json; charset=utf-8", ...headers });
+    response.end(JSON.stringify(payload));
+}
+function redirect(response, cookies) {
+    response.writeHead(303, { ...HEADERS, location: "/", "set-cookie": cookies });
+    response.end();
+}
+function same(a, b) {
+    if (typeof a !== "string" || typeof b !== "string" || a.length !== 64 || b.length !== 64) return false;
+    const first = Buffer.from(a), second = Buffer.from(b);
+    return first.length === second.length && timingSafeEqual(first, second);
+}
+function checkOrigin(request, origin, write) {
+    const actual = request.headers.origin;
+    const site = request.headers["sec-fetch-site"];
+    if ((write ? actual !== origin : actual !== undefined && actual !== origin) ||
+        (site !== undefined && site !== "same-origin" && site !== "none")) {
+        throw bad(403, "ORIGIN_NOT_ALLOWED", "Use Free Map Router from its authorized address.");
+    }
+}
+async function body(request) {
+    if (!/^application\/json(?:\s*;|$)/i.test(String(request.headers["content-type"] ?? ""))) {
+        throw bad(415, "JSON_REQUIRED", "Content-Type must be application/json.");
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+        size += chunk.length;
+        if (size > AUTH_MAX_BYTES) throw bad(413, "REQUEST_TOO_LARGE", "Request body is too large.");
+        chunks.push(chunk);
+    }
+    try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw Error();
+        return parsed;
+    } catch { throw bad(400, "INVALID_JSON", "A valid JSON object is required."); }
+}
+function requireMethod(request, method) {
+    if (request.method !== method) throw bad(405, "METHOD_NOT_ALLOWED", "Request method is not allowed.");
+}
+function defaultRequest() {
+    const { GoogleAuth } = require("google-auth-library");
+    const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/datastore"] });
+    return async options => (await auth.request({ ...options, timeout: 10000, retry: false })).data;
+}
+function createLoginRateLimit({ environment, request, clock = Date.now } = {}) {
+    if (!["candidate", "production"].includes(environment)) throw Error("Rate limit environment is required.");
+    const url = BASE + environment;
+    const send = request || defaultRequest();
+    async function call(options, conflicts) {
+        try { return { data: await send(options) }; }
+        catch (e) {
+            if (conflicts.includes(e?.response?.data?.error?.status)) return null;
+            throw bad(503, "AUTH_UNAVAILABLE", "Google sign-in is temporarily unavailable.");
+        }
+    }
+    return async function reserveStart() {
+        for (let attempt = 0; attempt < 4; attempt++) {
+            const time = clock();
+            const window = Math.floor(time / AUTH_WINDOW_MS);
+            const previous = await call({ method: "GET", url }, ["NOT_FOUND"]);
+            const f = previous?.data?.fields;
+            const priorWindow = Number(f?.window?.integerValue);
+            const priorCount = Number(f?.count?.integerValue);
+            const version = previous?.data?.updateTime;
+            if (previous && (!Number.isSafeInteger(priorWindow) || priorWindow > window ||
+                !Number.isSafeInteger(priorCount) || priorCount < 1 || priorCount > AUTH_START_LIMIT ||
+                typeof version !== "string" || !version)) {
+                throw bad(503, "AUTH_UNAVAILABLE", "Google sign-in is temporarily unavailable.");
+            }
+            const count = previous && priorWindow === window ? priorCount : 0;
+            if (count >= AUTH_START_LIMIT) throw bad(429, "AUTH_RATE_LIMIT", "Too many sign-in attempts. Try again later.");
+            const condition = previous ? "currentDocument.updateTime=" + encodeURIComponent(version) : "currentDocument.exists=false";
+            const result = await call({ method: "PATCH", url: url + "?" + condition, data: { fields: {
+                window: { integerValue: String(window) }, count: { integerValue: String(count + 1) },
+            } } }, ["ALREADY_EXISTS", "FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]);
+            if (result) return;
+        }
+        throw bad(503, "AUTH_UNAVAILABLE", "Google sign-in is temporarily unavailable.");
+    };
+}
+
+const ERROR_STATUS = Object.freeze({
+    LOGIN_EXPIRED: 400, ACCOUNT_NOT_ALLOWED: 403, IDENTITY_NOT_VERIFIED: 401,
+    SCOPE_NOT_GRANTED: 403, REAUTHORIZATION_REQUIRED: 401,
+    GOOGLE_RETRY_LATER: 503, GOOGLE_UNAVAILABLE: 503, GOOGLE_RESPONSE_INVALID: 503,
+    CREDENTIAL_UNAVAILABLE: 503, CREDENTIAL_BUSY: 503, CREDENTIAL_RECOVERY_REQUIRED: 503,
+});
+
+function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } = {}) {
+    if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
+        throw Error("Candidate authentication configuration is incomplete.");
+    }
+    return async function handle(request, response, url) {
+        // The candidate has no legacy bearer-token fallback and no business-data endpoints.
+        const callback = url.pathname === "/auth/callback";
+        try {
+            if (request.headers.host !== new URL(origin).host) {
+                throw bad(403, "ORIGIN_NOT_ALLOWED", "Use the authorized candidate address.");
+            }
+            if (request.url.length > AUTH_MAX_BYTES) throw bad(413, "REQUEST_TOO_LARGE", "Request is too large.");
+            if (!callback && url.search) throw bad(400, "INVALID_REQUEST", "Unexpected query parameters.");
+            if (url.pathname === "/auth/start") {
+                requireMethod(request, "POST");
+                checkOrigin(request, origin, true);
+                const input = await body(request);
+                if (Object.keys(input).some(key => key !== "consent") ||
+                    (input.consent !== undefined && typeof input.consent !== "boolean")) {
+                    throw bad(400, "INVALID_REQUEST", "Invalid sign-in request.");
+                }
+                await limitStart();
+                const start = await login.begin({ consent: input.consent === true });
+                return json(response, 200, { url: start.url }, { "set-cookie": start.cookie });
+            }
+            if (callback) {
+                requireMethod(request, "GET");
+                const states = url.searchParams.getAll("state"), codes = url.searchParams.getAll("code"), errors = url.searchParams.getAll("error");
+                if (states.length !== 1 || !readLoginCookie(request.headers.cookie) ||
+                    !((codes.length === 1 && errors.length === 0) || (errors.length === 1 && codes.length === 0))) {
+                    throw bad(400, "LOGIN_EXPIRED", "Start Google sign-in again.");
+                }
+                const transaction = await login.consume({ state: states[0], cookieHeader: request.headers.cookie });
+                if (errors.length) throw bad(400, "LOGIN_CANCELLED", "Google sign-in was cancelled.");
+                const grant = await grants.connect({ code: codes[0], state: states[0], transaction });
+                // Prove the renewable grant before claiming connected; never send the access token.
+                await grants.access(grant);
+                const previous = readSessionCookie(request.headers.cookie);
+                if (previous) await sessions.revoke(previous);
+                const issued = await sessions.issue(grant);
+                return redirect(response, [clearLoginCookie(), issued.cookie]);
+            }
+            if (url.pathname === "/auth/status") {
+                requireMethod(request, "GET");
+                checkOrigin(request, origin, false);
+                const token = readSessionCookie(request.headers.cookie);
+                if (!token) return json(response, 200, { connected: false });
+                const grant = await grants.currentBinding();
+                const session = grant ? await sessions.authenticate(token, grant) : null;
+                if (!session) return json(response, 200, { connected: false }, { "set-cookie": clearSessionCookie() });
+                try { await grants.access(grant); }
+                catch (e) {
+                    if (e instanceof OAuthError && e.code === "REAUTHORIZATION_REQUIRED") {
+                        return json(response, 200, { connected: false }, { "set-cookie": clearSessionCookie() });
+                    }
+                    throw e;
+                }
+                return json(response, 200, { connected: true, email: session.email, expiresAt: session.expiresAt, csrfToken: session.csrfToken });
+            }
+            if (url.pathname === "/auth/disconnect") {
+                requireMethod(request, "POST");
+                checkOrigin(request, origin, true);
+                const input = await body(request);
+                if (Object.keys(input).length) throw bad(400, "INVALID_REQUEST", "Invalid disconnect request.");
+                const token = readSessionCookie(request.headers.cookie);
+                if (token && !same(request.headers["x-fmr-csrf"], sessionCsrfToken(token))) {
+                    throw bad(403, "CSRF_REQUIRED", "Refresh the connection status and try again.");
+                }
+                // Independent local disconnect does not revoke the shared Google grant.
+                const cleared = token ? await sessions.revoke(token) : clearSessionCookie();
+                return json(response, 200, { connected: false }, { "set-cookie": [cleared, clearLoginCookie()] });
+            }
+            if (["/optimize", "/workbook-inbox"].includes(url.pathname)) {
+                throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+            }
+            throw bad(404, "NOT_FOUND", "Route not found.");
+        } catch (e) {
+            const status = e instanceof AuthHttpError ? e.status : e instanceof OAuthError ? ERROR_STATUS[e.code] ?? 503 : 503;
+            const code = e instanceof AuthHttpError || e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code) ? e.code : "AUTH_UNAVAILABLE";
+            const message = e instanceof AuthHttpError || e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code) ? e.message : "Google connection is temporarily unavailable.";
+            const headers = { ...(callback ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
+            return json(response, status, { ok: false, code, message }, headers);
+        }
+    };
+}
+
+function createConfiguredCandidateAuth(env = process.env) {
+    const mode = env.FMR_AUTH_MODE ?? "legacy";
+    if (mode === "legacy") return null;
+    if (mode !== "candidate") throw Error("Unknown FMR authentication mode.");
+    const environment = "candidate";
+    const allowedEmail = String(env.FMR_ALLOWED_EMAIL ?? "").trim().toLowerCase();
+    // Do not enable real OAuth with the previously exposed credential version.
+    const clientSecretVersion = env.FMR_AUTH_CLIENT_SECRET_VERSION;
+    if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion) || clientSecretVersion === "1") {
+        throw Error("Candidate requires an explicitly configured replacement credential version.");
+    }
+    const vault = createCredentialVault({ environment, clientSecretVersion });
+    const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
+    const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
+    const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
+    const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
+    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, limitStart: createLoginRateLimit({ environment }) });
+}
+
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth };
