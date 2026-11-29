@@ -180,7 +180,50 @@
         return captureGigProperties({ touch: false });
     }
 
+    async function syncSessionManualWorkLibrary(successMessage) {
+        // Each invocation gets its own turn. Never coalesce an edit into an
+        // earlier request that captured a different library.
+        const previous = manualWorkSyncPromise;
+        const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
+            try {
+                const api = root.FMRPermanentRecords;
+                if (!api) throw Error("Google connection is not ready. Tap Sync Library to retry.");
+                const remote = await api.read("manualWork", parseManualWorkRecord);
+                const local = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
+                const baseline = JSON.stringify(manualWorkLibrary);
+                const storedBaseline = JSON.stringify(readManualWork(localStorage));
+                const result = await api.save("manualWork", local, remote.digest, parseManualWorkRecord);
+                const newer = JSON.stringify(manualWorkLibrary) !== baseline ||
+                    JSON.stringify(readManualWork(localStorage)) !== storedBaseline;
+                // A save result must not replace work edited while it was in flight.
+                const current = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
+                const verified = newer ? mergeManualWorkLibraries(result.record, current) : result.record;
+                const restored = restoreLibraryPropertiesToStops(verified, jobs);
+                if (restored.restoredCount > 0) writeJobs(restored.stops);
+                persistManualWork(verified);
+                renderManualWorkList();
+                renderHomeDueSummary();
+                renderJobsList();
+                if (newer) {
+                    setManualWorkStatus("Earlier changes saved. Newer changes remain on this device; Sync Library to verify them.");
+                    return { saved: false, restoredCount: restored.restoredCount };
+                }
+                if (successMessage) setManualWorkStatus(
+                    successMessage + (restored.restoredCount > 0 ? " Restored " + restored.restoredCount + " saved addresses from the library." : "")
+                );
+                return { saved: true, restoredCount: restored.restoredCount };
+            } catch (error) {
+                setManualWorkStatus((error?.message || "Shared library save not confirmed.") + " Local work kept; tap Sync Library to retry.");
+                return { saved: false, restoredCount: 0 };
+            }
+        });
+        manualWorkSyncPromise = pending;
+        try { return await pending; }
+        finally { if (manualWorkSyncPromise === pending) manualWorkSyncPromise = null; }
+    }
+
     async function syncManualWorkLibrary(successMessage) {
+        if (root.FMRStartup) return syncSessionManualWorkLibrary(successMessage);
         if (manualWorkSyncPromise) return manualWorkSyncPromise;
 
         manualWorkSyncPromise = (async () => {
