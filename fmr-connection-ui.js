@@ -16,6 +16,20 @@
         AUTH_RATE_LIMIT: "Too many sign-in attempts. Try again later.",
         AUTH_UNAVAILABLE: "Google connection is temporarily unavailable. Check status again.",
         CONNECTED: "Sign-in completed.",
+        SESSION_REQUIRED: "Connect Google in Settings, then retry.",
+        DRIVE_ACCESS_REQUIRED: "The approved Google account cannot access the shared file. Check Settings.",
+        DRIVE_SAVE_STALE: "Another device changed the shared record. Reload and review before saving again.",
+        DRIVE_SAVE_RECOVERY_REQUIRED: "A previous shared save needs verification. Keep local work and contact the administrator.",
+        DRIVE_SAVE_BUSY: "Another device is saving. Reload and retry.",
+        DRIVE_RECORD_NOT_VERIFIED: "The existing shared file could not be verified. No duplicate was created.",
+        DRIVE_RECORD_INVALID: "The shared record is invalid. No replacement was attempted.",
+        DRIVE_RECORD_DUPLICATE: "More than one shared file exists. No file was selected.",
+        DRIVE_RECORD_CHANGED: "The shared file changed during the read. Try again.",
+        DRIVE_RECORD_TOO_LARGE: "The shared file exceeds the supported size.",
+        DRIVE_TOKEN_REJECTED: "Google Drive rejected the connection. Check status in Settings.",
+        DRIVE_UNAVAILABLE: "Google Drive is temporarily unavailable. Keep local work and retry.",
+        CANDIDATE_DATA_DISABLED: "Shared Drive operations are not enabled on this candidate.",
+        CSRF_REQUIRED: "Check the connection status in Settings and retry.",
     });
     const fallback = MESSAGES.AUTH_UNAVAILABLE;
     function notice(code) { return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : fallback; }
@@ -84,7 +98,67 @@
                 lastNotice = notice(error?.code);
             } finally { busy = false; publish(); }
         }
-        return Object.freeze({ refresh, connect, disconnect, updateAvailability() { publish(); }, resume() { if (leaving) { leaving = false; busy = false; } return refresh(); } });
+        async function permanentRequest(kind, payload) {
+            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work" };
+            if (!Object.hasOwn(paths, kind)) throw Error("Unknown permanent record.");
+            if (!online()) throw Error("Offline. Saved work stays on this device.");
+            if (busy) throw Error("Google connection is being checked. Retry this action.");
+            busy = true;
+            publish();
+            try {
+                const data = await call("/auth/status");
+                if (data?.connected !== true || typeof data.email !== "string" || !data.email ||
+                    typeof data.csrfToken !== "string" || !/^[a-f0-9]{64}$/.test(data.csrfToken)) {
+                    state = data?.connected === false ? "disconnected" : "unknown";
+                    email = ""; csrf = "";
+                    throw Object.assign(Error("Connection not verified"), { code: state === "disconnected" ? "SESSION_REQUIRED" : "AUTH_UNAVAILABLE" });
+                }
+                state = "connected"; email = data.email; csrf = data.csrfToken;
+                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf);
+                lastNotice = "";
+                return result;
+            } catch (error) {
+                if (["SESSION_REQUIRED", "REAUTHORIZATION_REQUIRED"].includes(error?.code)) {
+                    state = "disconnected"; email = ""; csrf = "";
+                } else if (!Object.hasOwn(MESSAGES, error?.code ?? "") || error.code === "AUTH_UNAVAILABLE") {
+                    state = "unknown"; email = ""; csrf = "";
+                }
+                lastNotice = notice(error?.code);
+                throw Object.assign(Error(lastNotice), { code: error?.code });
+            } finally { busy = false; publish(); }
+        }
+        return Object.freeze({ refresh, connect, disconnect, permanentRequest, updateAvailability() { publish(); }, resume() { if (leaving) { leaving = false; busy = false; } return refresh(); } });
+    }
+
+    function createPermanentRecords({ request, crypto } = {}) {
+        async function digest(contents) {
+            const bytes = new TextEncoder().encode(contents);
+            const hash = await crypto.subtle.digest("SHA-256", bytes);
+            return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, "0")).join("");
+        }
+        async function read(kind, parse) {
+            const result = await request(kind);
+            if (typeof result?.contents !== "string") throw Error("The existing shared file could not be verified. No duplicate was created.");
+            return { record: parse(result.contents), digest: await digest(result.contents) };
+        }
+        async function save(kind, record, expectedDigest, parse) {
+            if (typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedDigest)) throw Error("Load the shared record before saving.");
+            const result = await request(kind, { expectedDigest, record });
+            if (typeof result?.contents !== "string" || result.digest !== await digest(result.contents)) throw Error("The shared save could not be verified. Keep local work and reload before retrying.");
+            return { record: parse(result.contents), digest: result.digest };
+        }
+        // Without an observed baseline, an address change may add a new key,
+        // but must never overwrite a different already-shared correction.
+        function checkNewCorrections(remote, local) {
+            const comparable = value => JSON.stringify(value);
+            for (const [field, key] of [["corrections", "originalAddressKey"], ["streetRules", "id"]]) {
+                const existing = new Map((remote[field] || []).map(row => [row[key], row]));
+                if ((local[field] || []).some(row => existing.has(row[key]) && comparable(existing.get(row[key])) !== comparable(row))) {
+                    throw Error("A different shared correction already exists. Open Manage Street Corrections, review, and repeat the edit.");
+                }
+            }
+        }
+        return Object.freeze({ read, save, checkNewCorrections });
     }
 
     function mount(root) {
@@ -113,6 +187,7 @@
                 for (const button of [connect, reconnect, disconnect, check]) button.disabled = view.busy || !view.online;
             },
         });
+        root.FMRPermanentRecords = createPermanentRecords({ request: controller.permanentRequest, crypto: root.crypto });
         connect.addEventListener("click", () => void controller.connect(false));
         reconnect.addEventListener("click", () => void controller.connect(true));
         disconnect.addEventListener("click", () => void controller.disconnect());
@@ -133,5 +208,5 @@
         return controller;
     }
 
-    return Object.freeze({ createConnection, mount });
+    return Object.freeze({ createConnection, createPermanentRecords, mount });
 });
