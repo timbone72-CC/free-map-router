@@ -140,3 +140,16 @@ test("Firestore adapter uses environment-specific fixed metadata and conditional
     const denied = createFirestoreGrantStore({ environment: "production", request: async () => { throw Error("secret details"); } });
     await assert.rejects(denied.read(), { code: "CREDENTIAL_UNAVAILABLE" });
 });
+
+test("unknown provider outcome cannot be stolen; explicit quiescent recovery requires new grant", async () => {
+    const f = fixture(), a = f.service(), g = await a.connect({});
+    f.authorization.refresh = async () => { throw new OAuthError("GOOGLE_UNAVAILABLE", "ambiguous"); };
+    await assert.rejects(a.access(g), { code: "GOOGLE_UNAVAILABLE" });
+    const state = (await f.store.read()).state;
+    await assert.rejects(a.abandonInterrupted({ operationId: state.pending.id }), { code: "CREDENTIAL_RECOVERY_REQUIRED" });
+    await a.abandonInterrupted({ operationId: state.pending.id, confirmedQuiescent: true });
+    assert.equal(await a.currentBinding(), null);
+    assert.equal((await f.store.read()).state.active.version, "1");
+    const next = await a.connect({});
+    assert.notEqual(next.generation, g.generation);
+});
