@@ -119,3 +119,57 @@ test("mount opens Settings for fixed callback fragment and clears it without per
     assert.equal(elements.get("fmrConnectionConnect").hidden, false);
     assert.equal(elements.get("fmrConnectionDisconnect").hidden, true);
 });
+
+
+test("rolling backup adapter shares the session, verifies exact digest and revision, never silently retries", async () => {
+    const { createRollingBackupConnection } = require("../fmr-connection-ui.js");
+    const { webcrypto, createHash } = require("node:crypto");
+    const hash = value => createHash("sha256").update(value).digest("hex");
+    const backup = { app: "free-map-router", backupVersion: 5, stops: [], routeIds: [] };
+    const contents = JSON.stringify(backup, null, 2);
+    const digest = hash(contents), updatedAt = "2026-11-29T12:00:00.000Z";
+    const operationId = "00000000-0000-4000-8000-000000000001";
+    const input = { expectedRevision: 3, operationId, deviceLabel: "Phone", backup };
+    const clear = { expectedRevision: 4, operationId: "00000000-0000-4000-8000-000000000002",
+        deviceLabel: "Phone", target: { planId: "p", planRevision: 1, dayId: "d", dayRevision: 1, slot: "google" } };
+    let online = true, fail = "", revision = 3;
+    const calls = [];
+    const controller = createConnection({ online: () => online, render() {}, navigate() { assert.fail("unexpected sign-in"); },
+        request: async (url, options) => {
+            calls.push({ url, options });
+            if (url === "/auth/status") return Response.json({ connected: true, email, csrfToken });
+            assert.equal(options.credentials, "same-origin");
+            assert.equal(options.headers.authorization, undefined);
+            if (options.method === "GET") return Response.json({ revision, digest: fail === "digest" ? "f".repeat(64) : digest,
+                deviceLabel: "Laptop", updatedAt, contents });
+            assert.equal(options.headers["x-fmr-csrf"], csrfToken);
+            const payload = JSON.parse(options.body);
+            if (fail === "stale") return Response.json({ code: "BACKUP_STALE" }, { status: 409 });
+            if (fail === "receipt") return Response.json({ revision: 99, digest, deviceLabel: "Phone", updatedAt, operationId });
+            revision++;
+            return Response.json({ revision, digest, deviceLabel: payload.deviceLabel, updatedAt, operationId: payload.operationId });
+        },
+    });
+    const api = createRollingBackupConnection({ request: controller.permanentRequest, crypto: webcrypto });
+    assert.equal((await api.read()).revision, 3);
+    assert.equal((await api.save(input)).revision, 4);
+    assert.equal((await api.clear(clear)).revision, 5);
+    assert.deepEqual(calls.map(x => x.url), ["/auth/status", "/api/drive/backup", "/api/drive/backup", "/api/drive/backup/clear"]);
+    assert.deepEqual(JSON.parse(calls[2].options.body), input);
+    assert.deepEqual(JSON.parse(calls[3].options.body), clear);
+    fail = "stale";
+    const count = calls.length;
+    await assert.rejects(api.save(input), { code: "BACKUP_STALE" });
+    assert.equal(calls.length, count + 1);
+    assert.equal(controller.isConnected(), true);
+    fail = "digest";
+    await assert.rejects(api.read(), { code: "BACKUP_UNCONFIRMED" });
+    fail = "receipt";
+    await assert.rejects(api.save(input), { code: "BACKUP_UNCONFIRMED" });
+    online = false;
+    const last = calls.length;
+    await assert.rejects(api.clear(clear), /Offline/);
+    assert.equal(calls.length, last);
+    assert.equal(input.expectedRevision, 3);
+    assert.equal(clear.expectedRevision, 4);
+});
