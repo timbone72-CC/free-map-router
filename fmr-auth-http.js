@@ -1,6 +1,7 @@
 "use strict";
 
 const { timingSafeEqual } = require("node:crypto");
+const { DriveRecordError } = require("./fmr-drive-records.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
 const { createLoginTransactions, createFirestoreLoginStore, readLoginCookie, clearLoginCookie } = require("./fmr-login-transaction.js");
@@ -113,12 +114,21 @@ const ERROR_STATUS = Object.freeze({
     CREDENTIAL_UNAVAILABLE: 503, CREDENTIAL_BUSY: 503, CREDENTIAL_RECOVERY_REQUIRED: 503,
 });
 
-function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } = {}) {
+const DRIVE_READ_PATHS = Object.freeze({
+    "/api/drive/address-corrections": "corrections",
+    "/api/drive/manual-work": "manualWork",
+});
+
+function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null } = {}) {
     if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
         throw Error("Candidate authentication configuration is incomplete.");
     }
+    if (businessReads && Object.values(DRIVE_READ_PATHS).some(name => typeof businessReads[name] !== "function")) {
+        throw Error("Named business read handlers are incomplete.");
+    }
     return async function handle(request, response, url) {
-        // The candidate has no legacy bearer-token fallback and no business-data endpoints.
+        // Candidate business reads require an explicitly supplied isolated provider.
+        // Configured Cloud Run candidates do not receive one yet; no live fallback.
         const callback = url.pathname === "/auth/callback";
         const browserCallback = callback && request.method === "GET" && String(request.headers.accept ?? "").includes("text/html");
         let consumed = false;
@@ -188,13 +198,28 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
                 const cleared = token ? await sessions.revoke(token) : clearSessionCookie();
                 return json(response, 200, { connected: false }, { "set-cookie": [cleared, clearLoginCookie()] });
             }
+            if (Object.hasOwn(DRIVE_READ_PATHS, url.pathname)) {
+                requireMethod(request, "GET");
+                checkOrigin(request, origin, false);
+                if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact named Drive operation.");
+                if (!businessReads) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                const token = readSessionCookie(request.headers.cookie);
+                if (!token) throw bad(401, "SESSION_REQUIRED", "Connect Google in Settings first.");
+                const grant = await grants.currentBinding();
+                const session = grant ? await sessions.authenticate(token, grant) : null;
+                if (!session) return json(response, 401, { ok: false, code: "SESSION_REQUIRED", message: "Connect Google in Settings first." }, { "set-cookie": clearSessionCookie() });
+                const access = await grants.access(grant);
+                const result = await businessReads[DRIVE_READ_PATHS[url.pathname]](access.accessToken);
+                if (!result || (result.contents !== null && typeof result.contents !== "string")) throw Error("Invalid read result.");
+                return json(response, 200, { contents: result.contents });
+            }
             if (["/optimize", "/workbook-inbox"].includes(url.pathname)) {
                 throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
             }
             throw bad(404, "NOT_FOUND", "Route not found.");
         } catch (e) {
-            const known = e instanceof AuthHttpError || (e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code));
-            const status = e instanceof AuthHttpError ? e.status : known ? ERROR_STATUS[e.code] : 503;
+            const known = e instanceof AuthHttpError || e instanceof DriveRecordError || (e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code));
+            const status = e instanceof AuthHttpError || e instanceof DriveRecordError ? e.status : known ? ERROR_STATUS[e.code] : 503;
             const code = known ? e.code : "AUTH_UNAVAILABLE";
             const message = known ? e.message : "Google connection is temporarily unavailable.";
             const headers = { ...(consumed ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
