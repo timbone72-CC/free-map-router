@@ -5,7 +5,7 @@ const { RouteContractError, buildBackendRequest, validateBackendResponse } = req
 const { WorkbookInboxError, MAX_INBOX_BYTES } = require("./workbook-inbox-reader.js");
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
-const { DriveRecordError, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
+const { DriveRecordError, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
 const { createLoginTransactions, createFirestoreLoginStore, readLoginCookie, clearLoginCookie } = require("./fmr-login-transaction.js");
@@ -123,7 +123,7 @@ const DRIVE_READ_PATHS = Object.freeze({
     "/api/drive/manual-work": "manualWork",
 });
 
-function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null, routeOperations = null } = {}) {
+function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null } = {}) {
     if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
         throw Error("Candidate authentication configuration is incomplete.");
     }
@@ -134,6 +134,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
         throw Error("Named business write handlers are incomplete.");
     }
     if (routeOperations && (typeof routeOperations.optimize !== "function" || typeof routeOperations.readInbox !== "function")) throw Error("Route operations are incomplete.");
+    if (handoffOperations && (typeof handoffOperations.routeOrder !== "function" || typeof handoffOperations.gigHandoff !== "function")) throw Error("Handoff operations are incomplete.");
     return async function handle(request, response, url) {
         // Candidate business reads require an explicitly supplied isolated provider.
         // Configured Cloud Run candidates do not receive one yet; no live fallback.
@@ -239,6 +240,31 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                     return json(response, 200, { contents: result.contents, digest: result.digest });
                 }
                 return json(response, 200, { contents: result.contents });
+            }
+            if (["/api/drive/route-order", "/api/drive/gig-handoff"].includes(url.pathname)) {
+                if (!handoffOperations) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                requireMethod(request, "POST");
+                checkOrigin(request, origin, true);
+                if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact workbook send operation.");
+                const token = readSessionCookie(request.headers.cookie);
+                if (!token) throw bad(401, "SESSION_REQUIRED", "Connect Google in Settings first.");
+                if (!same(request.headers["x-fmr-csrf"], sessionCsrfToken(token))) throw bad(403, "CSRF_REQUIRED", "Check connection status and retry.");
+                const grant = await grants.currentBinding();
+                const session = grant ? await sessions.authenticate(token, grant) : null;
+                if (!session) return json(response, 401, { ok: false, code: "SESSION_REQUIRED", message: "Connect Google in Settings first." }, { "set-cookie": clearSessionCookie() });
+                const input = await body(request, DRIVE_MAX_BYTES);
+                const kind = url.pathname === "/api/drive/route-order" ? "routeOrder" : "gigHandoff";
+                let entries;
+                try { entries = validateHandoff(kind, input); }
+                catch { throw bad(400, "HANDOFF_INVALID", "The workbook send has invalid or mismatched data. Nothing was sent."); }
+                const access = await grants.access(grant);
+                const result = await handoffOperations[kind](access.accessToken, input);
+                const expected = { ok: true, updatedAt: entries.at(-1).record.updatedAt,
+                    routeOrderSaved: kind === "routeOrder", gigHandoffSaved: entries.some(entry => entry.kind === "gigHandoff") };
+                if (!result || Object.keys(expected).some(key => result[key] !== expected[key])) {
+                    throw bad(503, "HANDOFF_UNCONFIRMED", "The workbook send could not be confirmed. Keep local work and verify before retrying.");
+                }
+                return json(response, 200, expected);
             }
             if (["/optimize", "/workbook-inbox"].includes(url.pathname)) {
                 // Configured candidate has no live or billable operations.

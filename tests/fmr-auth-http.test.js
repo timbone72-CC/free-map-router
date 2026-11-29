@@ -32,7 +32,7 @@ function memory() {
         async remove(key) { rows.delete(key); },
     };
 }
-async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null) {
+async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null) {
     let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
@@ -58,7 +58,7 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
             const v = String(secrets.size + 1); secrets.set(v, structuredClone(g)); return v;
         } },
     });
-    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, routeOperations, limitStart: async () => { limits++; } });
+    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, limitStart: async () => { limits++; } });
     const server = http.createServer(createRequestHandler({
         candidateAuth, optimize: async () => { throw Error("live optimization called"); },
         readInbox: async () => { throw Error("live inbox called"); },
@@ -372,4 +372,64 @@ test("unified route endpoints authorize cookie and CSRF, preserve inbox and vali
     assert.equal((await f.request("/workbook-inbox", { headers })).status, 401);
     assert.equal(read, 1);
     assert.equal(optimized, 2);
+});
+
+
+test("workbook handoff HTTP boundary requires current session, CSRF and exact validated same-send artifacts", async t => {
+    const { buildGigHandoff } = require("../gig-handoff.js");
+    const now = "2026-11-29T12:00:00.000Z";
+    const gigHandoff = buildGigHandoff([{ id: "GIG-A", stopId: "a", source: "HNP", updatedAt: now }], [{ id: "a", address: "100 Main St" }], now);
+    const routeOrder = { app: "free-map-router", routeOrderVersion: 2, routeScope: "active_day",
+        target: "InspectorADE Repeat Job Predictor - LIVE", updatedAt: now, routeSlot: "google",
+        optimizationStatus: "not_optimized", sourceUpdatedAt: null,
+        routePlan: { planId: "plan-a", planRevision: 1, dayId: "day-a", dayRevision: 1, dayNumber: 1, dayCount: 1, routeDate: "2026-11-29" },
+        stops: [{ stopNumber: 1, address: "100 Main St", orderIds: [], gigIds: ["GIG-A"] }] };
+    const payload = { routeOrder, gigHandoff };
+    let calls = 0;
+    const f = await fixture(t, null, null, null, {
+        async routeOrder(token, body) {
+            assert.equal(token, "not-browser-access");
+            assert.deepEqual(body, payload);
+            calls++;
+            return { ok: true, updatedAt: now, routeOrderSaved: true, gigHandoffSaved: true };
+        },
+        async gigHandoff(token, body) {
+            assert.equal(token, "not-browser-access");
+            assert.deepEqual(body, gigHandoff);
+            calls++;
+            return { ok: true, updatedAt: now, routeOrderSaved: false, gigHandoffSaved: true };
+        },
+    });
+    const routePath = "/api/drive/route-order", gigPath = "/api/drive/gig-handoff";
+    assert.equal((await f.post(routePath, payload)).status, 401);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    assert.equal((await f.post(gigPath, gigHandoff, { cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal((await f.post(routePath, payload, { ...headers, origin: "https://evil.example" })).status, 403);
+    assert.equal((await f.post(routePath + "?fileId=other", payload, headers)).status, 400);
+    assert.equal((await f.post(routePath, { routeOrder, gigHandoff: null }, headers)).body.code, "HANDOFF_INVALID");
+    assert.equal((await f.post(routePath, { routeOrder, gigHandoff: { ...gigHandoff, updatedAt: "2026-11-29T11:00:00.000Z" } }, headers)).status, 400);
+    assert.equal((await f.post(gigPath, { ...gigHandoff, fileId: "other" }, headers)).status, 400);
+    assert.equal(calls, 0);
+    const sent = await f.post(routePath, payload, headers);
+    assert.equal(sent.status, 200);
+    assert.deepEqual(sent.body, { ok: true, updatedAt: now, routeOrderSaved: true, gigHandoffSaved: true });
+    assert.doesNotMatch(sent.raw, /not-browser-access|not-browser-refresh/);
+    assert.equal((await f.post(gigPath, gigHandoff, headers)).status, 200);
+    await f.post("/auth/disconnect", {}, headers);
+    assert.equal((await f.post(routePath, payload, headers)).status, 401);
+    assert.equal(calls, 2);
+});
+
+test("configured candidate denies live handoff sends", async t => {
+    const f = await fixture(t);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    for (const path of ["/api/drive/route-order", "/api/drive/gig-handoff"]) {
+        assert.equal((await f.post(path, {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
+    }
 });
