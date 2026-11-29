@@ -1,6 +1,10 @@
 "use strict";
 
 const { timingSafeEqual } = require("node:crypto");
+const { RouteContractError, buildBackendRequest, validateBackendResponse } = require("./google-route-contract.js");
+const { WorkbookInboxError, MAX_INBOX_BYTES } = require("./workbook-inbox-reader.js");
+const { GoogleRouteProviderError } = require("./google-route-provider.js");
+const { parseAddressInbox } = require("./inbox.js");
 const { DriveRecordError, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
@@ -119,7 +123,7 @@ const DRIVE_READ_PATHS = Object.freeze({
     "/api/drive/manual-work": "manualWork",
 });
 
-function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null } = {}) {
+function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null, routeOperations = null } = {}) {
     if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
         throw Error("Candidate authentication configuration is incomplete.");
     }
@@ -129,6 +133,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
     if (businessWrites && (!businessReads || Object.values(DRIVE_READ_PATHS).some(name => typeof businessWrites[name] !== "function"))) {
         throw Error("Named business write handlers are incomplete.");
     }
+    if (routeOperations && (typeof routeOperations.optimize !== "function" || typeof routeOperations.readInbox !== "function")) throw Error("Route operations are incomplete.");
     return async function handle(request, response, url) {
         // Candidate business reads require an explicitly supplied isolated provider.
         // Configured Cloud Run candidates do not receive one yet; no live fallback.
@@ -236,10 +241,37 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                 return json(response, 200, { contents: result.contents });
             }
             if (["/optimize", "/workbook-inbox"].includes(url.pathname)) {
-                throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                // Configured candidate has no live or billable operations.
+                if (!routeOperations) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                const optimize = url.pathname === "/optimize";
+                requireMethod(request, optimize ? "POST" : "GET");
+                checkOrigin(request, origin, optimize);
+                if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact route operation.");
+                const token = readSessionCookie(request.headers.cookie);
+                if (!token) throw bad(401, "SESSION_REQUIRED", "Connect Google in Settings first.");
+                if (optimize && !same(request.headers["x-fmr-csrf"], sessionCsrfToken(token))) throw bad(403, "CSRF_REQUIRED", "Check connection status and retry.");
+                const grant = await grants.currentBinding();
+                const session = grant ? await sessions.authenticate(token, grant) : null;
+                if (!session) return json(response, 401, { ok: false, code: "SESSION_REQUIRED", message: "Connect Google in Settings first." }, { "set-cookie": clearSessionCookie() });
+                const input = optimize ? buildBackendRequest(await body(request, 256 * 1024)) : null;
+                await grants.access(grant);
+                // Keep the existing optimizer and read-only inbox service identity.
+                if (optimize) {
+                    const result = await routeOperations.optimize(input);
+                    validateBackendResponse(input, result);
+                    return json(response, 200, result);
+                }
+                const inbox = await routeOperations.readInbox();
+                const raw = JSON.stringify(inbox);
+                if (typeof raw !== "string" || Buffer.byteLength(raw) > MAX_INBOX_BYTES) throw bad(413, "WORKBOOK_INBOX_TOO_LARGE", "The workbook route inbox is too large.");
+                try { parseAddressInbox(raw); }
+                catch { throw bad(502, "WORKBOOK_INBOX_INVALID", "The workbook route inbox has an invalid structure."); }
+                return json(response, 200, inbox);
             }
             throw bad(404, "NOT_FOUND", "Route not found.");
         } catch (e) {
+            if (e instanceof RouteContractError) return json(response, e.code === "HOME_BY_CONFLICT" ? 422 : 400, { ok: false, code: e.code, message: e.message });
+            if (e instanceof WorkbookInboxError || e instanceof GoogleRouteProviderError) return json(response, e.statusCode, { ok: false, code: e.code, message: e.message });
             const known = e instanceof AuthHttpError || e instanceof DriveRecordError || (e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code));
             const status = e instanceof AuthHttpError || e instanceof DriveRecordError ? e.status : known ? ERROR_STATUS[e.code] : 503;
             const code = known ? e.code : "AUTH_UNAVAILABLE";
