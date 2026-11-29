@@ -39,3 +39,38 @@ test("gig sync reads current gigs and saved stops but never changes local gig st
     assert.match(uiSource, /saveGigHandoffToDrive\(token, handoff\)/);
     assert.doesNotMatch(uiSource, /writeGigs|applyGigEdit|deleteGig|setGigRouteMembership/);
 });
+
+
+test("existing Sync Gigs control uses unified handoff and reports success only after confirmation", async () => {
+    const vm = require("node:vm");
+    const { buildGigHandoff } = require("../gig-handoff.js");
+    const { createWorkbookHandoff } = require("../fmr-connection-ui.js");
+    const gigs = [{ id: "GIG-A", stopId: "a", source: "HNP", expectedPay: 25, updatedAt: "2026-11-29T12:00:00.000Z" }];
+    const stops = [{ id: "a", address: "100 Main St" }];
+    let fail = false, sent, ready;
+    const api = createWorkbookHandoff({ request: async (kind, record) => {
+        assert.equal(kind, "gigHandoff");
+        sent = record;
+        return { ok: true, updatedAt: record.updatedAt, routeOrderSaved: false, gigHandoffSaved: !fail };
+    } });
+    const button = { disabled: false, addEventListener() {} }, status = { textContent: "" };
+    const ctx = {
+        FMRStartup: { onReady(fn) { ready = fn; } },
+        FMRGigHandoff: { buildGigHandoff, saveGigHandoffToDrive() { assert.fail("legacy write"); } },
+        FMRManualGigs: { list: () => gigs },
+        FMRGoogleDrive: { requestDriveToken() { assert.fail("legacy sign in"); } },
+        FMRWorkbookHandoff: api,
+        jobs: stops, document: { getElementById: id => id === "syncGigsToWorkbook" ? button : status },
+    };
+    vm.runInNewContext(uiSource, ctx);
+    ready();
+    const result = await ctx.FMRGigHandoffUi.syncGigsToWorkbook();
+    assert.equal(result.gigs[0].gigId, "GIG-A");
+    assert.equal(sent.gigs[0].expectedPay, 25);
+    assert.match(status.textContent, /Synced 1 manual gig/);
+    fail = true;
+    assert.equal(await ctx.FMRGigHandoffUi.syncGigsToWorkbook(), null);
+    assert.match(status.textContent, /could not be confirmed/);
+    assert.equal(gigs[0].id, "GIG-A");
+    assert.equal(button.disabled, false);
+});
