@@ -56,6 +56,9 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
     assert.equal(res.headers["referrer-policy"], "no-referrer");
     assert.equal(res.headers["x-content-type-options"], "nosniff");
     assert.match(res.body, /id="settingsForm"/);
+    assert.match(res.body, /id="fmrConnectionPanel"/);
+    assert.match(res.body, /src="fmr-connection-ui.js\?v=1.0.0"/);
+    assert.doesNotMatch(fs.readFileSync(path.join(root, "index.html"), "utf8"), /fmrConnectionPanel/);
     assert.doesNotMatch(res.body, /accounts\.google\.com\/gsi\/client/);
     const policy = res.headers["content-security-policy"];
     const script = policy.split("; ").find(x => x.startsWith("script-src "));
