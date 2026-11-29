@@ -2361,30 +2361,45 @@ if (els.updateApp) {
 
 if (els.downloadBackup) {
     els.downloadBackup.addEventListener("click", () => {
-        const backup = createBackup({
-            home,
-            stops: jobs,
-            routeIds,
-            routes: routeHistory,
-        });
-        const blob = new Blob([JSON.stringify(backup, null, 2)], {
-            type: "application/json",
-        });
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = backupFilename();
-        link.click();
-        URL.revokeObjectURL(url);
-        if (els.backupStatus) {
-            els.backupStatus.textContent =
-                "Backup downloaded. Save that file in Google Drive.";
+        try {
+            let text, filename;
+            const device = document.getElementById("deviceRecoveryFile")?.checked;
+            if (device) {
+                if (!confirm("Finish pending saves and close other Free Map Router tabs before exporting this device's saved work. Continue?")) return;
+                const label = prompt("Name this device (for example Laptop, Primary phone or A16):");
+                if (label === null) return;
+                const api = globalThis.FMRDeviceRecovery;
+                if (!api) throw Error("Device recovery is unavailable. Update App and try again.");
+                text = api.create(localStorage, { deviceLabel: label });
+                filename = api.filename(api.inspect(text));
+            } else {
+                const backup = createBackup({ home, stops: jobs, routeIds, routes: routeHistory });
+                text = JSON.stringify(backup, null, 2);
+                filename = backupFilename();
+            }
+            const blob = new Blob([text], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = filename;
+            link.click();
+            URL.revokeObjectURL(url);
+            if (els.backupStatus) els.backupStatus.textContent = device
+                ? "Device recovery file requested for download. Verify the file saved; keep it private and keep the old site until migration is verified."
+                : "Backup downloaded. Save that file in Google Drive.";
+        } catch (error) {
+            if (els.backupStatus) els.backupStatus.textContent = error?.message || "Backup could not be downloaded.";
         }
     });
 }
 
 if (els.restoreBackup) {
     els.restoreBackup.addEventListener("click", () => {
+        if (document.getElementById("deviceRecoveryFile")?.checked) {
+            if (globalThis.FMRStartup) globalThis.FMRStartup.enterRecovery();
+            else if (els.backupStatus) els.backupStatus.textContent = "Restore this device recovery file only on the new hosting address. The old site remains your recovery copy.";
+            return;
+        }
         els.backupFile?.click();
     });
 }
@@ -3814,7 +3829,7 @@ function positionCurrentCompletionControl() {
     if (!button) return;
     const firstCard = document.querySelector("#routeList > li.plannerStopCard");
     const currentActions =
-        firstCard?.dataset.stopId === routeIds[0]
+        firstCard && firstCard.dataset.stopId === routeIds[0]
             ? firstCard.querySelector(".plannerCardActions")
             : null;
     const mapOnlyOnPhone =
