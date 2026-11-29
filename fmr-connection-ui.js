@@ -21,7 +21,7 @@
     function notice(code) { return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : fallback; }
 
     function createConnection({ request, navigate, online, render } = {}) {
-        let state = "unknown", email = "", csrf = "", busy = false, lastNotice = "";
+        let state = "unknown", email = "", csrf = "", busy = false, lastNotice = "", leaving = false;
         function publish(message = lastNotice) {
             lastNotice = message;
             render({ state, email, busy, message, online: online() });
@@ -60,15 +60,15 @@
         async function connect(consent = false) {
             if (busy || !online() || state === "unknown" || (state === "connected" && !consent)) return;
             busy = true; publish("Opening Google sign-in…");
-            let leaving = false;
+            leaving = false;
             try {
                 const data = await call("/auth/start", "POST", { consent: consent === true });
                 const url = new URL(data?.url);
                 if (url.origin !== "https://accounts.google.com" || url.pathname !== "/o/oauth2/v2/auth" ||
                     url.username || url.password || url.hash) throw Error("Invalid Google redirect");
-                navigate(url.href);
                 leaving = true;
-            } catch (error) { lastNotice = notice(error?.code); }
+                navigate(url.href);
+            } catch (error) { leaving = false; lastNotice = notice(error?.code); }
             finally { if (!leaving) { busy = false; publish(); } }
         }
         async function disconnect() {
@@ -84,7 +84,7 @@
                 lastNotice = notice(error?.code);
             } finally { busy = false; publish(); }
         }
-        return Object.freeze({ refresh, connect, disconnect, updateAvailability() { publish(); } });
+        return Object.freeze({ refresh, connect, disconnect, updateAvailability() { publish(); }, resume() { if (leaving) { leaving = false; busy = false; } return refresh(); } });
     }
 
     function mount(root) {
@@ -117,10 +117,9 @@
         reconnect.addEventListener("click", () => void controller.connect(true));
         disconnect.addEventListener("click", () => void controller.disconnect());
         check.addEventListener("click", () => void controller.refresh());
-        menu?.addEventListener("change", () => { if (menu.value === "settings") void controller.refresh(); });
         root.addEventListener("online", () => void controller.refresh());
         root.addEventListener("offline", () => controller.updateAvailability());
-        root.addEventListener("pageshow", event => { if (event.persisted) void controller.refresh(); });
+        root.addEventListener("pageshow", event => { if (event.persisted) void controller.resume(); });
         const fragment = /^#google-connection=([A-Z_]+)$/.exec(root.location.hash);
         if (fragment) {
             root.history.replaceState(null, "", root.location.pathname + root.location.search);
@@ -129,6 +128,7 @@
                 menu.dispatchEvent(new root.Event("change", { bubbles: true }));
             }
         }
+        menu?.addEventListener("change", () => { if (menu.value === "settings") void controller.refresh(); });
         void controller.refresh(fragment ? notice(fragment[1]) : "");
         return controller;
     }
