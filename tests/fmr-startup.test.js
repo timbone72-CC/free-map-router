@@ -1,0 +1,109 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { coordinate, LOCK, MARKER, mount, DEPENDENCIES } = require("../fmr-startup.js");
+const recovery = require("../fmr-device-recovery.js");
+const contract = require("../contract.js");
+
+function memory() {
+    const map = new Map();
+    return { getItem: k => map.get(k) ?? null, setItem: (k,v) => map.set(k, String(v)), removeItem: k => map.delete(k), map };
+}
+function lockManager() {
+    const held = new Set(), modes = [];
+    return { held, modes, async request(name, options, callback) {
+        assert.equal(name, LOCK);
+        assert.equal(options.ifAvailable, true);
+        modes.push(options.mode);
+        if ([...held].some(m => m.mode === "exclusive" || options.mode === "exclusive")) return callback(null);
+        const lock = { mode: options.mode };
+        held.add(lock);
+        try { return await callback(lock); }
+        finally { held.delete(lock); }
+    } };
+}
+function options(locks, storage, overrides = {}) {
+    return { locks, storage, recovery: false, start() { assert.fail("unexpected app start"); },
+        recover() { assert.fail("unexpected recovery"); }, unavailable() { assert.fail("unexpected busy"); },
+        failed(error) { assert.fail(error); }, retain: async () => {}, ...overrides };
+}
+const tick = () => new Promise(resolve => setImmediate(resolve));
+test("normal app holds shared lock until closed; recovery cannot start alongside it", async () => {
+    const locks = lockManager(), storage = memory();
+    let release, started = false, blocked = false, restored = false;
+    const first = coordinate(options(locks, storage, { start() { started = true; }, retain: () => new Promise(r => { release = r; }) }));
+    await tick();
+    assert.equal(started, true);
+    assert.equal(locks.held.size, 1);
+    await coordinate(options(locks, storage, { recovery: true, unavailable() { blocked = true; } }));
+    assert.equal(blocked, true);
+    release(); await first;
+    await coordinate(options(locks, storage, { recovery: true, recover(manual) { assert.equal(manual, true); restored = true; assert.equal([...locks.held][0].mode, "exclusive"); } }));
+    assert.equal(restored, true);
+});
+test("pending marker takes exclusive recovery before any app startup", async () => {
+    const locks = lockManager(), storage = memory();
+    storage.setItem(MARKER, "pending");
+    await coordinate(options(locks, storage, { recover(manual) {
+        assert.equal(manual, false);
+        assert.deepEqual([...locks.held].map(l => l.mode), ["exclusive"]);
+        storage.removeItem(MARKER);
+    } }));
+    assert.deepEqual(locks.modes, ["shared", "exclusive"]);
+    assert.equal(storage.getItem(MARKER), null);
+});
+test("partial startup failure retains its lock; unsupported browser never starts", async () => {
+    const locks = lockManager(), storage = memory();
+    let release, failed = false, blocked = false;
+    const first = coordinate(options(locks, storage, { start() { throw Error("partial startup"); },
+        failed(error) { assert.match(error.message, /partial/); failed = true; },
+        retain: () => new Promise(r => { release = r; }) }));
+    await tick();
+    assert.equal(failed, true);
+    await coordinate(options(locks, storage, { recovery: true, unavailable() { blocked = true; } }));
+    assert.equal(blocked, true);
+    release(); await first;
+    await coordinate(options(undefined, storage, { unavailable(message) { assert.match(message, /does not support/); } }));
+});
+function element() {
+    return { hidden: false, disabled: false, inert: false, style: { removeProperty() {} }, listeners: {},
+        addEventListener(type, fn) { this.listeners[type] = fn; }, appendChild(child) { this.child = child; }, click() { this.clicked = true; } };
+}
+test("actual recovery view loads only recovery dependencies, verifies file and confirmation before replacement", async () => {
+    const source = memory(), dest = memory(), locks = lockManager();
+    contract.writeStops(source, [{ id: "a", address: "100 Main St, Elk City, OK" }]);
+    const text = recovery.create(source, { deviceLabel: "A16", now: new Date("2026-11-29T12:00:00Z") });
+    const ids = ["fmrStartupPanel", "fmrStartupStatus", "fmrStartupRetry", "fmrLocalBackup", "backupFile", "restoreBackup", "downloadBackup", "fmrDeviceRecoveryChoice", "backupStatus"];
+    const nodes = Object.fromEntries(ids.map(id => [id, element()]));
+    const header = element(), main = element(), scripts = [];
+    let confirmed = false, reloads = 0;
+    const root = {
+        FMRDeviceRecovery: recovery, localStorage: dest, navigator: { locks },
+        location: { hash: "#device-recovery", pathname: "/", search: "", reload() { reloads++; } },
+        history: { replaceState() {} }, confirm: () => confirmed, addEventListener() {}, removeEventListener() {},
+        document: {
+            getElementById: id => nodes[id], querySelector: sel => sel === "header" ? header : main,
+            querySelectorAll: () => [...DEPENDENCIES, "app.js", "fmr-connection-ui.js"].map(name => ({ dataset: { fmrSrc: name + "?v=1" } })),
+            createElement: () => element(), head: { appendChild(script) { scripts.push(script.src); script.onload(); } },
+        },
+    };
+    mount(root);
+    await tick();
+    assert.deepEqual(scripts, DEPENDENCIES.map(x => x + "?v=1"));
+    assert.equal(main.inert, true);
+    assert.equal([...locks.held][0].mode, "exclusive");
+    assert.equal(nodes.fmrStartupPanel.child, nodes.fmrLocalBackup);
+    nodes.restoreBackup.listeners.click();
+    assert.equal(nodes.backupFile.clicked, true);
+    const file = { size: Buffer.byteLength(text), text: async () => text };
+    nodes.backupFile.files = [file];
+    await nodes.backupFile.listeners.change();
+    assert.equal(dest.map.size, 0);
+    confirmed = true;
+    await nodes.backupFile.listeners.change();
+    assert.equal(contract.readStops(dest).stops[0].id, "a");
+    assert.equal(nodes.restoreBackup.disabled, true);
+    assert.match(nodes.backupStatus.textContent, /Restored 1/);
+    nodes.fmrStartupRetry.onclick();
+    assert.equal(reloads, 1);
+});
