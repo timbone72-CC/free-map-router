@@ -182,3 +182,19 @@ test("distributed fixed-window start limit uses exact conditional metadata and r
     await b();
     assert.equal(doc.fields.count.integerValue, "1");
 });
+
+test("browser callback returns to Settings with fixed result and no sensitive query data", async t => {
+    const f = await fixture(t), s = await f.start();
+    const response = await f.request("/auth/callback?error=access_denied&state=" + s.state, {
+        headers: { cookie: s.cookie, accept: "text/html" },
+    });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.location, "/#google-connection=LOGIN_CANCELLED");
+    const next = await f.start();
+    const result = await f.request("/auth/callback?code=fixture-code&state=" + next.state, {
+        headers: { cookie: next.cookie, accept: "text/html" },
+    });
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.location, "/#google-connection=CONNECTED");
+    assert.doesNotMatch(result.headers.location, /fixture-code|state=/);
+});

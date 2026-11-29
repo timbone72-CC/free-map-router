@@ -27,8 +27,8 @@ function json(response, status, payload, headers = {}) {
     response.writeHead(status, { ...HEADERS, "content-type": "application/json; charset=utf-8", ...headers });
     response.end(JSON.stringify(payload));
 }
-function redirect(response, cookies) {
-    response.writeHead(303, { ...HEADERS, location: "/", "set-cookie": cookies });
+function redirect(response, cookies, location = "/") {
+    response.writeHead(303, { ...HEADERS, location, "set-cookie": cookies });
     response.end();
 }
 function same(a, b) {
@@ -120,6 +120,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
     return async function handle(request, response, url) {
         // The candidate has no legacy bearer-token fallback and no business-data endpoints.
         const callback = url.pathname === "/auth/callback";
+        const browserCallback = callback && request.method === "GET" && String(request.headers.accept ?? "").includes("text/html");
         let consumed = false;
         try {
             if (request.headers.host !== new URL(origin).host) {
@@ -155,7 +156,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
                 const previous = readSessionCookie(request.headers.cookie);
                 const issued = await sessions.issue(grant);
                 if (previous) await sessions.revoke(previous);
-                return redirect(response, [clearLoginCookie(), issued.cookie]);
+                return redirect(response, [clearLoginCookie(), issued.cookie], browserCallback ? "/#google-connection=CONNECTED" : "/");
             }
             if (url.pathname === "/auth/status") {
                 requireMethod(request, "GET");
@@ -197,6 +198,11 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
             const code = known ? e.code : "AUTH_UNAVAILABLE";
             const message = known ? e.message : "Google connection is temporarily unavailable.";
             const headers = { ...(consumed ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
+            if (browserCallback && consumed) {
+                // Only fixed application error codes cross the redirect, never provider content.
+                const result = /^[A-Z_]+$/.test(code) ? code : "AUTH_UNAVAILABLE";
+                return redirect(response, [clearLoginCookie()], "/#google-connection=" + result);
+            }
             return json(response, status, { ok: false, code, message }, headers);
         }
     };
