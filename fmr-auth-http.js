@@ -120,6 +120,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
     return async function handle(request, response, url) {
         // The candidate has no legacy bearer-token fallback and no business-data endpoints.
         const callback = url.pathname === "/auth/callback";
+        let consumed = false;
         try {
             if (request.headers.host !== new URL(origin).host) {
                 throw bad(403, "ORIGIN_NOT_ALLOWED", "Use the authorized candidate address.");
@@ -146,13 +147,14 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
                     throw bad(400, "LOGIN_EXPIRED", "Start Google sign-in again.");
                 }
                 const transaction = await login.consume({ state: states[0], cookieHeader: request.headers.cookie });
+                consumed = true;
                 if (errors.length) throw bad(400, "LOGIN_CANCELLED", "Google sign-in was cancelled.");
                 const grant = await grants.connect({ code: codes[0], state: states[0], transaction });
                 // Prove the renewable grant before claiming connected; never send the access token.
                 await grants.access(grant);
                 const previous = readSessionCookie(request.headers.cookie);
-                if (previous) await sessions.revoke(previous);
                 const issued = await sessions.issue(grant);
+                if (previous) await sessions.revoke(previous);
                 return redirect(response, [clearLoginCookie(), issued.cookie]);
             }
             if (url.pathname === "/auth/status") {
@@ -190,10 +192,11 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart } =
             }
             throw bad(404, "NOT_FOUND", "Route not found.");
         } catch (e) {
-            const status = e instanceof AuthHttpError ? e.status : e instanceof OAuthError ? ERROR_STATUS[e.code] ?? 503 : 503;
-            const code = e instanceof AuthHttpError || e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code) ? e.code : "AUTH_UNAVAILABLE";
-            const message = e instanceof AuthHttpError || e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code) ? e.message : "Google connection is temporarily unavailable.";
-            const headers = { ...(callback ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
+            const known = e instanceof AuthHttpError || (e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code));
+            const status = e instanceof AuthHttpError ? e.status : known ? ERROR_STATUS[e.code] : 503;
+            const code = known ? e.code : "AUTH_UNAVAILABLE";
+            const message = known ? e.message : "Google connection is temporarily unavailable.";
+            const headers = { ...(consumed ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
             return json(response, status, { ok: false, code, message }, headers);
         }
     };
