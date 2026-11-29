@@ -63,13 +63,13 @@
         }
         function blocked(message) {
             status.textContent = message;
-            retry.hidden = false;
+            retry.hidden = false; retry.style.removeProperty("display");
             retry.textContent = "Retry";
             retry.onclick = () => root.location.reload();
         }
         function conceal() {
-            for (const el of [header, main]) { el.hidden = true; el.inert = true; }
-            panel.hidden = false;
+            for (const el of [header, main]) { el.hidden = true; el.inert = true; el.style.display = "none"; }
+            panel.hidden = false; panel.style.removeProperty("display");
         }
         conceal();
         root.FMRStartup = Object.freeze({
@@ -114,8 +114,8 @@
             } finally {
                 root.removeEventListener("error", captureError);
             }
-            panel.hidden = true;
-            for (const el of [header, main]) { el.hidden = false; el.inert = false; }
+            panel.hidden = true; panel.style.display = "none";
+            for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
         }
         async function recover(manual) {
             const api = await loadRecovery();
@@ -134,8 +134,8 @@
             const choice = doc.getElementById("fmrDeviceRecoveryChoice");
             const detail = doc.getElementById("backupStatus");
             panel.appendChild(section);
-            download.hidden = true;
-            choice.hidden = true;
+            download.hidden = true; download.style.display = "none";
+            choice.hidden = true; choice.style.display = "none";
             status.textContent = (rolledBack ? "Interrupted restore rolled back. " : "") +
                 "Restore the recovery file for this device. The existing site and Google Drive are not changed.";
             detail.textContent = "Select the device recovery JSON file, not the shared Drive backup.";
