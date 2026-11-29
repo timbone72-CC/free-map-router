@@ -37,6 +37,7 @@
         driveApi,
         gigHandoffApi,
         manualGigsProvider,
+        sessionSend = null,
         storage,
         documentRef,
         now = () => new Date(),
@@ -55,8 +56,8 @@
             throw new Error("Free Map Router active-Day route return is unavailable.");
         }
         if (
-            typeof driveApi?.requestDriveToken !== "function" ||
-            typeof driveApi?.saveRouteOrderToDrive !== "function"
+            !sessionSend && (typeof driveApi?.requestDriveToken !== "function" ||
+            typeof driveApi?.saveRouteOrderToDrive !== "function")
         ) {
             throw new Error("Free Map Router Google Drive route return is unavailable.");
         }
@@ -118,7 +119,7 @@
 
             if (
                 typeof gigHandoffApi?.buildGigHandoff !== "function" ||
-                typeof gigHandoffApi?.saveGigHandoffToDrive !== "function" ||
+                (!sessionSend && typeof gigHandoffApi?.saveGigHandoffToDrive !== "function") ||
                 typeof manualGigsProvider !== "function"
             ) {
                 throw new Error(
@@ -210,11 +211,15 @@
             if (sendButton) sendButton.disabled = true;
 
             sendPromise = (async () => {
-                const token = await driveApi.requestDriveToken();
-                if (gigHandoff) {
-                    await gigHandoffApi.saveGigHandoffToDrive(token, gigHandoff);
+                if (sessionSend) {
+                    await sessionSend(routeOrder, gigHandoff);
+                } else {
+                    const token = await driveApi.requestDriveToken();
+                    if (gigHandoff) {
+                        await gigHandoffApi.saveGigHandoffToDrive(token, gigHandoff);
+                    }
+                    await driveApi.saveRouteOrderToDrive(token, routeOrder);
                 }
-                await driveApi.saveRouteOrderToDrive(token, routeOrder);
                 return routeOrder;
             })();
 
@@ -273,6 +278,10 @@
             driveApi: root.FMRGoogleDrive,
             gigHandoffApi: root.FMRGigHandoff,
             manualGigsProvider: () => root.FMRManualGigs?.list?.() || [],
+            sessionSend: root.FMRStartup ? (routeOrder, gigHandoff) => {
+                if (!root.FMRWorkbookHandoff) throw Error("Google connection is not ready. Check Settings.");
+                return root.FMRWorkbookHandoff.routeOrder(routeOrder, gigHandoff);
+            } : null,
             storage: root.localStorage,
             documentRef: root.document,
         });
