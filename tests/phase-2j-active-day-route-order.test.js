@@ -589,7 +589,7 @@ test("active-Day Send control reaches guarded Drive writer through the shared se
     assert.equal(JSON.parse(files.routeOrder.contents).updatedAt, now);
     assert.equal(JSON.parse(files.gigHandoff.contents).updatedAt, sendTime);
     const before = writes.length;
-    await assert.rejects(api.gigHandoff(GigHandoff.buildGigHandoff([], [], sendTime)), /previous Drive save needs verification/);
+    await assert.rejects(api.gigHandoff(GigHandoff.buildGigHandoff([], [], sendTime)), /previous shared save needs verification/);
     assert.equal(writes.length, before);
     failRoute = false;
     const recovered = await writer.reconcile("server-token", { operationId: stored.pending.id, confirmedQuiescent: true });
