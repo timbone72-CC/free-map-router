@@ -1,6 +1,7 @@
 "use strict";
 
 const http = require("node:http");
+const { createConfiguredCandidateAuth } = require("./fmr-auth-http.js");
 const {
     RouteContractError,
     buildBackendRequest,
@@ -325,6 +326,7 @@ function createRequestHandler({
     readInbox = readWorkbookInbox,
     authenticate = null,
     allowedOrigin = "",
+    candidateAuth = null,
 } = {}) {
     return async function requestHandler(request, response) {
         try {
@@ -332,6 +334,11 @@ function createRequestHandler({
 
             if (request.method === "GET" && url.pathname === "/health") {
                 writeJson(response, 200, { ok: true, service: "fmr-route-optimizer" });
+                return;
+            }
+
+            if (candidateAuth) {
+                await candidateAuth(request, response, url);
                 return;
             }
 
@@ -431,8 +438,9 @@ function createRequestHandler({
 }
 
 function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
+    const candidateAuth = createConfiguredCandidateAuth();
     const allowedOrigin = String(process.env.FMR_ALLOWED_ORIGIN ?? "").trim();
-    if (!allowedOrigin) {
+    if (!candidateAuth && !allowedOrigin) {
         throw new Error("FMR_ALLOWED_ORIGIN is required.");
     }
 
@@ -440,6 +448,7 @@ function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
         createRequestHandler({
             authenticate: authenticateRequest,
             allowedOrigin,
+            candidateAuth,
         }),
     );
     server.listen(port, "0.0.0.0", () => {
