@@ -49,5 +49,6 @@
     }
 
     root.FMRGigHandoffUi = Object.freeze({ syncGigsToWorkbook });
-    document.addEventListener("DOMContentLoaded", initialize, { once: true });
+    if (root.FMRStartup) root.FMRStartup.onReady(initialize);
+    else document.addEventListener("DOMContentLoaded", initialize, { once: true });
 })(typeof globalThis !== "undefined" ? globalThis : this);

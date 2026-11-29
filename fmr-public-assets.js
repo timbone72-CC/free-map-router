@@ -18,6 +18,7 @@ const PUBLIC_FILES = Object.freeze([
     "route-work-controls.js", "planner-model.js", "route-plan-controls.js",
     "assumed-route-location.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
     "vendor/leaflet.css", "vendor/leaflet.js", "fmr-connection-ui.js",
+    "fmr-device-recovery.js", "fmr-startup.js", "work-item-planning-controls.js",
 ]);
 const FILES = new Map(PUBLIC_FILES.map(file => ["/" + file, file]));
 FILES.set("/", "index.html");
@@ -43,6 +44,7 @@ const CONNECTION_PANEL = `
                 <p class="tiny muted">Candidate: Google business operations are not enabled yet.</p>
             </section>
             <hr />`;
+const STARTUP_PANEL = `<section id="fmrStartupPanel" class="section"><h2>Free Map Router</h2><p id="fmrStartupStatus" role="status" aria-live="polite">Opening saved work safely…</p><button id="fmrStartupRetry" class="btn btnSmall" type="button" hidden style="display:none">Retry</button></section>`;
 const GIS_TAG = '<script src="https://accounts.google.com/gsi/client" async></script>';
 
 function documentPolicy(html) {
@@ -115,7 +117,16 @@ async function serveCandidateAsset(request, response) {
             if (file === "index.html") {
                 if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
                 html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
-                    .replace("</body>", '<script src="fmr-connection-ui.js?v=1.0.0"></script>\n    </body>');
+                    .replace("</body>", '<script src="fmr-connection-ui.js?v=1.0.0"></script>\n    </body>')
+                    .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
+                    .replace("<main>", '<main hidden inert style="display:none">')
+                    .replace("</main>", "</main>" + STARTUP_PANEL)
+                    .replace(/<script src="([^"]+)"\s*><\/script>/g, (_, src) => {
+                        const asset = src.split("?")[0];
+                        if (!PUBLIC_FILES.includes(asset) || !allowedQuery(asset, src.slice(asset.length))) throw Error("Unlisted candidate startup asset.");
+                        return '<script type="application/json" data-fmr-src="' + src + '"></script>';
+                    })
+                    .replace("</body>", '<script src="fmr-startup.js?v=1.0.0"></script>\n    </body>');
             }
             headers["content-security-policy"] = documentPolicy(html);
             content = Buffer.from(html);

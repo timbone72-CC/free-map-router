@@ -164,6 +164,7 @@
     }
 
     function initialize() {
+        if (root.FMRStartup) loadPlanningControls();
         document
             .getElementById("clearInspectorAdeJobs")
             ?.addEventListener("click", clearInspectorAdeJobs);
@@ -184,6 +185,9 @@
         }
     }
 
-    loadPlanningControls();
-    document.addEventListener("DOMContentLoaded", initialize, { once: true });
+    if (root.FMRStartup) root.FMRStartup.onReady(initialize);
+    else {
+        loadPlanningControls();
+        document.addEventListener("DOMContentLoaded", initialize, { once: true });
+    }
 })(typeof globalThis !== "undefined" ? globalThis : this);
