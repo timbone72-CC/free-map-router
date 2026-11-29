@@ -750,3 +750,80 @@ test("missing sign-in and backend account rejection fail closed", async () => {
             error.code === "ACCOUNT_NOT_ALLOWED",
     );
 });
+
+
+test("new-origin optimize adapter validates result without any legacy bearer request", async () => {
+    const calls = [];
+    const result = await optimizeWithGoogle({
+        snapshot: snapshot(), id: "session-route-1",
+        fetchImpl() { assert.fail("legacy fetch called"); },
+        async sessionRequest(kind, request) {
+            calls.push(kind);
+            assert.equal(request.requestId, "session-route-1");
+            assert.equal(request.stops.length, 2);
+            assert.doesNotMatch(JSON.stringify(request), /private note/);
+            return { requestId: request.requestId, orderedStopIds: ["job-b", "job-a"], skippedStopIds: [], totalDistanceMeters: 1000, totalDurationSeconds: 600 };
+        },
+    });
+    assert.deepEqual(result.response.orderedStopIds, ["job-b", "job-a"]);
+    assert.deepEqual(calls, ["optimize"]);
+});
+
+test("new-origin route UI checks inbox on connected session without initializing Google Identity", async () => {
+    const callbacks = [], calls = [];
+    const signIn = { hidden: false }, optimize = { disabled: false, addEventListener() {} }, auth = { textContent: "" };
+    const inbox = { app: "free-map-router", inboxVersion: 1, source: "InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt: "2026-11-29T12:00:00Z", planningDate: "2026-12-01", addresses: [{ address: "100 Main St, Elk City, OK" }] };
+    let listener, connected = false, applied;
+    const root = {
+        FMRStartup: { onReady(fn) { callbacks.push(fn); } },
+        FMRRouteConnection: {
+            isConnected: () => connected,
+            subscribe(fn) { listener = fn; fn(connected); },
+            async request(kind) { calls.push(kind); assert.equal(kind, "workbookInbox"); return inbox; },
+        },
+        document: { readyState: "complete", visibilityState: "visible", getElementById(id) {
+            return { googleRouteSignIn: signIn, googleOptimizeRoute: optimize, googleRouteAuthStatus: auth }[id] || null;
+        } },
+        FMRRouteBridge: { setRouteStatus() {}, async applyWorkbookInboxFromBackend(value, options) { applied = { value, options }; return "newer"; } },
+        google: { accounts: { id: { initialize() { assert.fail("legacy sign-in initialized"); }, prompt() { assert.fail("legacy prompt"); } } } },
+    };
+    assert.equal(initializeBrowserUi(root), true);
+    callbacks.forEach(fn => fn());
+    assert.equal(signIn.hidden, true);
+    assert.equal(optimize.disabled, true);
+    connected = true;
+    listener(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(optimize.disabled, false);
+    assert.deepEqual(calls, ["workbookInbox"]);
+    assert.deepEqual(applied.value, inbox);
+    assert.deepEqual(applied.options, { allowStaleConfirmation: false });
+    connected = false;
+    listener(false);
+    assert.equal(optimize.disabled, true);
+    assert.equal(signIn.hidden, true);
+});
+
+test("manual workbook check uses shared session and existing import owner, not browser Drive OAuth", async () => {
+    const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
+    const source = fs.readFileSync(path.join(__dirname, "../app.js"), "utf8");
+    const start = source.indexOf("async function checkWorkbookRouteFromDrive()");
+    const end = source.indexOf("if (els.checkWorkbookRoute)", start);
+    assert.ok(start >= 0 && end > start);
+    const inbox = { app: "free-map-router", inboxVersion: 1, source: "InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt: "2026-11-29T12:00:00Z", planningDate: "2026-12-01", addresses: [{ address: "100 Main St, Elk City, OK" }] };
+    let applied;
+    const context = {
+        FMRStartup: {}, FMRRouteConnection: { async request(kind) { assert.equal(kind, "workbookInbox"); return inbox; } },
+        els: { checkWorkbookRoute: { disabled: false }, workbookRouteCheckStatus: { textContent: "" } },
+        requestDriveToken() { assert.fail("legacy token requested"); },
+        loadAddressInboxFromDrive() { assert.fail("legacy Drive read"); },
+        async syncWorkbookInboxFrom(load, options) { applied = { inbox: JSON.parse(await load()), allowStale: options.allowStaleConfirmation }; return "newer"; },
+    };
+    vm.runInNewContext(source.slice(start, end), context);
+    assert.equal(await context.checkWorkbookRouteFromDrive(), "newer");
+    assert.deepEqual(applied, { inbox, allowStale: true });
+    assert.match(context.els.workbookRouteCheckStatus.textContent, /New Route Available/);
+    assert.equal(context.els.checkWorkbookRoute.disabled, false);
+});
