@@ -89,6 +89,9 @@ function createGoogleAuthorization({ environment, allowedEmail, readClientSecret
                     isRefresh ? "Reconnect the approved Google account." : "Start Google sign-in again.");
             }
             if (body?.error === "invalid_client") fail("CREDENTIAL_UNAVAILABLE", "Google client configuration is unavailable.");
+            if (response.status === 429 || body?.error === "temporarily_unavailable") {
+                fail("GOOGLE_RETRY_LATER", "Google authorization is temporarily unavailable.");
+            }
             fail("GOOGLE_UNAVAILABLE", "Google authorization is temporarily unavailable.");
         }
         if (!credential(body?.access_token) || String(body.token_type ?? "").toLowerCase() !== "bearer" ||
