@@ -32,7 +32,7 @@ function memory() {
         async remove(key) { rows.delete(key); },
     };
 }
-async function fixture(t, businessReads = null, businessWrites = null) {
+async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null) {
     let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
@@ -58,7 +58,7 @@ async function fixture(t, businessReads = null, businessWrites = null) {
             const v = String(secrets.size + 1); secrets.set(v, structuredClone(g)); return v;
         } },
     });
-    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, limitStart: async () => { limits++; } });
+    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, routeOperations, limitStart: async () => { limits++; } });
     const server = http.createServer(createRequestHandler({
         candidateAuth, optimize: async () => { throw Error("live optimization called"); },
         readInbox: async () => { throw Error("live inbox called"); },
@@ -324,4 +324,52 @@ test("configured candidate refuses permanent record writes even after verified l
             { cookie, "x-fmr-csrf": status.body.csrfToken });
         assert.equal(result.body.code, "CANDIDATE_DATA_DISABLED");
     }
+});
+
+
+test("unified route endpoints authorize cookie and CSRF, preserve inbox and validate optimizer output", async t => {
+    const { buildBrowserRequest } = require("../google-route-browser.js");
+    const { parseAddressInbox } = require("../inbox.js");
+    const input = buildBrowserRequest({ home: { latitude: 35.4, longitude: -99.4 },
+        stops: [{ id: "a", address: "100 Main St, Elk City, OK" }, { id: "b", address: "200 Main St, Elk City, OK" }] }, "route-fixture");
+    const inbox = { app: "free-map-router", inboxVersion: 1, source: "InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt: "2026-11-29T12:00:00Z", planningDate: "2026-12-01",
+        addresses: [{ address: "100 Main St, Elk City, OK", source: "GIS", orderIds: ["ORDER-A"] }] };
+    let optimized = 0, read = 0, invalid = false;
+    const f = await fixture(t, null, null, {
+        async optimize(request) {
+            optimized++;
+            assert.equal(request.requestId, input.requestId);
+            assert.deepEqual(request.stops.map(x => x.id), ["a", "b"]);
+            return { requestId: request.requestId, orderedStopIds: invalid ? ["a"] : ["b", "a"], skippedStopIds: [], totalDistanceMeters: 1000, totalDurationSeconds: 600 };
+        },
+        async readInbox() { read++; return inbox; },
+    });
+    assert.equal((await f.request("/workbook-inbox", { headers: { authorization: "Bearer old" } })).status, 401);
+    assert.equal((await f.post("/optimize", input)).status, 401);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    assert.equal((await f.post("/optimize", input, { cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal((await f.post("/optimize", input, { ...headers, origin: "https://evil.example" })).status, 403);
+    assert.equal((await f.request("/workbook-inbox?fileId=other", { headers })).status, 400);
+    assert.equal((await f.post("/optimize", {}, headers)).status, 400);
+    assert.equal(optimized, 0);
+    assert.equal(read, 0);
+    const result = await f.post("/optimize", input, headers);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.orderedStopIds, ["b", "a"]);
+    const received = await f.request("/workbook-inbox", { headers });
+    assert.equal(received.status, 200);
+    assert.deepEqual(received.body, inbox);
+    assert.equal(parseAddressInbox(received.raw).planningDate, "2026-12-01");
+    assert.equal(received.headers["cache-control"], "no-store");
+    assert.doesNotMatch(JSON.stringify([result, received]), /not-browser-access|not-browser-refresh|fixture-secret/);
+    invalid = true;
+    assert.equal((await f.post("/optimize", input, headers)).status, 400);
+    await f.post("/auth/disconnect", {}, headers);
+    assert.equal((await f.request("/workbook-inbox", { headers })).status, 401);
+    assert.equal(read, 1);
+    assert.equal(optimized, 2);
 });

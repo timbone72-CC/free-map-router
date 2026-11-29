@@ -578,10 +578,16 @@
     async function optimizeWithGoogle({
         snapshot,
         idToken,
+        sessionRequest,
         fetchImpl = globalThis.fetch,
         backendUrl = BACKEND_URL,
         id = requestId(),
     }) {
+        if (typeof sessionRequest === "function") {
+            const request = buildBrowserRequest(snapshot, id);
+            const body = await sessionRequest("optimize", request);
+            return { request, response: contract.validateBackendResponse(request, body) };
+        }
         const token = String(idToken ?? "").trim();
         if (!token) {
             throw new GoogleRouteBrowserError(
@@ -624,10 +630,12 @@
 
     async function loadWorkbookInboxFromBackend({
         idToken,
+        sessionRequest,
         fetchImpl = globalThis.fetch,
         backendUrl = BACKEND_URL,
         timeoutMs = WORKBOOK_INBOX_TIMEOUT_MS,
     }) {
+        if (typeof sessionRequest === "function") return sessionRequest("workbookInbox");
         const token = String(idToken ?? "").trim();
         if (!token) {
             throw new GoogleRouteBrowserError(
@@ -820,6 +828,14 @@
 
         installScheduleRestoreHook(runtimeRoot);
 
+        const sessionMode = Boolean(runtimeRoot.FMRStartup);
+        const connection = () => runtimeRoot.FMRRouteConnection;
+        const authorized = () => sessionMode ? connection()?.isConnected() === true : Boolean(idToken);
+        const sessionRequest = sessionMode ? (kind, payload) => {
+            if (!connection()) throw Error("Google connection is not ready. Check Settings.");
+            return connection().request(kind, payload);
+        } : undefined;
+        let optimizing = false;
         let idToken = "";
         let identityInitialized = false;
         let backendInboxRefreshPromise = null;
@@ -900,6 +916,7 @@
         }
 
         function rejectGoogleIdentity(error) {
+            if (sessionMode) return;
             idToken = "";
             optimizeButton.disabled = true;
             if (newStopButton) newStopButton.disabled = true;
@@ -918,7 +935,7 @@
         async function refreshBackendWorkbookInbox({
             allowStaleConfirmation = false,
         } = {}) {
-            if (!idToken || document.visibilityState === "hidden") return null;
+            if (!authorized() || document.visibilityState === "hidden" || optimizing) return null;
             if (backendInboxRefreshPromise) return backendInboxRefreshPromise;
             if (typeof bridge.applyWorkbookInboxFromBackend !== "function") {
                 return null;
@@ -926,7 +943,7 @@
 
             setStatus("Checking for new route…");
             backendInboxRefreshPromise = (async () => {
-                const inbox = await loadWorkbookInboxFromBackend({ idToken });
+                const inbox = await loadWorkbookInboxFromBackend({ idToken, sessionRequest });
                 const result = await bridge.applyWorkbookInboxFromBackend(
                     inbox,
                     { allowStaleConfirmation },
@@ -964,7 +981,7 @@
         }
 
         function initializeIdentity() {
-            if (identityInitialized) return;
+            if (sessionMode || identityInitialized) return;
             const identity = runtimeRoot?.google?.accounts?.id;
             if (!identity) {
                 if (authStatus) {
@@ -983,11 +1000,11 @@
                 cancel_on_tap_outside: true,
                 callback: async (credentialResponse) => {
                     idToken = String(credentialResponse?.credential ?? "").trim();
-                    optimizeButton.disabled = !idToken;
+                    optimizeButton.disabled = !authorized();
                     if (newStopButton) {
-                        newStopButton.disabled = !idToken || !newStopSelect?.value || newStopSelect.disabled;
+                        newStopButton.disabled = !authorized() || !newStopSelect?.value || newStopSelect.disabled;
                     }
-                    showSignInControl(!idToken);
+                    showSignInControl(!authorized());
                     if (authStatus) {
                         authStatus.textContent = idToken
                             ? "Connected with the approved company Google account."
@@ -1030,12 +1047,15 @@
 
         optimizeButton.disabled = true;
         optimizeButton.addEventListener("click", async () => {
-            if (!idToken) {
-                setOptimizationStatus("Sign in with the company Google account first.");
+            if (!authorized()) {
+                setOptimizationStatus(sessionMode ? "Connect Google in Settings first." : "Sign in with the company Google account first.");
                 return;
             }
 
+            if (optimizing) return;
+            optimizing = true;
             optimizeButton.disabled = true;
+            if (newStopButton) newStopButton.disabled = true;
             setOptimizationStatus("Preparing work times and selected addresses for Google…");
 
             try {
@@ -1056,6 +1076,7 @@
                 const result = await optimizeWithGoogle({
                     snapshot: prepared.snapshot,
                     idToken,
+                    sessionRequest,
                 });
                 const currentEnforceHomeBy =
                     typeof workdayContext?.homeByRestrictionEnabled === "function"
@@ -1106,24 +1127,28 @@
                     rejectGoogleIdentity(error);
                 }
             } finally {
-                optimizeButton.disabled = !idToken;
+                optimizing = false;
+                optimizeButton.disabled = !authorized();
+                if (newStopButton && newStopSelect) newStopButton.disabled = optimizing || !authorized() || !newStopSelect.value || newStopSelect.disabled;
             }
         });
 
         if (newStopButton && newStopSelect) {
             newStopSelect.addEventListener("change", () => {
-                newStopButton.disabled = !idToken || !newStopSelect.value || newStopSelect.disabled;
+                newStopButton.disabled = !authorized() || !newStopSelect.value || newStopSelect.disabled;
             });
             newStopButton.addEventListener("click", async () => {
                 const newStopId = String(newStopSelect.value || "").trim();
-                if (!idToken || !newStopId) {
+                if (!authorized() || !newStopId) {
                     setOptimizationStatus(
-                        !idToken
-                            ? "Sign in with the company Google account first."
+                        !authorized()
+                            ? (sessionMode ? "Connect Google in Settings first." : "Sign in with the company Google account first.")
                             : "Choose one saved address to insert.",
                     );
                     return;
                 }
+                if (optimizing) return;
+                optimizing = true;
                 newStopButton.disabled = true;
                 optimizeButton.disabled = true;
                 bridge.setGoogleInsertionBusy?.(true);
@@ -1144,6 +1169,7 @@
                     const result = await optimizeWithGoogle({
                         snapshot: prepared.snapshot,
                         idToken,
+                        sessionRequest,
                     });
                     const currentPrepared = await prepareTimeAwareSnapshot(bridge, {
                         root: runtimeRoot,
@@ -1216,10 +1242,11 @@
                         rejectGoogleIdentity(error);
                     }
                 } finally {
+                    optimizing = false;
                     bridge.setGoogleInsertionBusy?.(false);
                     newStopButton.disabled =
-                        !idToken || !newStopSelect.value || newStopSelect.disabled;
-                    optimizeButton.disabled = !idToken;
+                        !authorized() || !newStopSelect.value || newStopSelect.disabled;
+                    optimizeButton.disabled = !authorized();
                 }
             });
         }
@@ -1231,7 +1258,18 @@
             }
         });
 
-        if (document.readyState === "complete") {
+        if (sessionMode) {
+            showSignInControl(false);
+            if (authStatus) authStatus.textContent = "Google connection is managed in Settings.";
+            runtimeRoot.FMRStartup.onReady(() => {
+                connection()?.subscribe(connected => {
+                    optimizeButton.disabled = optimizing || !connected;
+                    if (newStopButton && newStopSelect) newStopButton.disabled = optimizing || !connected || !newStopSelect.value || newStopSelect.disabled;
+                    if (authStatus) authStatus.textContent = connected ? "Connected with the approved company Google account." : "Connect Google in Settings.";
+                    if (connected) void refreshBackendWorkbookInboxOnReturn();
+                });
+            });
+        } else if (document.readyState === "complete") {
             initializeIdentity();
         } else {
             runtimeRoot.addEventListener("load", initializeIdentity, { once: true });

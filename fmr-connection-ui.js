@@ -37,13 +37,20 @@
     function createConnection({ request, navigate, online, render } = {}) {
         let state = "unknown", email = "", csrf = "", busy = false, lastNotice = "", leaving = false;
         let refreshing = null, permanentQueue = Promise.resolve();
+        const listeners = new Set();
+        let lastConnected = false;
         function publish(message = lastNotice) {
             lastNotice = message;
             render({ state, email, busy, message, online: online() });
+            const connected = state === "connected" && online();
+            if (connected !== lastConnected) {
+                lastConnected = connected;
+                for (const listener of listeners) listener(connected);
+            }
         }
-        async function call(path, method = "GET", payload, token) {
+        async function call(path, method = "GET", payload, token, timeoutMs = 30000) {
             const options = { method, credentials: "same-origin", cache: "no-store", redirect: "error",
-                headers: { accept: "application/json" }, signal: AbortSignal.timeout(30000) };
+                headers: { accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) };
             if (method === "POST") {
                 options.headers["content-type"] = "application/json";
                 options.body = JSON.stringify(payload);
@@ -51,7 +58,7 @@
             if (token) options.headers["x-fmr-csrf"] = token;
             const response = await request(path, options);
             const data = await response.json();
-            if (!response.ok) throw Object.assign(Error("Connection request failed"), { code: data?.code });
+            if (!response.ok) throw Object.assign(Error("Connection request failed"), { code: data?.code, statusCode: response.status, serverMessage: typeof data?.message === "string" ? data.message.slice(0, 1000) : "" });
             return data;
         }
         function refresh(message = "") {
@@ -106,8 +113,8 @@
         }
         async function executePermanentRequest(kind, payload) {
             if (refreshing) await refreshing;
-            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work" };
-            if (!Object.hasOwn(paths, kind)) throw Error("Unknown permanent record.");
+            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work", optimize: "/optimize", workbookInbox: "/workbook-inbox" };
+            if (!Object.hasOwn(paths, kind) || (kind === "optimize" && payload === undefined) || (kind === "workbookInbox" && payload !== undefined)) throw Error("Unknown Google operation.");
             if (!online()) throw Error("Offline. Saved work stays on this device.");
             if (busy) throw Error("Google connection is being checked. Retry this action.");
             busy = true;
@@ -125,17 +132,17 @@
                     }
                     state = "connected"; email = data.email; csrf = data.csrfToken;
                 }
-                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf);
+                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf, kind === "optimize" ? 120000 : kind === "workbookInbox" ? 15000 : 30000);
                 lastNotice = "";
                 return result;
             } catch (error) {
                 if (["SESSION_REQUIRED", "REAUTHORIZATION_REQUIRED"].includes(error?.code)) {
                     state = "disconnected"; email = ""; csrf = "";
-                } else if (!Object.hasOwn(MESSAGES, error?.code ?? "") || ["AUTH_UNAVAILABLE", "CSRF_REQUIRED", "DRIVE_TOKEN_REJECTED"].includes(error.code)) {
+                } else if ((!Object.hasOwn(MESSAGES, error?.code ?? "") && !(["optimize", "workbookInbox"].includes(kind) && error?.statusCode && error?.code && error?.serverMessage)) || ["AUTH_UNAVAILABLE", "CSRF_REQUIRED", "DRIVE_TOKEN_REJECTED"].includes(error?.code)) {
                     state = "unknown"; email = ""; csrf = "";
                 }
-                lastNotice = notice(error?.code);
-                throw Object.assign(Error(lastNotice), { code: error?.code });
+                lastNotice = !Object.hasOwn(MESSAGES, error?.code ?? "") && ["optimize", "workbookInbox"].includes(kind) && error?.serverMessage ? error.serverMessage : notice(error?.code);
+                throw Object.assign(Error(lastNotice), { code: error?.code, statusCode: error?.statusCode });
             } finally { busy = false; publish(); }
         }
         function permanentRequest(kind, payload) {
@@ -143,7 +150,7 @@
             permanentQueue = pending;
             return pending;
         }
-        return Object.freeze({ refresh, connect, disconnect, permanentRequest, updateAvailability() { publish(); }, resume() { if (leaving) { leaving = false; busy = false; } return refresh(); } });
+        return Object.freeze({ refresh, connect, disconnect, permanentRequest, isConnected: () => state === "connected" && online(), subscribe(listener) { listeners.add(listener); listener(state === "connected" && online()); return () => listeners.delete(listener); }, updateAvailability() { publish(); }, resume() { if (leaving) { leaving = false; busy = false; } return refresh(); } });
     }
 
     function createPermanentRecords({ request, crypto } = {}) {
@@ -203,6 +210,7 @@
                 for (const button of [connect, reconnect, disconnect, check]) button.disabled = view.busy || !view.online;
             },
         });
+        root.FMRRouteConnection = Object.freeze({ request: controller.permanentRequest, isConnected: controller.isConnected, subscribe: controller.subscribe });
         root.FMRPermanentRecords = createPermanentRecords({ request: controller.permanentRequest, crypto: root.crypto });
         connect.addEventListener("click", () => void controller.connect(false));
         reconnect.addEventListener("click", () => void controller.connect(true));
