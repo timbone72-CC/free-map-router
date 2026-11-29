@@ -12,6 +12,12 @@ This is the single planning source of truth for this expansion. Add future ideas
 
 The evidence and product reasoning behind the current route-planner direction are recorded in `docs/2026-09-02_ROUTE_PLANNER_PRODUCT_AUDIT.md`. That audit preserves alternatives, risks, and deferred ideas; this roadmap carries only the operator-approved direction so the planning source of truth stays concise.
 
+## Approved Product Name — 2026-11-29
+
+The permanent public-facing product name is **Field Route Navigator** (FRN), replacing Free Map Router as the display brand. Its purpose is field-focused route planning and workday navigation, not full business or employee management. The name does not make a pricing promise.
+
+Implement the public-facing rebrand as a separate bounded change: visible app branding, page titles, installed-app display labels, and public branding pages. Preserve the existing repository name, hosting origins, Google Cloud project and services, authentication configuration, storage keys, Drive file and folder identities, and workbook contracts. Historical references and compatibility identifiers may retain the old name. No technical migration or deployment is authorized by this naming decision. Keep the authentication release gates intact; verify the branding change independently before publication.
+
 ## Approved Authentication Reliability Correction — 2026-11-28
 
 The recurring Google sign-in defect is an approved, bounded maintenance project. Track its six tasks and evidence in the [Authentication Replacement Plan](2026-11-28_AUTHENTICATION_REPLACEMENT_PLAN.md), the authoritative record for this correction. Task 1 (required behavior and approval) is verified; Task 2 (live Google Cloud configuration and architecture feasibility) is next. This reference does not change the existing expansion phase sequence or authorize unrelated runtime changes.
