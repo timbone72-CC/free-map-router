@@ -2,6 +2,7 @@
 
 const http = require("node:http");
 const { createConfiguredCandidateAuth } = require("./fmr-auth-http.js");
+const { serveCandidateAsset } = require("./fmr-public-assets.js");
 const {
     RouteContractError,
     buildBackendRequest,
@@ -338,6 +339,7 @@ function createRequestHandler({
             }
 
             if (candidateAuth) {
+                if (await serveCandidateAsset(request, response)) return;
                 await candidateAuth(request, response, url);
                 return;
             }
