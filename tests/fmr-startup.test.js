@@ -28,13 +28,17 @@ function options(locks, storage, overrides = {}) {
         failed(error) { assert.fail(error); }, retain: async () => {}, ...overrides };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
-test("normal app holds shared lock until closed; recovery cannot start alongside it", async () => {
+test("normal app holds exclusive lock until closed; neither another app nor recovery can start alongside it", async () => {
     const locks = lockManager(), storage = memory();
     let release, started = false, blocked = false, restored = false;
     const first = coordinate(options(locks, storage, { start() { started = true; }, retain: () => new Promise(r => { release = r; }) }));
     await tick();
     assert.equal(started, true);
     assert.equal(locks.held.size, 1);
+    assert.equal([...locks.held][0].mode, "exclusive");
+    let secondBlocked = false;
+    await coordinate(options(locks, storage, { unavailable() { secondBlocked = true; } }));
+    assert.equal(secondBlocked, true);
     await coordinate(options(locks, storage, { recovery: true, unavailable() { blocked = true; } }));
     assert.equal(blocked, true);
     release(); await first;
@@ -49,7 +53,7 @@ test("pending marker takes exclusive recovery before any app startup", async () 
         assert.deepEqual([...locks.held].map(l => l.mode), ["exclusive"]);
         storage.removeItem(MARKER);
     } }));
-    assert.deepEqual(locks.modes, ["shared", "exclusive"]);
+    assert.deepEqual(locks.modes, ["exclusive"]);
     assert.equal(storage.getItem(MARKER), null);
 });
 test("partial startup failure retains its lock; unsupported browser never starts", async () => {

@@ -21,6 +21,8 @@
         "fmr_home_by_enabled", stops.MIGRATION_MARKER_KEY,
     ]);
     const DATA_KEYS = KEYS.slice(0, -1);
+    const ROLLING_KEY = "fmr_rolling_backup_state_v1";
+    const JOURNAL_KEYS = [...KEYS, ROLLING_KEY];
     const invalid = label => new Error("Device recovery has invalid or noncanonical " + label + ". No data was replaced.");
     const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
     function exactKeys(value, keys) {
@@ -125,22 +127,29 @@
         if (raw === null) return false;
         // Prior raw values are local only, never exported. Unknown fields are rejected.
         const marker = parse(raw, "rollback marker");
-        if (!exactKeys(marker, ["version", "before"]) || marker.version !== VERSION ||
-            !exactKeys(marker.before, KEYS) || KEYS.some(k => marker.before[k] !== null && typeof marker.before[k] !== "string")) {
+        const keys = marker?.version === 2 ? JOURNAL_KEYS : KEYS;
+        if (!exactKeys(marker, ["version", "before"]) || ![VERSION, 2].includes(marker.version) ||
+            !exactKeys(marker.before, keys) || keys.some(k => marker.before[k] !== null && typeof marker.before[k] !== "string")) {
             throw new Error("Device recovery rollback marker is damaged. Do not continue using this device until recovered.");
         }
-        for (const key of KEYS) write(storage, key, marker.before[key]);
+        for (const key of keys) write(storage, key, marker.before[key]);
         write(storage, MARKER, null);
         return true;
     }
     // Caller must stop all app writers, including other tabs, and reload before resuming.
     // This is a local rollback journal, not a cross-tab transaction or a Drive backup.
-    function restore(storage, text, { confirmed = false } = {}) {
+    function restore(storage, text, { confirmed = false, sharedState = null } = {}) {
         const file = inspect(text);
         if (confirmed !== true) throw new Error("Confirm replacement of this device's local data first.");
         if (storage.getItem(MARKER) !== null) throw new Error("Resolve the pending device recovery before restoring.");
-        const before = capture(storage, KEYS);
-        const marker = JSON.stringify({ version: VERSION, before });
+        const previous = storage.getItem(ROLLING_KEY);
+        if (previous !== null) {
+            const state = parse(previous, "rolling backup state");
+            if (state?.pending !== null) throw Error("Resolve the pending shared route clear before restoring.");
+        }
+        if (sharedState !== null && typeof sharedState !== "string") throw invalid("shared revision");
+        const before = capture(storage, JOURNAL_KEYS);
+        const marker = JSON.stringify({ version: 2, before });
         if (new TextEncoder().encode(marker).length > MAX_BYTES) throw invalid("rollback size");
         // Never start replacing data if there is not enough space for the journal.
         write(storage, MARKER, marker);
@@ -150,6 +159,7 @@
                 write(storage, key, key === "fmr_home_by_enabled" ? value : JSON.stringify(value));
             }
             write(storage, stops.MIGRATION_MARKER_KEY, new Date(file.createdAt).toISOString());
+            write(storage, ROLLING_KEY, sharedState);
             write(storage, MARKER, null);
         } catch {
             try {
@@ -160,5 +170,26 @@
         }
         return { deviceLabel: file.deviceLabel, createdAt: file.createdAt, addressCount: file.data[stops.STOPS_STORAGE_KEY].length };
     }
-    return Object.freeze({ APP, VERSION, MARKER, MAX_BYTES, create, inspect, filename, restore, rollback });
+    // Shared restores use the same journal but retain the local permanent
+    // library and preference. Only canonical validated replacement data is written.
+    function restoreShared(storage, parsed, sharedState, now = new Date()) {
+        const s = stops.STOPS_STORAGE_KEY, h = stops.HOME_STORAGE_KEY, g = gigs.GIGS_STORAGE_KEY;
+        const p = planning.PLANNING_STORAGE_KEY, r = routes.STORAGE_KEY, l = library.MANUAL_WORK_STORAGE_KEY;
+        const saved = stops.normalizeStopList(parsed.stops);
+        if (saved.length !== parsed.stops.length || saved.some((row,i) => row.id !== parsed.stops[i].id)) throw invalid("shared address identities");
+        const home = parsed.home === null ? null : stops.normalizeHome(parsed.home);
+        if (parsed.home !== null && !home) throw invalid("shared Home");
+        const existingLibrary = storage.getItem(l);
+        const data = {
+            [s]: saved, [h]: home, [g]: parsed.gigs, [p]: parsed.planning,
+            [r]: JSON.parse(JSON.stringify(parsed.routes)),
+            [l]: existingLibrary === null ? library.emptyLibrary() : parse(existingLibrary, "Manual Work Library"),
+            fmr_home_by_enabled: storage.getItem("fmr_home_by_enabled"),
+        };
+        validate(data);
+        const file = {app:APP,recoveryVersion:VERSION,deviceLabel:"Shared backup",createdAt:now.toISOString(),data};
+        return restore(storage,JSON.stringify(file),{confirmed:true,sharedState});
+    }
+    const restoreBasis = storage => JSON.stringify(capture(storage, JOURNAL_KEYS));
+    return Object.freeze({ APP, VERSION, MARKER, ROLLING_KEY, MAX_BYTES, create, inspect, filename, restore, restoreShared, restoreBasis, rollback });
 });

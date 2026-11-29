@@ -8,13 +8,14 @@
     const LOCK = "fmr-device-recovery-storage-v1";
     const MARKER = "fmr_device_recovery_pending_v1";
     const RECOVERY_HASH = "#device-recovery";
+    const SHARED_RESTORE_HASH = "#shared-backup-restore";
     const DEPENDENCIES = Object.freeze([
         "contract.js", "gig-contract.js", "work-item-planning.js",
         "manual-work-library.js", "route-plan.js", "route-history.js", "fmr-device-recovery.js",
     ]);
     const hold = () => new Promise(() => {});
-    // Normal documents retain a shared lock until destroyed. Recovery takes an
-    // exclusive lock before reading the journal or loading any writing runtime.
+    // All new-origin documents retain an exclusive lock until destroyed.
+    // Shared restore and device recovery must not coexist with a writing tab.
     async function coordinate({ locks, storage, recovery, start, recover, unavailable, failed, retain = hold }) {
         if (!locks?.request) {
             unavailable("This browser does not support safe device recovery. Update the browser before using this hosting address.");
@@ -26,7 +27,6 @@
                 return;
             }
             try {
-                if (mode === "shared" && storage.getItem(MARKER) !== null) return "rollback";
                 await action();
             } catch (error) {
                 failed(error);
@@ -36,10 +36,7 @@
             await retain();
         });
         try {
-            if (recovery) await run("exclusive", () => recover(true));
-            else if (await run("shared", start) === "rollback") {
-                await run("exclusive", () => recover(false));
-            }
+            await run("exclusive", () => recovery ? recover(true) : storage.getItem(MARKER) !== null ? recover(false) : start());
         } catch (error) {
             failed(error);
         }
@@ -57,6 +54,7 @@
         const readyCallbacks = [];
         let failedScript = false;
         const recovery = root.location.hash === RECOVERY_HASH;
+        const sharedRestore = root.location.hash === SHARED_RESTORE_HASH;
         function reloadNormal() {
             root.history.replaceState(null, "", root.location.pathname + root.location.search);
             root.location.reload();
@@ -74,6 +72,11 @@
         conceal();
         root.FMRStartup = Object.freeze({
             onReady(fn) { readyCallbacks.push(fn); },
+            enterSharedRestore() {
+                conceal();
+                root.history.replaceState(null, "", root.location.pathname + root.location.search + SHARED_RESTORE_HASH);
+                root.location.reload();
+            },
             enterRecovery() {
                 if (!root.confirm("Finish any pending saves, close other FMR tabs on this hosting address, then open device recovery?")) return;
                 conceal();
@@ -175,12 +178,47 @@
                 }
             });
         }
+        async function recoverShared() {
+            const api = await loadRecovery();
+            status.textContent = "Verifying the reviewed shared backup before restoring…";
+            retry.hidden = true;
+            try {
+                if (api.rollback(root.localStorage)) throw Error("Interrupted restore rolled back. Review the shared backup again.");
+                for (const name of ["backup.js", "fmr-rolling-backup-ui.js"]) {
+                    const src = sources.find(s => s.split("?")[0] === name);
+                    if (!src) throw Error("Shared restore dependency missing.");
+                    await load(src);
+                }
+                const rolling = root.FMRRollingBackupUI;
+                if (!rolling || rolling.HASH !== SHARED_RESTORE_HASH) throw Error("Shared restore unavailable.");
+                await rolling.applyReviewedRestore({
+                    storage: root.localStorage, sessionStorage: root.sessionStorage, crypto: root.crypto,
+                    async read() {
+                        const response = await root.fetch("/api/drive/backup", {
+                            credentials: "same-origin", cache: "no-store", redirect: "error",
+                            signal: AbortSignal.timeout(30000),
+                        });
+                        if (!response.ok) throw Error("Shared backup is unavailable. Check the Google connection and review again.");
+                        return response.json();
+                    },
+                });
+                status.textContent = "Shared backup restored. Opening Free Map Router…";
+                reloadNormal();
+            } catch (error) {
+                try { root.sessionStorage.removeItem("fmr_shared_restore_review_v1"); } catch {}
+                status.textContent = error?.message || "Shared restore was not confirmed. Keep local work and review again.";
+                retry.hidden = false; retry.style.removeProperty("display");
+                retry.textContent = "Open Free Map Router";
+                retry.onclick = reloadNormal;
+            }
+        }
         // Do not resume a frozen document's stale in-memory state on navigation back.
         root.addEventListener("pagehide", event => { if (event.persisted) conceal(); });
         root.addEventListener("pageshow", event => { if (event.persisted) { conceal(); root.location.reload(); } });
         try {
             void coordinate({
-                locks: root.navigator.locks, storage: root.localStorage, recovery, start, recover,
+                locks: root.navigator.locks, storage: root.localStorage, recovery: recovery || sharedRestore, start,
+                recover: sharedRestore ? recoverShared : recover,
                 unavailable: blocked,
                 failed() { blocked("Startup or recovery could not finish. Saved data was not cleared. Retry; if the problem remains, keep the original recovery file and contact the administrator."); },
             });

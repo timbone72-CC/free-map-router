@@ -358,6 +358,7 @@ let homeDraftLatitude = null;
 let homeDraftLongitude = null;
 let homeDraftPinStatus = "unverified";
 let driveSaveRevision = 0;
+let rollingBackupController = null;
 let driveInboxSyncPromise = null;
 let routeOrderSendPromise = null;
 let googleInsertionBusy = false;
@@ -600,6 +601,17 @@ function showPage(pageName) {
 //    then clears routeIds
 // ============================================================================
 function clearRouteSelection() {
+    if (globalThis.FMRStartup) {
+        if (!rollingBackupController) {
+            if (els.routeStatus) els.routeStatus.textContent = "Shared backup is not ready. Refresh and retry.";
+            return;
+        }
+        return rollingBackupController.clear(activeRouteSlot);
+    }
+    return clearLocalRouteSelection();
+}
+
+function clearLocalRouteSelection() {
     routeIds = [];
     persistActiveRoute("not_optimized");
     renderJobsList();
@@ -2425,6 +2437,15 @@ if (els.backupFile) {
                 return;
             }
 
+            if (globalThis.FMRStartup) {
+                const api = globalThis.FMRRollingBackupUI;
+                if (!api) throw Error("Shared backup state is unavailable. Refresh and retry.");
+                const state = api.readState(localStorage);
+                if (state.pending) throw Error("Resolve the pending shared route clear before restoring a local file.");
+                // Local file restores must never inherit the old cloud revision.
+                localStorage.removeItem(api.KEY);
+                if (localStorage.getItem(api.KEY) !== null) throw Error("Could not invalidate the prior shared revision.");
+            }
             jobs = writeStops(localStorage, backup.stops);
             home = writeHome(localStorage, backup.home);
             restoreRoutes(backup.routes);
@@ -2445,6 +2466,10 @@ if (els.backupFile) {
 }
 
 async function backUpNow() {
+    if (globalThis.FMRStartup) {
+        if (!rollingBackupController) throw Error("Shared backup is not ready. Refresh and retry.");
+        return rollingBackupController.save();
+    }
     const token = await requestDriveToken();
     const revision = ++driveSaveRevision;
     if (els.googleDriveStatus) {
@@ -2813,6 +2838,11 @@ if (els.backupGoogleDrive) {
 if (els.restoreGoogleDrive) {
     els.restoreGoogleDrive.addEventListener("click", async () => {
         try {
+            if (globalThis.FMRStartup) {
+                if (!rollingBackupController) throw Error("Shared backup is not ready. Refresh and retry.");
+                await rollingBackupController.restore();
+                return;
+            }
             const token = await requestDriveToken();
             await driveSaveQueue.whenIdle();
             const backup = parseBackup(await loadBackupFromDrive(token));
@@ -3998,3 +4028,34 @@ globalThis.FMRRouteBridge = Object.freeze({
 
 setPlannerView("list");
 renderRouteList();
+
+
+if (globalThis.FMRStartup) {
+    globalThis.FMRStartup.onReady(() => {
+        const api = globalThis.FMRRollingBackupUI;
+        if (!api) throw Error("Rolling backup controls unavailable.");
+        const show = message => { if (els.googleDriveStatus) els.googleDriveStatus.textContent = message; };
+        const showRoute = message => {
+            show(message);
+            if (els.routeStatus) els.routeStatus.textContent = message;
+        };
+        rollingBackupController = api.createController({
+            storage: localStorage, sessionStorage: globalThis.sessionStorage,
+            connection: () => globalThis.FMRRollingBackupConnection,
+            capture: () => createBackup({ home, stops: jobs, routeIds, routes: routeHistory }),
+            clearLocal: slot => {
+                if (slot !== activeRouteSlot) return false;
+                clearLocalRouteSelection();
+                return true;
+            },
+            confirm: message => confirm(message), prompt: message => prompt(message),
+            crypto: globalThis.crypto, online: () => navigator.onLine !== false,
+            stageReload: () => globalThis.FMRStartup.enterSharedRestore(),
+            status: show, routeStatus: showRoute,
+        });
+        const resume = () => { void rollingBackupController.resume().catch(error => showRoute(error?.message || "Pending shared clear needs review.")); };
+        globalThis.addEventListener("online", resume);
+        globalThis.FMRRouteConnection?.subscribe(connected => { if (connected) resume(); });
+        resume();
+    });
+}
