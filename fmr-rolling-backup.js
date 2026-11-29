@@ -31,14 +31,14 @@ function parseReadable(raw) {
     try {
         const record = JSON.parse(raw);
         parseBackup(raw); // existing v1–v5 compatibility
-        if (!plain(record) || !timestamp(record.createdAt)) throw invalid();
+        if (!plain(record) || (Object.hasOwn(record,"createdAt") && !timestamp(record.createdAt))) throw invalid();
         return record;
     } catch { throw invalid(); }
 }
 function parseWritable(raw) {
     const record = parseReadable(raw);
     if (!exact(record,["app","backupVersion","createdAt","home","stops","gigs","planning","routeIds","routes"]) ||
-        record.backupVersion !== 5 || !Array.isArray(record.gigs) || !Array.isArray(record.planning) ||
+        record.backupVersion !== 5 || !timestamp(record.createdAt) || !Array.isArray(record.gigs) || !Array.isArray(record.planning) ||
         !Array.isArray(record.stops) || !Array.isArray(record.routeIds)) throw invalid();
     const parsed = parseBackup(raw);
     const ids = new Set(record.stops.map(s=>s?.id));
@@ -137,7 +137,7 @@ function createRollingBackupCoordinator({ fileId, store, fetchImpl, clock=Date.n
         const snap=await snapshot(token);
         const record=parseReadable(snap.contents);
         const state={revision:1,fileId,fileVersion:snap.file.version,digest:snap.digest,
-            deviceLabel,updatedAt:record.createdAt,lastOperation:null,pending:null};
+            deviceLabel,updatedAt:record.createdAt || new Date(clock()).toISOString(),lastOperation:null,pending:null};
         if (!await store.compareAndSet(null,state)) throw stale();
         return publicMeta(state);
     }
