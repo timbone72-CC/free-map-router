@@ -491,3 +491,108 @@ test("actual Send control path writes the same-send gig handoff before the activ
     assert.ok(routeOrderUiIndex > routeOrderIndex);
     assert.ok(appIndex > routeOrderUiIndex);
 });
+
+
+test("active-Day Send control reaches guarded Drive writer through the shared session, preserving same-send artifacts", async () => {
+    const { createGovernedHandoffWriter } = require("../fmr-drive-records.js");
+    const { createConnection, createWorkbookHandoff } = require("../fmr-connection-ui.js");
+    const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_ROUTE_ORDER_NAME } = require("../google-drive.js");
+    const history = multiDayHistory(), saved = savedStops(), writes = [];
+    const older = "2026-09-09T12:40:00.000Z", now = "2026-09-09T13:00:00.000Z";
+    const files = {
+        routeOrder: { id: "order-file", name: DRIVE_ROUTE_ORDER_NAME, version: "1", contents: JSON.stringify(buildFor(history, "google", older)) },
+        gigHandoff: { id: "gig-file", name: GigHandoff.DRIVE_GIG_HANDOFF_NAME, version: "1", contents: JSON.stringify(GigHandoff.buildGigHandoff([], [], older)) },
+    };
+    let stored = null, revision = 0, failRoute = false;
+    const store = {
+        async read(key) { assert.equal(key, "handoff"); return structuredClone(stored); },
+        async compareAndSet(key, version, pending) {
+            assert.equal(key, "handoff");
+            if ((stored?.version ?? null) !== version) return false;
+            stored = { version: String(++revision), pending: structuredClone(pending) };
+            return true;
+        },
+    };
+    const meta = file => ({ id: file.id, name: file.name, mimeType: "application/json", parents: [WORKBOOK_FOLDER_ID],
+        trashed: false, version: file.version, size: String(Buffer.byteLength(file.contents)) });
+    const writer = createGovernedHandoffWriter({ store, fileIds: { routeOrder: "order-file", gigHandoff: "gig-file" },
+        fetchImpl: async (target, options) => {
+            const url = new URL(target);
+            assert.equal(url.origin, "https://www.googleapis.com");
+            assert.equal(options.headers.authorization, "Bearer server-token");
+            if (url.pathname === "/drive/v3/files/" + WORKBOOK_FOLDER_ID) return Response.json({
+                id: WORKBOOK_FOLDER_ID, name: DRIVE_FOLDER_NAME, mimeType: "application/vnd.google-apps.folder", trashed: false,
+            });
+            if (url.pathname === "/drive/v3/files") return Response.json({ files: Object.values(files)
+                .filter(f => url.searchParams.get("q") === "name = '" + f.name + "' and '" + WORKBOOK_FOLDER_ID + "' in parents and trashed = false").map(meta) });
+            const file = Object.values(files).find(f => url.pathname.endsWith("/" + f.id));
+            assert.ok(file);
+            if (options.method === "PATCH") {
+                assert.ok(stored.pending);
+                writes.push(file.id);
+                if (failRoute && file.id === "order-file") throw Error("uncertain route write");
+                file.contents = options.body;
+                file.version = String(Number(file.version) + 1);
+                return Response.json(meta(file));
+            }
+            return url.searchParams.get("alt") === "media" ? new Response(file.contents) : Response.json(meta(file));
+        },
+    });
+    const calls = [];
+    const csrf = "a".repeat(64);
+    const connection = createConnection({ online: () => true, render() {}, navigate() { assert.fail("legacy prompt"); },
+        request: async (url, options) => {
+            calls.push(url);
+            if (url === "/auth/status") return Response.json({ connected: true, email: "company@example.com", csrfToken: csrf });
+            assert.equal(options.headers["x-fmr-csrf"], csrf);
+            assert.equal(options.credentials, "same-origin");
+            assert.equal(options.headers.authorization, undefined);
+            try {
+                const result = await writer[url.endsWith("route-order") ? "routeOrder" : "gigHandoff"]("server-token", JSON.parse(options.body));
+                return Response.json(result);
+            } catch (error) { return Response.json({ code: error.code }, { status: error.status || 503 }); }
+        },
+    });
+    const api = createWorkbookHandoff({ request: connection.permanentRequest });
+    const button = { dataset: {}, disabled: false, addEventListener(type, fn) { this.click = fn; } }, status = { textContent: "" };
+    const documentRef = {
+        getElementById(id) { return { sendRouteOrder: button, workbookRouteOrderStatus: status, routeChoice: { value: "google" } }[id]; },
+        querySelectorAll() { return history.google.routeIds.map(stopId => ({ dataset: { stopId } })); },
+    };
+    let sendTime = now;
+    const controller = createRouteOrderSendController({
+        contractApi: { readStops: () => ({ stops: saved }) }, routeHistoryApi: { readRouteHistory: () => history },
+        routeOrderApi: RouteOrder, gigHandoffApi: GigHandoff,
+        manualGigsProvider: () => [{ id: "GIG-1", stopId: "s3", source: "HNP", expectedPay: 25, updatedAt: older }],
+        sessionSend: api.routeOrder, storage: {}, documentRef, now: () => new Date(sendTime),
+    });
+    controller.attach();
+    button.click({ preventDefault() {}, stopImmediatePropagation() {} });
+    const result = await controller.whenIdle();
+    assert.deepEqual(writes, ["gig-file", "order-file"]);
+    assert.deepEqual(calls, ["/auth/status", "/api/drive/route-order"]);
+    const order = JSON.parse(files.routeOrder.contents), handoff = JSON.parse(files.gigHandoff.contents);
+    assert.deepEqual(order, result);
+    assert.equal(order.updatedAt, handoff.updatedAt);
+    assert.deepEqual(handoff.gigs.map(x => x.gigId), ["GIG-1"]);
+    assert.deepEqual(order.stops[0].orderIds, ["ORDER-A", "ORDER-B"]);
+    assert.deepEqual(order.stops[1].orderIds, []);
+    assert.equal(order.routePlan.dayCount, 2);
+    assert.match(status.textContent, /3 total work items/);
+    assert.equal(stored.pending, null);
+
+    sendTime = "2026-09-09T14:00:00.000Z";
+    failRoute = true;
+    assert.equal(await controller.send(), null);
+    assert.match(status.textContent, /Gig handoff saved, but the route order was not confirmed/);
+    assert.ok(stored.pending);
+    assert.equal(JSON.parse(files.routeOrder.contents).updatedAt, now);
+    assert.equal(JSON.parse(files.gigHandoff.contents).updatedAt, sendTime);
+    const before = writes.length;
+    await assert.rejects(api.gigHandoff(GigHandoff.buildGigHandoff([], [], sendTime)), /previous Drive save needs verification/);
+    assert.equal(writes.length, before);
+    failRoute = false;
+    const recovered = await writer.reconcile("server-token", { operationId: stored.pending.id, confirmedQuiescent: true });
+    assert.deepEqual(recovered, { kind: "routeOrder", saved: false });
+    assert.equal(stored.pending, null);
+});
