@@ -118,7 +118,8 @@ function validateReceipt(kind,result,input) {
             if (hash(result.contents)!==result.digest) throw failure();
         } catch { throw failure(); }
     } else if (result.operationId!==input.operationId || result.revision!==input.expectedRevision+1 ||
-        result.deviceLabel!==input.deviceLabel) throw failure();
+        result.deviceLabel!==input.deviceLabel ||
+        (kind==="save" && result.digest!==hash(JSON.stringify(input.backup,null,2)))) throw failure();
     return result;
 }
 function publicMeta(state) {
