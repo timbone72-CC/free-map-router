@@ -1,6 +1,7 @@
 "use strict";
 
-const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_CORRECTIONS_NAME } = require("./google-drive.js");
+const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_CORRECTIONS_NAME, DRIVE_ROUTE_ORDER_NAME } = require("./google-drive.js");
+const { DRIVE_GIG_HANDOFF_NAME, buildGigHandoff } = require("./gig-handoff.js");
 const { DRIVE_MANUAL_WORK_NAME } = require("./manual-work-drive.js");
 const { createHash, randomUUID } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
@@ -55,11 +56,11 @@ function metadataValid(file, type) {
 
 // The caller supplies the server-owned user grant. No caller-selected folder,
 // file ID, URL, arbitrary query or write method is accepted.
-function createTransport({ fetchImpl = globalThis.fetch } = {}) {
+function createTransport({ fetchImpl = globalThis.fetch, types = TYPES } = {}) {
     if (typeof fetchImpl !== "function") throw Error("Drive transport unavailable.");
     async function read(kind, token) {
-        if (!Object.hasOwn(TYPES, kind)) throw Error("Unknown governed Drive record.");
-        const type = TYPES[kind];
+        if (!Object.hasOwn(types, kind)) throw Error("Unknown governed Drive record.");
+        const type = types[kind];
         if (typeof token !== "string" || !token || /[\r\n]/.test(token)) throw unavailable();
         const signal = AbortSignal.timeout(10000);
         async function get(url, max = 128 * 1024, json = true) {
@@ -117,7 +118,7 @@ function createTransport({ fetchImpl = globalThis.fetch } = {}) {
         return { contents, file: after };
     }
     async function update(kind, token, file, contents) {
-        if (!metadataValid(file, TYPES[kind])) throw invalid();
+        if (!metadataValid(file, types[kind])) throw invalid();
         const url = new URL("https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(file.id));
         url.searchParams.set("uploadType", "media");
         url.searchParams.set("fields", FIELDS);
@@ -127,7 +128,7 @@ function createTransport({ fetchImpl = globalThis.fetch } = {}) {
         });
         if (!response.ok) { await response.body?.cancel?.().catch(() => {}); throw recoveryRequired(); }
         const result = JSON.parse(await readText(response, 128 * 1024));
-        if (!metadataValid(result, TYPES[kind]) || result.id !== file.id || result.version === file.version || Number(result.size) !== Buffer.byteLength(contents)) throw recoveryRequired();
+        if (!metadataValid(result, types[kind]) || result.id !== file.id || result.version === file.version || Number(result.size) !== Buffer.byteLength(contents)) throw recoveryRequired();
         return result;
     }
     return Object.freeze({ read, update });
@@ -262,7 +263,7 @@ function createFirestoreDriveSaveStore({ environment, request } = {}) {
         request = async options => (await auth.request({ ...options, timeout: 10000, retry: false })).data;
     }
     function path(kind) {
-        if (!Object.hasOwn(TYPES, kind)) throw Error("Unknown permanent record.");
+        if (!Object.hasOwn(TYPES, kind) && kind !== "handoff") throw Error("Unknown governed write reservation.");
         return "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_drive_saves/" + environment + "-" + kind;
     }
     async function call(options, conflicts) {
@@ -296,4 +297,182 @@ function createFirestoreDriveSaveStore({ environment, request } = {}) {
     });
 }
 
-module.exports = { createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+
+const textId = value => typeof value === "string" && value.length > 0 && value === value.trim();
+const timestamp = value => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const whole = value => Number.isSafeInteger(value) && value > 0;
+function dateOnly(value) {
+    if (value === null) return true;
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(value + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+function keys(value, required, optional = []) {
+    return value && typeof value === "object" && !Array.isArray(value) &&
+        required.every(key => Object.hasOwn(value, key)) &&
+        Object.keys(value).every(key => required.includes(key) || optional.includes(key));
+}
+function parseRouteOrder(raw) {
+    const order = JSON.parse(raw);
+    if (!keys(order, ["app","routeOrderVersion","target","updatedAt","routeSlot","optimizationStatus","sourceUpdatedAt","stops"], ["routeScope","routePlan"]) ||
+        order.app !== "free-map-router" || order.target !== "InspectorADE Repeat Job Predictor - LIVE" ||
+        ![1,2].includes(order.routeOrderVersion) || !timestamp(order.updatedAt) ||
+        !["basic","google"].includes(order.routeSlot) ||
+        !["not_optimized","basic_optimized","google_optimized","manually_changed"].includes(order.optimizationStatus) ||
+        !(order.sourceUpdatedAt === null || timestamp(order.sourceUpdatedAt)) ||
+        !Array.isArray(order.stops) || !order.stops.length) throw invalid();
+    if (order.routeOrderVersion === 2) {
+        const plan = order.routePlan;
+        if (order.routeScope !== "active_day" || !keys(plan, ["planId","planRevision","dayId","dayRevision","dayNumber","dayCount","routeDate"]) ||
+            !textId(plan.planId) || !textId(plan.dayId) || ![plan.planRevision,plan.dayRevision,plan.dayNumber,plan.dayCount].every(whole) ||
+            plan.dayNumber > plan.dayCount || !dateOnly(plan.routeDate)) throw invalid();
+    } else if (Object.hasOwn(order,"routeScope") || Object.hasOwn(order,"routePlan")) throw invalid();
+    const orderIds = new Set(), gigIds = new Set();
+    let previous = 0;
+    for (const stop of order.stops) {
+        if (!keys(stop, ["stopNumber","address","orderIds"], ["gigIds"]) ||
+            !whole(stop.stopNumber) || stop.stopNumber <= previous || !textId(stop.address) ||
+            !Array.isArray(stop.orderIds) || (Object.hasOwn(stop,"gigIds") && !Array.isArray(stop.gigIds)) ||
+            (order.routeOrderVersion === 2 && stop.stopNumber !== previous + 1) ||
+            (order.routeOrderVersion === 1 && !stop.orderIds.length && !stop.gigIds?.length)) throw invalid();
+        previous = stop.stopNumber;
+        for (const [values, seen] of [[stop.orderIds,orderIds],[stop.gigIds || [],gigIds]]) {
+            for (const id of values) {
+                if (!textId(id) || seen.has(id)) throw invalid();
+                seen.add(id);
+            }
+        }
+    }
+    if (orderIds.size && (!order.sourceUpdatedAt || Date.parse(order.updatedAt) < Date.parse(order.sourceUpdatedAt))) throw invalid();
+    return order;
+}
+function parseGigHandoff(raw) {
+    const value = JSON.parse(raw);
+    if (!keys(value, ["app","gigHandoffVersion","updatedAt","gigs"]) ||
+        value.app !== "free-map-router" || value.gigHandoffVersion !== 1 || !timestamp(value.updatedAt) ||
+        !Array.isArray(value.gigs)) throw invalid();
+    const gigs = [], stops = [];
+    for (const row of value.gigs) {
+        if (!keys(row, ["gigId","source","address","workOrderId","expectedPay","dueDate","completedDate","notes","updatedAt"]) ||
+            !["HNP","OTHER"].includes(row.source) || !timestamp(row.updatedAt) ||
+            !dateOnly(row.dueDate) || !dateOnly(row.completedDate)) throw invalid();
+        gigs.push({ ...row, id: row.gigId, stopId: row.gigId });
+        stops.push({ id: row.gigId, address: row.address });
+    }
+    try {
+        if (!isDeepStrictEqual(buildGigHandoff(gigs, stops, value.updatedAt), value)) throw invalid();
+    } catch { throw invalid(); }
+    return value;
+}
+const HANDOFF_TYPES = Object.freeze({
+    routeOrder: Object.freeze({ name: DRIVE_ROUTE_ORDER_NAME, parse: parseRouteOrder }),
+    gigHandoff: Object.freeze({ name: DRIVE_GIG_HANDOFF_NAME, parse: parseGigHandoff }),
+});
+function validateHandoff(kind, payload) {
+    if (kind === "gigHandoff") return [{ kind, record: parseGigHandoff(JSON.stringify(payload)) }];
+    if (kind !== "routeOrder" || !keys(payload, ["routeOrder","gigHandoff"])) throw invalid();
+    const order = parseRouteOrder(JSON.stringify(payload.routeOrder));
+    if (order.routeOrderVersion !== 2) throw invalid();
+    const ids = order.stops.flatMap(stop => stop.gigIds || []);
+    if (!ids.length) {
+        if (payload.gigHandoff !== null) throw invalid();
+        return [{ kind, record: order }];
+    }
+    const handoff = parseGigHandoff(JSON.stringify(payload.gigHandoff));
+    const byId = new Set(handoff.gigs.map(row => row.gigId));
+    if (handoff.updatedAt !== order.updatedAt || ids.some(id => !byId.has(id))) throw invalid();
+    return [{ kind: "gigHandoff", record: handoff }, { kind, record: order }];
+}
+
+// Both standalone and paired sends share one durable reservation. Pair
+// completion is ordered, not atomic: a verified gig write can survive a failed
+// route write. Never claim the pair succeeded in that case.
+function createGovernedHandoffWriter({ fetchImpl, store, fileIds, clock = Date.now } = {}) {
+    if (!store || !fileIds || Object.keys(HANDOFF_TYPES).some(k => typeof fileIds[k] !== "string" ||
+        !ID.test(fileIds[k]) || fileIds[k] === WORKBOOK_FOLDER_ID) || fileIds.routeOrder === fileIds.gigHandoff) {
+        throw Error("Verified handoff file IDs and save store are required.");
+    }
+    const pins = Object.freeze({ routeOrder: fileIds.routeOrder, gigHandoff: fileIds.gigHandoff });
+    const transport = createTransport({ fetchImpl, types: HANDOFF_TYPES });
+    const key = "handoff";
+    async function current() {
+        const row = await store.read(key);
+        if (row !== null && (!row || typeof row.version !== "string" || !row.version || !validPending(row.pending))) throw recoveryRequired();
+        return row;
+    }
+    async function snapshot(kind, token) {
+        const result = await transport.read(kind, token);
+        if (!result.file || result.file.id !== pins[kind]) throw missing();
+        return { ...result, digest: digest(result.contents) };
+    }
+    async function transition(id, pending) {
+        const row = await current();
+        if (row?.pending?.id !== id || !await store.compareAndSet(key, row.version, pending)) throw recoveryRequired();
+    }
+    async function send(kind, token, payload) {
+        let entries;
+        try { entries = validateHandoff(kind, payload); } catch { throw new DriveRecordError(400, "HANDOFF_INVALID", "The workbook send has invalid or mismatched data. Nothing was sent."); }
+        const row = await current();
+        if (row?.pending) throw recoveryRequired();
+        const prepared = [];
+        for (const entry of entries) {
+            const contents = JSON.stringify(entry.record, null, 2);
+            if (Buffer.byteLength(contents) > MAX_BYTES) throw tooLarge();
+            const base = await snapshot(entry.kind, token);
+            const remote = HANDOFF_TYPES[entry.kind].parse(base.contents);
+            if (Date.parse(remote.updatedAt) > Date.parse(entry.record.updatedAt) ||
+                (remote.updatedAt === entry.record.updatedAt && !isDeepStrictEqual(remote, entry.record))) throw stale();
+            prepared.push({ ...entry, contents, base, targetDigest: digest(contents) });
+        }
+        const id = randomUUID();
+        const reservation = item => ({ id, fileId: item.base.file.id, baseVersion: item.base.file.version,
+            baseDigest: item.base.digest, targetDigest: item.targetDigest, startedAt: clock() });
+        let pending = reservation(prepared[0]);
+        if (!validPending(pending)) throw recoveryRequired();
+        if (!await store.compareAndSet(key, row?.version ?? null, pending)) throw busy();
+        let attempted = false, gigVerified = false;
+        try {
+            for (const [index,item] of prepared.entries()) {
+                if (index) {
+                    pending = reservation(item);
+                    if (!validPending(pending)) throw recoveryRequired();
+                    await transition(id, pending);
+                }
+                const fresh = await snapshot(item.kind, token);
+                if (fresh.file.version !== pending.baseVersion || fresh.digest !== pending.baseDigest) throw stale();
+                if (fresh.digest !== item.targetDigest) {
+                    attempted = true;
+                    const updated = await transport.update(item.kind, token, fresh.file, item.contents);
+                    const after = await snapshot(item.kind, token);
+                    if (after.file.version !== updated.version || after.digest !== item.targetDigest) throw recoveryRequired();
+                }
+                if (item.kind === "gigHandoff") gigVerified = true;
+            }
+            await transition(id, null);
+            return { ok: true, updatedAt: entries.at(-1).record.updatedAt,
+                routeOrderSaved: kind === "routeOrder", gigHandoffSaved: gigVerified };
+        } catch (error) {
+            if (attempted) {
+                if (kind === "routeOrder" && gigVerified) throw new DriveRecordError(503, "HANDOFF_PARTIAL", "Gig handoff saved, but the route order was not confirmed. Keep local work; the send needs verification before retrying.");
+                throw recoveryRequired();
+            }
+            try { await transition(id, null); } catch { throw recoveryRequired(); }
+            throw error;
+        }
+    }
+    async function reconcile(token, { operationId, confirmedQuiescent = false } = {}) {
+        const row = await current(), p = row?.pending;
+        if (confirmedQuiescent !== true || !p || p.id !== operationId) throw recoveryRequired();
+        const kind = Object.keys(pins).find(k => pins[k] === p.fileId);
+        if (!kind) throw recoveryRequired();
+        const actual = await snapshot(kind, token);
+        if (actual.digest !== p.targetDigest &&
+            !(actual.digest === p.baseDigest && actual.file.version === p.baseVersion)) throw recoveryRequired();
+        await transition(p.id, null);
+        return { kind, saved: actual.digest === p.targetDigest };
+    }
+    return Object.freeze({ routeOrder: (token,payload) => send("routeOrder",token,payload),
+        gigHandoff: (token,payload) => send("gigHandoff",token,payload), reconcile });
+}
+
+module.exports = { createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
