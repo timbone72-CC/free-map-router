@@ -6,6 +6,7 @@ const { WorkbookInboxError, MAX_INBOX_BYTES } = require("./workbook-inbox-reader
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
 const { DriveRecordError, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
+const { validateMutation: validateBackupMutation, validateReceipt: validateBackupReceipt } = require("./fmr-rolling-backup.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
 const { createLoginTransactions, createFirestoreLoginStore, readLoginCookie, clearLoginCookie } = require("./fmr-login-transaction.js");
@@ -123,7 +124,7 @@ const DRIVE_READ_PATHS = Object.freeze({
     "/api/drive/manual-work": "manualWork",
 });
 
-function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null } = {}) {
+function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null, backupOperations = null } = {}) {
     if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
         throw Error("Candidate authentication configuration is incomplete.");
     }
@@ -135,6 +136,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
     }
     if (routeOperations && (typeof routeOperations.optimize !== "function" || typeof routeOperations.readInbox !== "function")) throw Error("Route operations are incomplete.");
     if (handoffOperations && (typeof handoffOperations.routeOrder !== "function" || typeof handoffOperations.gigHandoff !== "function")) throw Error("Handoff operations are incomplete.");
+    if (backupOperations && ["read","save","clear"].some(name => typeof backupOperations[name] !== "function")) throw Error("Rolling backup operations are incomplete.");
     return async function handle(request, response, url) {
         // Candidate business reads require an explicitly supplied isolated provider.
         // Configured Cloud Run candidates do not receive one yet; no live fallback.
@@ -240,6 +242,26 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                     return json(response, 200, { contents: result.contents, digest: result.digest });
                 }
                 return json(response, 200, { contents: result.contents });
+            }
+            if (["/api/drive/backup", "/api/drive/backup/clear"].includes(url.pathname)) {
+                if (!backupOperations) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
+                const clear = url.pathname === "/api/drive/backup/clear";
+                const read = !clear && request.method === "GET";
+                requireMethod(request, read ? "GET" : "POST");
+                checkOrigin(request, origin, !read);
+                if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact backup operation.");
+                const token = readSessionCookie(request.headers.cookie);
+                if (!token) throw bad(401, "SESSION_REQUIRED", "Connect Google in Settings first.");
+                if (!read && !same(request.headers["x-fmr-csrf"], sessionCsrfToken(token))) throw bad(403, "CSRF_REQUIRED", "Check connection status and retry.");
+                const grant = await grants.currentBinding();
+                const session = grant ? await sessions.authenticate(token, grant) : null;
+                if (!session) return json(response, 401, { ok: false, code: "SESSION_REQUIRED", message: "Connect Google in Settings first." }, { "set-cookie": clearSessionCookie() });
+                const kind = read ? "read" : clear ? "clear" : "save";
+                const input = read ? undefined : await body(request, clear ? AUTH_MAX_BYTES : DRIVE_MAX_BYTES);
+                if (!read) validateBackupMutation(kind, input);
+                const access = await grants.access(grant);
+                const result = read ? await backupOperations.read(access.accessToken) : await backupOperations[kind](access.accessToken, input);
+                return json(response, 200, validateBackupReceipt(kind, result, input));
             }
             if (["/api/drive/route-order", "/api/drive/gig-handoff"].includes(url.pathname)) {
                 if (!handoffOperations) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");

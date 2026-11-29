@@ -32,6 +32,13 @@
         HANDOFF_INVALID: "The workbook send has invalid or mismatched data. Nothing was sent.",
         HANDOFF_PARTIAL: "Gig handoff saved, but the route order was not confirmed. Keep local work and verify before retrying.",
         HANDOFF_UNCONFIRMED: "The workbook send could not be confirmed. Keep local work and verify before retrying.",
+        BACKUP_INVALID: "The backup or clear request is invalid. No replacement was attempted.",
+        BACKUP_STALE: "The shared backup changed. Keep local work and review the latest backup before replacing it.",
+        BACKUP_RECOVERY_REQUIRED: "A shared backup operation needs verification. Keep local work and contact the administrator.",
+        BACKUP_NOT_INITIALIZED: "The existing shared backup has not been verified. No new file was created.",
+        BACKUP_EXTERNAL_CHANGE: "The shared backup changed outside its verified revision. Keep local work and contact the administrator.",
+        BACKUP_ROUTE_MISMATCH: "The shared backup does not contain the exact route version being cleared. Other work was kept.",
+        BACKUP_UNCONFIRMED: "The shared backup operation could not be verified. Keep local work and check the latest backup.",
         CSRF_REQUIRED: "Check the connection status in Settings and retry.",
     });
     const fallback = MESSAGES.AUTH_UNAVAILABLE;
@@ -116,8 +123,8 @@
         }
         async function executePermanentRequest(kind, payload) {
             if (refreshing) await refreshing;
-            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work", optimize: "/optimize", workbookInbox: "/workbook-inbox", routeOrder: "/api/drive/route-order", gigHandoff: "/api/drive/gig-handoff" };
-            if (!Object.hasOwn(paths, kind) || (["optimize", "routeOrder", "gigHandoff"].includes(kind) && payload === undefined) || (kind === "workbookInbox" && payload !== undefined)) throw Error("Unknown Google operation.");
+            const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work", optimize: "/optimize", workbookInbox: "/workbook-inbox", routeOrder: "/api/drive/route-order", gigHandoff: "/api/drive/gig-handoff", backupRead: "/api/drive/backup", backupSave: "/api/drive/backup", backupClear: "/api/drive/backup/clear" };
+            if (!Object.hasOwn(paths, kind) || (["optimize", "routeOrder", "gigHandoff", "backupSave", "backupClear"].includes(kind) && payload === undefined) || (["workbookInbox", "backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown Google operation.");
             if (!online()) throw Error("Offline. Saved work stays on this device.");
             if (busy) throw Error("Google connection is being checked. Retry this action.");
             busy = true;
@@ -135,7 +142,7 @@
                     }
                     state = "connected"; email = data.email; csrf = data.csrfToken;
                 }
-                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf, ["optimize", "routeOrder", "gigHandoff"].includes(kind) ? 120000 : kind === "workbookInbox" ? 15000 : 30000);
+                const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf, ["optimize", "routeOrder", "gigHandoff", "backupSave", "backupClear"].includes(kind) ? 120000 : kind === "workbookInbox" ? 15000 : 30000);
                 lastNotice = "";
                 return result;
             } catch (error) {
@@ -202,6 +209,42 @@
         });
     }
 
+    function createRollingBackupConnection({ request, crypto } = {}) {
+        const unconfirmed = () => Object.assign(Error(MESSAGES.BACKUP_UNCONFIRMED), { code: "BACKUP_UNCONFIRMED" });
+        async function digest(contents) {
+            const bytes = new TextEncoder().encode(contents);
+            const hash = await crypto.subtle.digest("SHA-256", bytes);
+            return Array.from(new Uint8Array(hash), x => x.toString(16).padStart(2, "0")).join("");
+        }
+        function metadata(result, field) {
+            const keys = ["revision", "digest", "deviceLabel", "updatedAt", field];
+            if (!result || typeof result !== "object" || Array.isArray(result) ||
+                Object.keys(result).length !== keys.length || !keys.every(k => Object.hasOwn(result, k)) ||
+                !Number.isSafeInteger(result.revision) || result.revision < 1 ||
+                typeof result.digest !== "string" || !/^[a-f0-9]{64}$/.test(result.digest) ||
+                typeof result.deviceLabel !== "string" || !result.deviceLabel.trim() || result.deviceLabel.length > 80 ||
+                typeof result.updatedAt !== "string" || !Number.isFinite(Date.parse(result.updatedAt)) ||
+                new Date(result.updatedAt).toISOString() !== result.updatedAt) throw unconfirmed();
+            return result;
+        }
+        async function read() {
+            const result = metadata(await request("backupRead"), "contents");
+            if (typeof result.contents !== "string" || await digest(result.contents) !== result.digest) throw unconfirmed();
+            return result;
+        }
+        async function mutate(kind, input) {
+            // Capture the exact operation before it enters the shared queue.
+            // Never choose or advance expectedRevision in this adapter.
+            const payload = JSON.parse(JSON.stringify(input));
+            const result = metadata(await request(kind, payload), "operationId");
+            if (result.operationId !== payload.operationId || result.revision !== payload.expectedRevision + 1 ||
+                result.deviceLabel !== payload.deviceLabel) throw unconfirmed();
+            if (kind === "backupSave" && await digest(JSON.stringify(payload.backup, null, 2)) !== result.digest) throw unconfirmed();
+            return result;
+        }
+        return Object.freeze({ read, save: input => mutate("backupSave", input), clear: input => mutate("backupClear", input) });
+    }
+
     function mount(root) {
         const doc = root.document;
         const panel = doc.getElementById("fmrConnectionPanel");
@@ -228,6 +271,7 @@
                 for (const button of [connect, reconnect, disconnect, check]) button.disabled = view.busy || !view.online;
             },
         });
+        root.FMRRollingBackupConnection = createRollingBackupConnection({ request: controller.permanentRequest, crypto: root.crypto });
         root.FMRWorkbookHandoff = createWorkbookHandoff({ request: controller.permanentRequest });
         root.FMRRouteConnection = Object.freeze({ request: controller.permanentRequest, isConnected: controller.isConnected, subscribe: controller.subscribe });
         root.FMRPermanentRecords = createPermanentRecords({ request: controller.permanentRequest, crypto: root.crypto });
@@ -251,5 +295,5 @@
         return controller;
     }
 
-    return Object.freeze({ createConnection, createPermanentRecords, createWorkbookHandoff, mount });
+    return Object.freeze({ createConnection, createPermanentRecords, createWorkbookHandoff, createRollingBackupConnection, mount });
 });
