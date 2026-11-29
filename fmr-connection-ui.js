@@ -36,6 +36,7 @@
 
     function createConnection({ request, navigate, online, render } = {}) {
         let state = "unknown", email = "", csrf = "", busy = false, lastNotice = "", leaving = false;
+        let refreshing = null, permanentQueue = Promise.resolve();
         function publish(message = lastNotice) {
             lastNotice = message;
             render({ state, email, busy, message, online: online() });
@@ -53,23 +54,28 @@
             if (!response.ok) throw Object.assign(Error("Connection request failed"), { code: data?.code });
             return data;
         }
-        async function refresh(message = "") {
-            if (busy) return;
-            if (!online()) { publish("Offline. Saved work is unchanged. Check status when online."); return; }
+        function refresh(message = "") {
+            if (refreshing) return refreshing;
+            if (busy) return Promise.resolve();
+            if (!online()) { publish("Offline. Saved work is unchanged. Check status when online."); return Promise.resolve(); }
             busy = true; publish(message || "Checking Google connection…");
-            try {
-                const data = await call("/auth/status");
-                if (data?.connected === true && typeof data.email === "string" && data.email &&
-                    typeof data.csrfToken === "string" && /^[a-f0-9]{64}$/.test(data.csrfToken)) {
-                    state = "connected"; email = data.email; csrf = data.csrfToken;
-                } else if (data?.connected === false) {
-                    state = "disconnected"; email = ""; csrf = "";
-                } else throw Error("Invalid connection response");
-                lastNotice = message;
-            } catch (error) {
-                state = "unknown"; email = ""; csrf = "";
-                lastNotice = notice(error?.code);
-            } finally { busy = false; publish(); }
+            const task = (async () => {
+                try {
+                    const data = await call("/auth/status");
+                    if (data?.connected === true && typeof data.email === "string" && data.email &&
+                        typeof data.csrfToken === "string" && /^[a-f0-9]{64}$/.test(data.csrfToken)) {
+                        state = "connected"; email = data.email; csrf = data.csrfToken;
+                    } else if (data?.connected === false) {
+                        state = "disconnected"; email = ""; csrf = "";
+                    } else throw Error("Invalid connection response");
+                    lastNotice = message;
+                } catch (error) {
+                    state = "unknown"; email = ""; csrf = "";
+                    lastNotice = notice(error?.code);
+                } finally { busy = false; publish(); }
+            })();
+            refreshing = task;
+            return task.finally(() => { if (refreshing === task) refreshing = null; });
         }
         async function connect(consent = false) {
             if (busy || !online() || state === "unknown" || (state === "connected" && !consent)) return;
@@ -98,7 +104,8 @@
                 lastNotice = notice(error?.code);
             } finally { busy = false; publish(); }
         }
-        async function permanentRequest(kind, payload) {
+        async function executePermanentRequest(kind, payload) {
+            if (refreshing) await refreshing;
             const paths = { corrections: "/api/drive/address-corrections", manualWork: "/api/drive/manual-work" };
             if (!Object.hasOwn(paths, kind)) throw Error("Unknown permanent record.");
             if (!online()) throw Error("Offline. Saved work stays on this device.");
@@ -106,26 +113,35 @@
             busy = true;
             publish();
             try {
-                const data = await call("/auth/status");
-                if (data?.connected !== true || typeof data.email !== "string" || !data.email ||
-                    typeof data.csrfToken !== "string" || !/^[a-f0-9]{64}$/.test(data.csrfToken)) {
-                    state = data?.connected === false ? "disconnected" : "unknown";
-                    email = ""; csrf = "";
-                    throw Object.assign(Error("Connection not verified"), { code: state === "disconnected" ? "SESSION_REQUIRED" : "AUTH_UNAVAILABLE" });
+                // The endpoint independently authenticates every request.
+                // Reuse the in-memory CSRF only for the currently verified session.
+                if (state !== "connected" || !csrf) {
+                    const data = await call("/auth/status");
+                    if (data?.connected !== true || typeof data.email !== "string" || !data.email ||
+                        typeof data.csrfToken !== "string" || !/^[a-f0-9]{64}$/.test(data.csrfToken)) {
+                        state = data?.connected === false ? "disconnected" : "unknown";
+                        email = ""; csrf = "";
+                        throw Object.assign(Error("Connection not verified"), { code: state === "disconnected" ? "SESSION_REQUIRED" : "AUTH_UNAVAILABLE" });
+                    }
+                    state = "connected"; email = data.email; csrf = data.csrfToken;
                 }
-                state = "connected"; email = data.email; csrf = data.csrfToken;
                 const result = await call(paths[kind], payload === undefined ? "GET" : "POST", payload, payload === undefined ? undefined : csrf);
                 lastNotice = "";
                 return result;
             } catch (error) {
                 if (["SESSION_REQUIRED", "REAUTHORIZATION_REQUIRED"].includes(error?.code)) {
                     state = "disconnected"; email = ""; csrf = "";
-                } else if (!Object.hasOwn(MESSAGES, error?.code ?? "") || error.code === "AUTH_UNAVAILABLE") {
+                } else if (!Object.hasOwn(MESSAGES, error?.code ?? "") || ["AUTH_UNAVAILABLE", "CSRF_REQUIRED", "DRIVE_TOKEN_REJECTED"].includes(error.code)) {
                     state = "unknown"; email = ""; csrf = "";
                 }
                 lastNotice = notice(error?.code);
                 throw Object.assign(Error(lastNotice), { code: error?.code });
             } finally { busy = false; publish(); }
+        }
+        function permanentRequest(kind, payload) {
+            const pending = permanentQueue.catch(() => {}).then(() => executePermanentRequest(kind, payload));
+            permanentQueue = pending;
+            return pending;
         }
         return Object.freeze({ refresh, connect, disconnect, permanentRequest, updateAvailability() { publish(); }, resume() { if (leaving) { leaving = false; busy = false; } return refresh(); } });
     }
