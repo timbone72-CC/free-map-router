@@ -97,6 +97,30 @@ function validState(x) {
         revision(x.revision) && id(x.fileId) && version(x.fileVersion) && hex(x.digest) &&
         label(x.deviceLabel) && timestamp(x.updatedAt) && validOperation(x.lastOperation) && validPending(x.pending);
 }
+function validateMutation(kind,input) {
+    if (!["save","clear"].includes(kind)) throw invalid();
+    const fields=["expectedRevision","operationId","deviceLabel",kind==="save"?"backup":"target"];
+    if (!exact(input,fields) || !revision(input.expectedRevision) ||
+        !revision(input.expectedRevision+1) || !operationId(input.operationId) || !label(input.deviceLabel)) throw invalid();
+    if (kind==="save") {
+        if (!plain(input.backup)) throw invalid();
+        parseWritable(JSON.stringify(input.backup));
+    } else if (!routeTarget(input.target)) throw invalid();
+}
+function validateReceipt(kind,result,input) {
+    const failure=()=>err(503,"BACKUP_UNCONFIRMED","The shared backup operation could not be verified. Keep local work and check the latest backup.");
+    const read=kind==="read";
+    if (!exact(result,["revision","digest","deviceLabel","updatedAt",read?"contents":"operationId"]) ||
+        !revision(result.revision) || !hex(result.digest) || !label(result.deviceLabel) || !timestamp(result.updatedAt)) throw failure();
+    if (read) {
+        try {
+            parseReadable(result.contents);
+            if (hash(result.contents)!==result.digest) throw failure();
+        } catch { throw failure(); }
+    } else if (result.operationId!==input.operationId || result.revision!==input.expectedRevision+1 ||
+        result.deviceLabel!==input.deviceLabel) throw failure();
+    return result;
+}
 function publicMeta(state) {
     return { revision: state.revision, digest: state.digest, deviceLabel: state.deviceLabel, updatedAt: state.updatedAt };
 }
@@ -151,8 +175,7 @@ function createRollingBackupCoordinator({ fileId, store, fetchImpl, clock=Date.n
         return {...publicMeta(state),operationId:p.id};
     }
     async function mutate(token,input,kind) {
-        const fields=["expectedRevision","operationId","deviceLabel",kind==="save"?"backup":"target"];
-        if (!exact(input,fields) || !revision(input.expectedRevision) || !operationId(input.operationId) || !label(input.deviceLabel)) throw invalid();
+        validateMutation(kind,input);
         const requestDigest=hash(JSON.stringify({kind,input}));
         const row=await current();
         if (!row) throw missing();
@@ -244,4 +267,4 @@ function createFirestoreRollingBackupStore({environment,request}={}) {
         },
     });
 }
-module.exports={createRollingBackupCoordinator,createFirestoreRollingBackupStore,parseReadable,parseWritable,clearMatchingRoute};
+module.exports={createRollingBackupCoordinator,createFirestoreRollingBackupStore,parseReadable,parseWritable,clearMatchingRoute,validateMutation,validateReceipt};
