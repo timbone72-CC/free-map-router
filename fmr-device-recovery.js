@@ -152,8 +152,10 @@
             write(storage, stops.MIGRATION_MARKER_KEY, new Date(file.createdAt).toISOString());
             write(storage, MARKER, null);
         } catch {
-            try { rollback(storage); }
-            catch { throw new Error("Device recovery interrupted. Rollback must finish before opening the app."); }
+            try {
+                // If the marker disappeared after commit, do not claim a rollback occurred.
+                if (!rollback(storage)) throw Error("Rollback journal unavailable.");
+            } catch { throw new Error("Device recovery interrupted. Rollback must finish before opening the app."); }
             throw new Error("Device recovery failed; prior local data was restored.");
         }
         return { deviceLabel: file.deviceLabel, createdAt: file.createdAt, addressCount: file.data[stops.STOPS_STORAGE_KEY].length };
