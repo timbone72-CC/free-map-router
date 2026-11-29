@@ -90,7 +90,14 @@
         if(!metadataValid(snapshot)||typeof snapshot.contents!=="string"||
             new TextEncoder().encode(snapshot.contents).length>recovery.MAX_BYTES||
             await digest(crypto,snapshot.contents)!==snapshot.digest)throw Error("Shared backup could not be verified.");
-        const parsed=backup.parseBackup(snapshot.contents);
+        // Review must not leave the ordinary file-restore handoff flags armed.
+        let parsed;
+        try { parsed=backup.parseBackup(snapshot.contents); }
+        finally {
+            backup.takeParsedGigsForRestore();
+            backup.takeParsedPlanningForRestore();
+            backup.takeParsedGoogleScheduleForRestore();
+        }
         if(!parsed.home)throw Error("The shared backup has no Home address. Local work was kept.");
         return parsed;
     }
@@ -153,10 +160,11 @@
         }
         async function save() {
             if(busy)return false;
+            let owned=false;
             try {
                 const allowed=await readyForReplacement();
                 if(!allowed||busy||get().pending)return false;
-                busy=true;
+                busy=true;owned=true;
                 let s=device(get());if(!s)return false;
                 const current=await api().read();
                 const parsed=await inspectSnapshot(current,crypto);
@@ -170,14 +178,15 @@
                 put(storage,{...get(),baseline:baseline(result,record),pending:null});
                 status("Backup complete: "+describe(result)+".");
                 return true;
-            }catch(e){report(e);return false;}finally{busy=false;}
+            }catch(e){report(e);return false;}finally{if(owned)busy=false;}
         }
         async function restore() {
             if(busy)return false;
+            let owned=false;
             try{
                 const allowed=await readyForReplacement();
                 if(!allowed||busy||get().pending)return false;
-                busy=true;
+                busy=true;owned=true;
                 const current=await api().read(),parsed=await inspectSnapshot(current,crypto);
                 const before=recovery.restoreBasis(storage);
                 if(!confirm("Restore shared backup from "+describe(current)+"?\n"+parsed.stops.length+" addresses. This replaces this device's saved Home, addresses, route, gigs and planning. Permanent library and preferences stay on this device."))return false;
@@ -188,7 +197,7 @@
                 if(sessionStorage.getItem(STAGE)!==raw)throw Error("Could not stage restore. Local work was kept.");
                 stageReload();
                 return true;
-            }catch(e){report(e);return false;}finally{busy=false;}
+            }catch(e){report(e);return false;}finally{if(owned)busy=false;}
         }
         function clear(slot) {
             if(busy){routeStatus("Finish the current backup operation before clearing a route.");return false;}
