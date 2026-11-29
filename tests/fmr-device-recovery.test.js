@@ -104,3 +104,35 @@ test("journal quota failure prevents data replacement; malformed legacy data not
     set(stops.STOPS_STORAGE_KEY, "not-json");
     assert.throws(() => exportFile(dest), /invalid/);
 });
+
+test("recovery preserves multi-day completion, exact pending workbook identities and date", () => {
+    const s = source();
+    const saved = stops.readStops(s).stops;
+    stops.writeStops(s, [...saved, { id: "b", address: "200 Main St, Elk City, OK" }, { id: "c", address: "300 Main St, Elk City, OK" }]);
+    const ids = new Set(["a", "b", "c"]);
+    const ts = now.toISOString();
+    const snapshot = (id, order) => ({ routeIds: [id], sourceUpdatedAt: ts, optimizationStatus: "not_optimized", orderIdsByStopId: { [id]: [order] } });
+    const day = (dayId, date, id, order) => ({
+        dayId, revision: 1, updatedAt: ts,
+        dayContext: { routeDate: date, departureTime: "07:00", preferredFinishTime: "16:00", homeByTime: "18:00", timeZone: "America/Chicago" },
+        google: snapshot(id, order), basic: snapshot(id, order),
+    });
+    let h = routes.normalizeRouteHistory({ version: 7, activePlan: {
+        planId: "plan-recovery", revision: 1, updatedAt: ts, activeDayId: "d1",
+        workItems: [{ kind: "workbook", workItemId: "ORDER-A", stopId: "a" }, { kind: "workbook", workItemId: "ORDER-B", stopId: "b" }],
+        standaloneStops: [], days: [day("d1", "2026-11-28", "a", "ORDER-A"), day("d2", "2026-11-29", "b", "ORDER-B")],
+    }, pending: null }, ids);
+    h = routes.completeActivePlanStop(h, "a", ids, "2026-11-28T15:00:00Z");
+    h = routes.stageWorkbookRoute(h, ["c"], "2026-11-29T15:00:00Z", ids, { c: ["ORDER-C"] }, null, "2026-12-01").history;
+    routes.writeRouteHistory(s, routes.markRestoreReplacement(h), ids);
+    const text = exportFile(s), dest = memory();
+    recovery.restore(dest, text, { confirmed: true });
+    const restored = routes.readRouteHistory(dest, ids);
+    assert.equal(restored.activePlan.days.length, 2);
+    assert.equal(restored.activePlan.days[0].completedWorkItems[0].workItemId, "ORDER-A");
+    assert.equal(restored.activePlan.days[1].dayContext.routeDate, "2026-11-29");
+    assert.deepEqual(restored.activePlan.days[1].google.orderIdsByStopId, { b: ["ORDER-B"] });
+    assert.deepEqual(restored.pending.orderIdsByStopId, { c: ["ORDER-C"] });
+    assert.equal(restored.pending.planningDate, "2026-12-01");
+    assert.deepEqual(recovery.inspect(exportFile(dest)).data, recovery.inspect(text).data);
+});
