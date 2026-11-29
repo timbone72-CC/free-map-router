@@ -163,7 +163,8 @@ function validPending(p) {
         typeof p.id === "string" && /^[a-f0-9-]{36}$/.test(p.id) &&
         typeof p.fileId === "string" && ID.test(p.fileId) &&
         typeof p.baseVersion === "string" && /^[1-9]\d{0,39}$/.test(p.baseVersion) &&
-        HASH.test(p.baseDigest) && HASH.test(p.targetDigest) &&
+        typeof p.baseDigest === "string" && HASH.test(p.baseDigest) &&
+        typeof p.targetDigest === "string" && HASH.test(p.targetDigest) &&
         Number.isSafeInteger(p.startedAt) && p.startedAt >= 0);
 }
 
