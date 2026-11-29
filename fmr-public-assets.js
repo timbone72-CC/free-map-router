@@ -7,7 +7,7 @@ const { ORIGINS } = require("./fmr-google-authorization.js");
 
 // Exact public assets only. Never resolve a request path against the repository.
 const PUBLIC_FILES = Object.freeze([
-    "index.html", "about.html", "privacy.html", "terms.html", "styles.css",
+    "index.html", "manifest.webmanifest", "icons/frn-icon.svg", "about.html", "privacy.html", "terms.html", "styles.css",
     "contract.js", "gig-contract.js", "work-item-planning.js", "route-work-planning.js",
     "manual-work-library.js", "geocoder.js", "settings.js", "route-plan.js",
     "route-plan-days.js", "route-history.js", "workday-context.js", "route-work-clear.js",
@@ -26,6 +26,8 @@ const TYPES = Object.freeze({
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".webmanifest": "application/manifest+json",
 });
 const HOST = new URL(ORIGINS.candidate).host;
 const SETTINGS_MARKER = "<h2>Settings</h2>";
