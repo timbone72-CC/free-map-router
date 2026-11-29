@@ -32,7 +32,7 @@ function memory() {
         async remove(key) { rows.delete(key); },
     };
 }
-async function fixture(t) {
+async function fixture(t, businessReads = null) {
     let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
@@ -58,7 +58,7 @@ async function fixture(t) {
             const v = String(secrets.size + 1); secrets.set(v, structuredClone(g)); return v;
         } },
     });
-    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, limitStart: async () => { limits++; } });
+    const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, limitStart: async () => { limits++; } });
     const server = http.createServer(createRequestHandler({
         candidateAuth, optimize: async () => { throw Error("live optimization called"); },
         readInbox: async () => { throw Error("live inbox called"); },
@@ -197,4 +197,79 @@ test("browser callback returns to Settings with fixed result and no sensitive qu
     assert.equal(result.status, 303);
     assert.equal(result.headers.location, "/#google-connection=CONNECTED");
     assert.doesNotMatch(result.headers.location, /fixture-code|state=/);
+});
+
+test("named Drive reads require a verified session and pass only the server-held access grant", async t => {
+    const { createGovernedDriveReader } = require("../fmr-drive-records.js");
+    const { WORKBOOK_FOLDER_ID, DRIVE_CORRECTIONS_NAME } = require("../google-drive.js");
+    const { DRIVE_MANUAL_WORK_NAME } = require("../manual-work-drive.js");
+    const { createCorrectionRecord } = require("../address-corrections.js");
+    const { emptyLibrary } = require("../manual-work-library.js");
+    const date = new Date("2026-11-29T12:00:00Z");
+    const records = [
+        { id: "corrections-fixture", name: DRIVE_CORRECTIONS_NAME, contents: JSON.stringify(createCorrectionRecord([], date)) },
+        { id: "library-fixture", name: DRIVE_MANUAL_WORK_NAME, contents: JSON.stringify(emptyLibrary(date)) },
+    ];
+    const meta = file => ({ id: file.id, name: file.name, parents: [WORKBOOK_FOLDER_ID], mimeType: "application/json",
+        trashed: false, version: "1", size: String(Buffer.byteLength(file.contents)) });
+    let calls = 0, rejected = false;
+    const reads = createGovernedDriveReader({ fetchImpl: async (target, options) => {
+        calls++;
+        const url = new URL(target);
+        assert.equal(url.origin, "https://www.googleapis.com");
+        assert.equal(options.method, "GET");
+        assert.equal(options.headers.authorization, "Bearer not-browser-access");
+        assert.equal(options.redirect, "error");
+        if (rejected) return new Response("private provider detail", { status: 403 });
+        if (url.pathname === "/drive/v3/files/" + WORKBOOK_FOLDER_ID) return Response.json({
+            id: WORKBOOK_FOLDER_ID, name: "Free Map Router", mimeType: "application/vnd.google-apps.folder", trashed: false,
+        });
+        if (url.pathname === "/drive/v3/files") {
+            const file = records.find(r => url.searchParams.get("q") === "name = '" + r.name + "' and '" + WORKBOOK_FOLDER_ID + "' in parents and trashed = false");
+            assert.ok(file);
+            return Response.json({ files: [meta(file)] });
+        }
+        const file = records.find(r => url.pathname === "/drive/v3/files/" + r.id);
+        assert.ok(file);
+        return url.searchParams.get("alt") === "media" ? new Response(file.contents) : Response.json(meta(file));
+    } });
+    const f = await fixture(t, reads);
+    const corrections = "/api/drive/address-corrections", library = "/api/drive/manual-work";
+    assert.equal((await f.request(corrections, { headers: { authorization: "Bearer legacy" } })).body.code, "SESSION_REQUIRED");
+    assert.equal(calls, 0);
+    const loggedIn = await f.finish(await f.start());
+    const cookie = loggedIn.headers["set-cookie"][1].split(";")[0];
+    assert.equal((await f.request(library, { headers: { cookie, origin: "https://evil.example" } })).status, 403);
+    assert.equal((await f.request(library + "?fileId=other", { headers: { cookie } })).status, 400);
+    assert.equal((await f.post(corrections, {}, { cookie })).status, 405);
+    assert.equal((await f.request("/api/drive/any-file", { headers: { cookie } })).status, 404);
+    assert.equal(calls, 0);
+    const a = await f.request(corrections, { headers: { cookie } });
+    const b = await f.request(library, { headers: { cookie } });
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    assert.deepEqual(a.body, { contents: records[0].contents });
+    assert.deepEqual(b.body, { contents: records[1].contents });
+    assert.equal(a.headers["cache-control"], "no-store");
+    assert.equal(calls, 8);
+    assert.doesNotMatch(JSON.stringify([a,b]), /not-browser-access|not-browser-refresh|fixture-secret/);
+    rejected = true;
+    const failure = await f.request(corrections, { headers: { cookie } });
+    assert.equal(failure.body.code, "DRIVE_ACCESS_REQUIRED");
+    assert.doesNotMatch(failure.raw, /private provider detail/);
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    assert.equal(status.body.connected, true);
+    await f.post("/auth/disconnect", {}, { cookie, "x-fmr-csrf": status.body.csrfToken });
+    const count = calls;
+    assert.equal((await f.request(library, { headers: { cookie } })).status, 401);
+    assert.equal(calls, count);
+});
+
+test("configured candidate without an isolated business reader rejects both named reads", async t => {
+    const f = await fixture(t);
+    const callback = await f.finish(await f.start());
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    for (const path of ["/api/drive/address-corrections", "/api/drive/manual-work"]) {
+        assert.equal((await f.request(path, { headers: { cookie } })).body.code, "CANDIDATE_DATA_DISABLED");
+    }
 });
