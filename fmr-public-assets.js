@@ -119,7 +119,7 @@ async function serveCandidateAsset(request, response) {
                 html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
                     .replace("</body>", '<script src="fmr-connection-ui.js?v=1.0.0"></script>\n    </body>')
                     .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
-                    .replace("<main>", "<main hidden inert style="display:none">")
+                    .replace("<main>", '<main hidden inert style="display:none">')
                     .replace("</main>", "</main>" + STARTUP_PANEL)
                     .replace(/<script src="([^"]+)"\s*><\/script>/g, (_, src) => {
                         const asset = src.split("?")[0];
