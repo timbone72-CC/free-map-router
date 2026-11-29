@@ -2581,6 +2581,11 @@ function savePermanentAddressCorrections(stops, proposedStreetRule = null) {
 }
 
 async function sendDisplayedRouteOrderToWorkbook() {
+    // New-origin sends are owned exclusively by the active-Day controller.
+    if (globalThis.FMRStartup) {
+        if (els.workbookRouteOrderStatus) els.workbookRouteOrderStatus.textContent = "Active-Day send is unavailable. Refresh the app and retry.";
+        return null;
+    }
     if (routeOrderSendPromise) return routeOrderSendPromise;
 
     let routeOrder;
