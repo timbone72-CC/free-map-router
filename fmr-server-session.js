@@ -13,6 +13,11 @@ function digest(value) {
     return createHash("sha256").update(value).digest("hex");
 }
 
+function sessionCsrfToken(token) {
+    if (typeof token !== "string" || !TOKEN.test(token)) throw new Error("Invalid session token.");
+    return digest("fmr-session-csrf:" + token);
+}
+
 function sessionCookie(token) {
     if (!TOKEN.test(token)) throw new Error("Invalid session token.");
     return COOKIE_NAME + "=" + token + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + ABSOLUTE_MS / 1000;
@@ -97,7 +102,7 @@ function createSessionService({ store, allowedEmail, clock = Date.now } = {}) {
                 if (await store.replace(key, stored.version, next)) {
                     return {
                         ...binding, expiresAt: next.expiresAt,
-                        csrfToken: digest("fmr-session-csrf:" + token),
+                        csrfToken: sessionCsrfToken(token),
                     };
                 }
             }
@@ -179,5 +184,5 @@ function createFirestoreSessionStore({ environment, request } = {}) {
 
 module.exports = {
     IDLE_MS, ABSOLUTE_MS, COOKIE_NAME, readSessionCookie, clearSessionCookie,
-    createSessionService, createFirestoreSessionStore,
+    createSessionService, createFirestoreSessionStore, sessionCsrfToken,
 };

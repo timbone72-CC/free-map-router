@@ -129,7 +129,6 @@ function createGoogleAuthorization({ environment, allowedEmail, readClientSecret
             }
             const body = await tokenRequest({ grant_type: "authorization_code", code,
                 redirect_uri: redirectUri, code_verifier: transaction.verifier }, false);
-            const scope = validateScope(body.scope, true);
             if (!credential(body.id_token)) fail("IDENTITY_NOT_VERIFIED", "Google identity could not be verified.");
             let claims;
             try { claims = await verify(body.id_token); }
@@ -141,6 +140,7 @@ function createGoogleAuthorization({ environment, allowedEmail, readClientSecret
                 fail("IDENTITY_NOT_VERIFIED", "Google identity could not be verified.");
             }
             if (email !== approved) fail("ACCOUNT_NOT_ALLOWED", "Use the approved company Google account.");
+            const scope = validateScope(body.scope, true);
             return { subject: claims.sub, email, scope, accessToken: body.access_token,
                 refreshToken: body.refresh_token ?? null, expiresAt: clock() + body.expires_in * 1000 };
         },
