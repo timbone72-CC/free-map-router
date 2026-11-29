@@ -1,0 +1,115 @@
+"use strict";
+
+const { readFile } = require("node:fs/promises");
+const { createHash } = require("node:crypto");
+const path = require("node:path");
+const { ORIGINS } = require("./fmr-google-authorization.js");
+
+// Exact public assets only. Never resolve a request path against the repository.
+const PUBLIC_FILES = Object.freeze([
+    "index.html", "about.html", "privacy.html", "terms.html", "styles.css",
+    "contract.js", "gig-contract.js", "work-item-planning.js", "route-work-planning.js",
+    "manual-work-library.js", "geocoder.js", "settings.js", "route-plan.js",
+    "route-plan-days.js", "route-history.js", "workday-context.js", "route-work-clear.js",
+    "backup.js", "inbox.js", "address-corrections.js", "address-filters.js",
+    "google-drive.js", "manual-work-drive.js", "gig-handoff.js", "route-order.js",
+    "route-order-ui.js", "google-route-contract.js", "routing.js", "garmin-gpx.js",
+    "manual-gigs.js", "work-item-planning-runtime.js", "gig-handoff-ui.js",
+    "route-work-controls.js", "planner-model.js", "route-plan-controls.js",
+    "assumed-route-location.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
+    "vendor/leaflet.css", "vendor/leaflet.js",
+]);
+const FILES = new Map(PUBLIC_FILES.map(file => ["/" + file, file]));
+FILES.set("/", "index.html");
+const TYPES = Object.freeze({
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+});
+const HOST = new URL(ORIGINS.candidate).host;
+const GIS_TAG = '<script src="https://accounts.google.com/gsi/client" async></script>';
+
+function documentPolicy(html) {
+    // Existing inline app script is trusted repository content, not request input.
+    const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)]
+        .map(match => "'sha256-" + createHash("sha256").update(match[1].replace(/\r\n?/g, "\n")).digest("base64") + "'");
+    return [
+        "default-src 'none'",
+        ["script-src 'self'", ...hashes].join(" "),
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://basemap.nationalmap.gov",
+        "connect-src 'self' https://nominatim.openstreetmap.org https://api.geoapify.com",
+        "font-src 'self'",
+        "object-src 'none'",
+        "frame-src 'none'",
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "worker-src 'none'",
+    ].join("; ");
+}
+
+function allowedQuery(file, query) {
+    if (!query) return true;
+    if (file === "index.html") return /^\?update=[0-9]{1,16}$/.test(query);
+    if (file.endsWith(".js") || file.endsWith(".css")) return /^\?v=[A-Za-z0-9._-]{1,64}$/.test(query);
+    return false;
+}
+
+function respond(response, status, content, headers, head) {
+    response.writeHead(status, {
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "content-length": content.length,
+        ...headers,
+    });
+    response.end(head ? undefined : content);
+}
+
+// Returns false for non-asset paths so the existing candidate auth handler owns them.
+async function serveCandidateAsset(request, response) {
+    const target = request.url;
+    if (typeof target !== "string" || target.length > 16384) return false;
+    const split = target.indexOf("?");
+    const rawPath = split === -1 ? target : target.slice(0, split);
+    const query = split === -1 ? "" : target.slice(split);
+    const file = FILES.get(rawPath);
+    if (!file) return false;
+    const head = request.method === "HEAD";
+    if (request.headers.host !== HOST) {
+        respond(response, 403, Buffer.from("Forbidden"), { "content-type": "text/plain; charset=utf-8" }, head);
+        return true;
+    }
+    if (request.method !== "GET" && !head) {
+        respond(response, 405, Buffer.from("Method not allowed"), { "content-type": "text/plain; charset=utf-8", allow: "GET, HEAD" }, false);
+        return true;
+    }
+    if (!allowedQuery(file, query)) {
+        respond(response, 400, Buffer.from("Invalid query"), { "content-type": "text/plain; charset=utf-8" }, head);
+        return true;
+    }
+    try {
+        let content = await readFile(path.join(__dirname, file));
+        const headers = { "content-type": TYPES[path.extname(file)] };
+        if (file.endsWith(".html")) {
+            let html = content.toString("utf8");
+            // Candidate has no legacy browser OAuth. The permanent account UI is
+            // integrated later; leave the live GitHub Pages index untouched.
+            if (file === "index.html") {
+                if (html.includes(GIS_TAG)) html = html.replace(GIS_TAG, "");
+                // Until the account integration batch, local-only candidate UI
+                // must not acquire browser Google credentials or contact live APIs.
+            }
+            headers["content-security-policy"] = documentPolicy(html);
+            content = Buffer.from(html);
+        }
+        respond(response, 200, content, headers, head);
+    } catch {
+        respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain; charset=utf-8" }, head);
+    }
+    return true;
+}
+
+module.exports = { PUBLIC_FILES, serveCandidateAsset };
