@@ -81,7 +81,7 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
         assert.ok(script.includes("'sha256-" + digest + "'"));
     }
     for (const file of PUBLIC_FILES.filter(x => !x.endsWith(".html"))) {
-        const result = await f.request("/" + file + "?v=1.0");
+        const result = await f.request("/" + file + (file.endsWith(".js") || file.endsWith(".css") ? "?v=1.0" : ""));
         assert.equal(result.status, 200, file);
         assert.equal(result.body, fs.readFileSync(path.join(root, file), "utf8"), file);
         assert.match(result.headers["content-type"], file.endsWith(".js") ? /javascript/ : file.endsWith(".css") ? /text\/css/ : file.endsWith(".svg") ? /image\/svg\+xml/ : /application\/manifest\+json/);
