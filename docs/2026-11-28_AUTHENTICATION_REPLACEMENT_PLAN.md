@@ -3,7 +3,7 @@
 **Operator approval:** 2026-11-28  
 **Status:** APPROVED — implementation pending; recurring defect open  
 **Repository:** `timbone72-CC/free-map-router`  
-**Next task:** 2 — verify existing Google Cloud configuration
+**Next task:** 2 — verify existing Google Cloud configuration (in progress)
 
 ## Problem and evidence
 
@@ -29,7 +29,7 @@ Use PENDING / IN PROGRESS / VERIFIED; record evidence, commit/PR, and remaining 
 | Task | Scope | Status |
 | --- | --- | --- |
 | 1 | Establish required behavior and obtain operator approval | VERIFIED — 2026-11-28 |
-| 2 | Verify existing Google Cloud configuration and architecture feasibility | PENDING |
+| 2 | Verify existing Google Cloud configuration and architecture feasibility | IN PROGRESS |
 | 3 | Implement secure persistent FMR session and renewable Drive authorization using existing backend where feasible | PENDING |
 | 4 | Integrate every auth entry point and retire obsolete prompts/renewal logic | PENDING |
 | 5 | Verify focused behavior, full regression gate and real-device acceptance | PENDING |
@@ -85,3 +85,6 @@ This change records the approved plan and links it from the existing field-work 
 ## Progress evidence
 
 - 2026-11-28: Operator approved the six-task plan after review of prior repairs and current browser/backend source. Task 1 verified; Task 2 pending. No cloud or runtime changes made.
+
+- 2026-11-28: Live Cloud Run inspection confirms service `fmr-route-optimizer`, `us-central1`, revision `fmr-route-optimizer-00092-hph` at 100% traffic at time of inspection, with expected runtime service account. Project-level IAM output for that account lists `roles/routeoptimization.editor`. OAuth Audience is External / Testing with two test users; Publish app is disabled pending Branding configuration. Homepage, privacy-policy and terms URLs are blank. These are confirmed configuration observations, not a complete runtime or IAM audit. External Testing imposes a seven-day refresh-token lifetime for grants that include Drive; it does not by itself explain same-day prompts. See https://developers.google.com/identity/protocols/oauth2#expiration.
+- 2026-11-28: Level 1 public branding prerequisite prepared: standalone `about.html`, `privacy.html`, and `terms.html` on existing GitHub Pages, plus this progress record. Public homepage explains app purpose and links to policy; privacy policy documents current data handling, not future unimplemented authentication. No changes to existing app entry point, scripts, scope, credentials, IAM, hosting origin, or workbook handoff. No workbook/router integration impact. Diff review and repository CI required; verify actual public URLs after merge, then enter URLs in Branding. Do not publish OAuth or change permissions until remaining configuration review is complete. Google acceptance/domain verification and live client settings remain unverified. Recheck current Cloud Run revision before implementation because main-branch merges may trigger a deployment.
