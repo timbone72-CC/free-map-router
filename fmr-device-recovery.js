@@ -190,5 +190,6 @@
         const file = {app:APP,recoveryVersion:VERSION,deviceLabel:"Shared backup",createdAt:now.toISOString(),data};
         return restore(storage,JSON.stringify(file),{confirmed:true,sharedState});
     }
-    return Object.freeze({ APP, VERSION, MARKER, ROLLING_KEY, MAX_BYTES, create, inspect, filename, restore, restoreShared, rollback });
+    const restoreBasis = storage => JSON.stringify(capture(storage, JOURNAL_KEYS));
+    return Object.freeze({ APP, VERSION, MARKER, ROLLING_KEY, MAX_BYTES, create, inspect, filename, restore, restoreShared, restoreBasis, rollback });
 });
