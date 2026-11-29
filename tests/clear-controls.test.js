@@ -28,7 +28,11 @@ test("Addresses and Build Route expose unambiguous clear controls", () => {
 });
 
 test("Clear Route removes only route selection and preserves saved jobs", () => {
-    const body = functionBody(appSource, "clearRouteSelection");
+    const entry = functionBody(appSource, "clearRouteSelection");
+    assert.match(entry, /rollingBackupController\.clear\(activeRouteSlot\)/);
+    assert.match(entry, /return clearLocalRouteSelection\(\)/);
+    assert.doesNotMatch(entry, /jobs\s*=|writeJobs\(/);
+    const body = functionBody(appSource, "clearLocalRouteSelection");
     assert.match(body, /routeIds = \[\]/);
     assert.match(body, /renderJobsList\(\)/);
     assert.match(body, /renderRouteList\(\)/);
