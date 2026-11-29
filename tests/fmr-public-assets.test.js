@@ -1,0 +1,108 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const http = require("node:http");
+const { createHash } = require("node:crypto");
+const { PUBLIC_FILES } = require("../fmr-public-assets.js");
+const { ORIGINS } = require("../fmr-google-authorization.js");
+const { createRequestHandler } = require("../google-route-server.js");
+
+const host = new URL(ORIGINS.candidate).host;
+const root = path.join(__dirname, "..");
+
+async function fixture(t, candidate = true) {
+    const calls = [];
+    const handler = createRequestHandler(candidate ? {
+        candidateAuth: async (request, response, url) => {
+            calls.push(url.pathname);
+            response.writeHead(404, { "content-type": "application/json" });
+            response.end('{"code":"NOT_FOUND"}');
+        },
+    } : {});
+    const server = http.createServer(handler);
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const request = (target, { method = "GET", headers = {} } = {}) => new Promise((resolve, reject) => {
+        const req = http.request({ hostname: "127.0.0.1", port: server.address().port, path: target, method,
+            headers: { host, ...headers } }, res => {
+            const chunks = [];
+            res.on("data", chunk => chunks.push(chunk));
+            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+        });
+        req.on("error", reject);
+        req.end();
+    });
+    return { request, calls };
+}
+
+test("public manifest contains every local stylesheet and script used by index", () => {
+    const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+    const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => m[1])
+        .filter(ref => !/^https?:|^mailto:|^#/.test(ref)).map(ref => ref.split("?")[0]);
+    for (const file of assets) assert.ok(PUBLIC_FILES.includes(file), file);
+    for (const file of PUBLIC_FILES) assert.ok(fs.statSync(path.join(root, file)).isFile(), file);
+    assert.equal(new Set(PUBLIC_FILES).size, PUBLIC_FILES.length);
+});
+
+test("candidate serves actual app and versioned assets, with browser OAuth and legacy cross-origin APIs blocked", async t => {
+    const f = await fixture(t);
+    const res = await f.request("/");
+    assert.equal(res.status, 200);
+    assert.match(res.headers["content-type"], /text\/html/);
+    assert.equal(res.headers["cache-control"], "no-store");
+    assert.equal(res.headers["referrer-policy"], "no-referrer");
+    assert.equal(res.headers["x-content-type-options"], "nosniff");
+    assert.match(res.body, /id="settingsForm"/);
+    assert.doesNotMatch(res.body, /accounts\.google\.com\/gsi\/client/);
+    const policy = res.headers["content-security-policy"];
+    const script = policy.split("; ").find(x => x.startsWith("script-src "));
+    const connect = policy.split("; ").find(x => x.startsWith("connect-src "));
+    assert.doesNotMatch(script, /unsafe-inline|google|https:|\*/);
+    assert.equal(connect, "connect-src 'self' https://nominatim.openstreetmap.org https://api.geoapify.com");
+    assert.match(policy, /frame-src 'none'; frame-ancestors 'none'/);
+    for (const m of res.body.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {
+        const digest = createHash("sha256").update(m[1].replace(/\r\n?/g, "\n")).digest("base64");
+        assert.ok(script.includes("'sha256-" + digest + "'"));
+    }
+    for (const file of PUBLIC_FILES.filter(x => !x.endsWith(".html"))) {
+        const result = await f.request("/" + file + "?v=1.0");
+        assert.equal(result.status, 200, file);
+        assert.equal(result.body, fs.readFileSync(path.join(root, file), "utf8"), file);
+        assert.match(result.headers["content-type"], file.endsWith(".js") ? /javascript/ : /text\/css/);
+    }
+    assert.equal((await f.request("/?update=1700000000000")).status, 200);
+    assert.equal((await f.request("/index.html?update=1700000000000")).status, 200);
+    assert.equal((await f.request("/privacy.html")).status, 200);
+    const head = await f.request("/app.js?v=1", { method: "HEAD" });
+    assert.equal(head.status, 200);
+    assert.equal(head.body, "");
+    assert.ok(Number(head.headers["content-length"]) > 0);
+    assert.deepEqual(f.calls, []);
+});
+
+test("candidate refuses private files, arbitrary paths, traversal, unsupported methods and foreign hosts", async t => {
+    const f = await fixture(t);
+    for (const target of ["/package.json", "/package-lock.json", "/google-route-server.js",
+        "/fmr-auth-http.js", "/fmr-google-authorization.js", "/fmr-grant-coordinator.js",
+        "/fmr-server-session.js", "/fmr-login-transaction.js", "/fmr-public-assets.js", "/.env",
+        "/.git/config", "/docs/2026-11-28_AUTHENTICATION_REPLACEMENT_PLAN.md",
+        "/tests/fmr-auth-http.test.js", "/vendor/../index.html", "/%69ndex.html",
+        "//index.html", "/vendor/%2e%2e/package.json", "/node_modules/google-auth-library/package.json"]) {
+        assert.equal((await f.request(target)).status, 404, target);
+    }
+    assert.equal((await f.request("/app.js?path=../package.json")).status, 400);
+    assert.equal((await f.request("/", { method: "POST" })).status, 405);
+    assert.equal((await f.request("/", { headers: { host: new URL(ORIGINS.production).host } })).status, 403);
+    assert.equal((await f.request("/auth/status")).status, 404);
+    assert.equal(f.calls.at(-1), "/auth/status");
+});
+
+test("legacy server does not serve candidate assets", async t => {
+    const f = await fixture(t, false);
+    assert.equal((await f.request("/")).status, 404);
+    assert.equal((await f.request("/app.js")).status, 404);
+    assert.equal((await f.request("/health")).status, 200);
+});
