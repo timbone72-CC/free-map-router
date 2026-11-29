@@ -12,6 +12,10 @@ This is the single planning source of truth for this expansion. Add future ideas
 
 The evidence and product reasoning behind the current route-planner direction are recorded in `docs/2026-09-02_ROUTE_PLANNER_PRODUCT_AUDIT.md`. That audit preserves alternatives, risks, and deferred ideas; this roadmap carries only the operator-approved direction so the planning source of truth stays concise.
 
+## Approved Authentication Reliability Correction — 2026-11-28
+
+The recurring Google sign-in defect is an approved, bounded maintenance project. Track its six tasks and evidence in the [Authentication Replacement Plan](2026-11-28_AUTHENTICATION_REPLACEMENT_PLAN.md), the authoritative record for this correction. Task 1 (required behavior and approval) is verified; Task 2 (live Google Cloud configuration and architecture feasibility) is next. This reference does not change the existing expansion phase sequence or authorize unrelated runtime changes.
+
 ## Data Ownership Rules
 
 - Every manually created gig receives a stable internal `Gig_ID` or equivalent permanent job identity. Address alone is never the job identity.
