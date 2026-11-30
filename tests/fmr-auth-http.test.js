@@ -562,21 +562,19 @@ test("rolling backup HTTP rejects unverified receipts and configured candidate d
 });
 
 
-test("configured candidate opts in only to pinned permanent record reads and keeps all writes disabled", async () => {
-    const env = { FMR_AUTH_MODE: "candidate", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: "2" };
+test("configured candidate opts in only to pinned permanent record reads and keeps all writes disabled", async t => {
+    const { createConfiguredPermanentReads } = require("../fmr-auth-http.js");
     const paths = ["/api/drive/address-corrections", "/api/drive/manual-work"];
-    const pinned = { ...env, FMR_AUTH_PERMANENT_READS: "read-only", FMR_AUTH_CORRECTIONS_FILE_ID: "correction-fixture", FMR_AUTH_MANUAL_WORK_FILE_ID: "library-fixture" };
-    assert.throws(() => createConfiguredCandidateAuth({ ...env, FMR_AUTH_PERMANENT_READS: "enabled" }), /read mode/);
-    assert.throws(() => createConfiguredCandidateAuth({ ...env, FMR_AUTH_PERMANENT_READS: "read-only" }), /file IDs/);
-    assert.throws(() => createConfiguredCandidateAuth({ ...pinned, FMR_AUTH_MANUAL_WORK_FILE_ID: "correction-fixture" }), /file IDs/);
-    const disabled = createConfiguredCandidateAuth(env);
-    const readOnly = createConfiguredCandidateAuth(pinned);
-    async function request(handler, path, method = "GET") {
-        let status, payload;
-        await handler({ method, url: path, headers: { host, origin } }, {
-            writeHead(code) { status = code; }, end(raw) { payload = JSON.parse(raw); },
-        }, new URL(path, origin));
-        return { status, code: payload.code };
+    const pinned = { FMR_AUTH_PERMANENT_READS: "read-only", FMR_AUTH_CORRECTIONS_FILE_ID: "correction-fixture", FMR_AUTH_MANUAL_WORK_FILE_ID: "library-fixture" };
+    assert.throws(() => createConfiguredPermanentReads({ FMR_AUTH_PERMANENT_READS: "enabled" }), /read mode/);
+    assert.throws(() => createConfiguredPermanentReads({ FMR_AUTH_PERMANENT_READS: "read-only" }), /file IDs/);
+    assert.throws(() => createConfiguredPermanentReads({ ...pinned, FMR_AUTH_MANUAL_WORK_FILE_ID: "correction-fixture" }), /file IDs/);
+    assert.equal(createConfiguredPermanentReads({}), null);
+    const disabled = await fixture(t, createConfiguredPermanentReads({}));
+    const readOnly = await fixture(t, createConfiguredPermanentReads(pinned));
+    async function request(f, path, method = "GET") {
+        const result = method === "POST" ? await f.post(path) : await f.request(path);
+        return { status: result.status, code: result.body.code };
     }
     for (const path of paths) {
         assert.deepEqual(await request(disabled, path), { status: 403, code: "CANDIDATE_DATA_DISABLED" });
