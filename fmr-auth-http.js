@@ -6,7 +6,7 @@ const { WorkbookInboxError, MAX_INBOX_BYTES, WORKBOOK_FOLDER_ID } = require("./w
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
 const { DriveRecordError, createGovernedDriveReader, createGovernedDriveWriter, createGovernedHandoffWriter, createFirestoreDriveSaveStore, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
-const { validateMutation: validateBackupMutation, validateReceipt: validateBackupReceipt } = require("./fmr-rolling-backup.js");
+const { createRollingBackupCoordinator, createFirestoreRollingBackupStore, validateMutation: validateBackupMutation, validateReceipt: validateBackupReceipt } = require("./fmr-rolling-backup.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
 const { createLoginTransactions, createFirestoreLoginStore, readLoginCookie, clearLoginCookie } = require("./fmr-login-transaction.js");
@@ -402,6 +402,26 @@ function createConfiguredHandoffOperations(env, { fetchImpl, createStore = creat
     return Object.freeze({ routeOrder: writer.routeOrder, gigHandoff: writer.gigHandoff });
 }
 
+// Trusted server-side composition only. Initialization and recovery are
+// explicit internal operations; startup never adopts or changes a backup.
+function createConfiguredBackupCoordinator(env, { fetchImpl, createStore = createFirestoreRollingBackupStore } = {}) {
+    const mode = env.FMR_AUTH_ROLLING_BACKUP ?? "disabled";
+    if (mode === "disabled") return null;
+    if (mode !== "exclusive-writer") throw Error("Unknown rolling backup mode.");
+    if (env.FMR_AUTH_LEGACY_WRITERS_QUIESCED !== "confirmed") throw Error("Exclusive legacy writer isolation must be confirmed.");
+    const fileId = env.FMR_AUTH_BACKUP_FILE_ID;
+    const otherIds = [env.FMR_AUTH_CORRECTIONS_FILE_ID, env.FMR_AUTH_MANUAL_WORK_FILE_ID,
+        env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID, env.FMR_AUTH_ROUTE_ORDER_FILE_ID, env.FMR_AUTH_GIG_HANDOFF_FILE_ID];
+    if (typeof fileId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(fileId) ||
+        fileId === WORKBOOK_FOLDER_ID || otherIds.includes(fileId)) throw Error("Verified distinct existing backup file ID is required.");
+    return createRollingBackupCoordinator({ fileId, fetchImpl, store: createStore({ environment: "candidate" }) });
+}
+
+function createConfiguredBackupOperations(env, dependencies) {
+    const coordinator = createConfiguredBackupCoordinator(env, dependencies);
+    return coordinator ? Object.freeze({ read: coordinator.read, save: coordinator.save, clear: coordinator.clear }) : null;
+}
+
 function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     const mode = env.FMR_AUTH_MODE ?? "legacy";
     if (mode === "legacy") return null;
@@ -417,12 +437,13 @@ function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     const routeOperations = createConfiguredRouteOperations(env, providers);
     const businessWrites = createConfiguredPermanentWrites(env);
     const handoffOperations = createConfiguredHandoffOperations(env);
+    const backupOperations = createConfiguredBackupOperations(env);
     const vault = createCredentialVault({ environment, clientSecretVersion });
     const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
     const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
     const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
-    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, limitStart: createLoginRateLimit({ environment }) });
+    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, backupOperations, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations, createConfiguredBackupCoordinator, createConfiguredBackupOperations };
