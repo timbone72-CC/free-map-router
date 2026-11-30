@@ -381,3 +381,165 @@ test("conditional or ambiguous bootstrap commit fails closed without returning r
     assert.equal(g.docs.size, 3);
     await assert.rejects(g.complete(second), { code: "WORKSPACE_POLICY_STALE" });
 });
+
+
+const { createOwnerRecoveryProof, COOLDOWN_MS } = require("../fmr-owner-recovery.js");
+
+async function recoveryFixture() {
+    const original = bootstrapFixture();
+    const initial = await original.complete(await original.ceremony());
+    const state = structuredClone(original.state), docs = new Map(), commits = [];
+    const root = "projects/free-map-router/databases/fmr-auth/documents/";
+    const workspaceName = root + "fmr_workspaces/candidate-first";
+    const recoveryName = root + ownerRecoveryDocumentPath(identity), factorName = root + passkeyDocumentPath(identity);
+    let time = start + 2000, serial = 2, workspaceVersion = new Date(time).toISOString();
+    for (const [name, fields] of original.docs) docs.set(name, { name, fields: structuredClone(fields), updateTime: workspaceVersion });
+    const replacement = { deviceId: "00000000-0000-4000-8000-000000000003", secret: nonce() };
+    state.devices.push({ deviceId: replacement.deviceId, subject: "owner", label: "Replacement", status: "pending",
+        credentialHash: hash(replacement.secret).toString("hex"), createdAt: time, changedAt: time });
+    // Preserve another member's approved device while replacing the owner.
+    state.memberships.push({ workspaceId: "first", subject: "employee", role: "user", status: "active" });
+    state.entitlements.userAllowance = 2;
+    state.entitlements.deviceAllowance = 2;
+    const employee = { deviceId: "00000000-0000-4000-8000-000000000004", secret: nonce() };
+    state.devices.push({ deviceId: employee.deviceId, subject: "employee", label: "Employee", status: "approved",
+        credentialHash: hash(employee.secret).toString("hex"), createdAt: time, changedAt: time });
+    const challengeRows = new Map(), device = authenticator(), passkeys = fixture().passkeys;
+    let ambiguousFinal = false, rejectFinal = false;
+    const request = async options => {
+        if (options.method === "GET") {
+            const name = new URL(options.url).pathname.slice("/v1/".length);
+            if (name === workspaceName) return { name, updateTime: workspaceVersion,
+                fields: { state: { stringValue: JSON.stringify(state) } } };
+            if (docs.has(name)) return structuredClone(docs.get(name));
+            throw { response: { data: { error: { status: "NOT_FOUND" } } } };
+        }
+        assert.equal(options.url, "https://firestore.googleapis.com/v1/" + root.slice(0, -1) + ":commit");
+        const writes = options.data.writes;
+        commits.push(structuredClone(writes));
+        const conflict = () => { throw { response: { data: { error: { status: "FAILED_PRECONDITION" } } } }; };
+        for (const write of writes) {
+            const name = write.update?.name ?? write.verify;
+            const current = name === workspaceName ? workspaceVersion : docs.get(name)?.updateTime;
+            if (write.currentDocument.exists === false ? current !== undefined : current !== write.currentDocument.updateTime) conflict();
+        }
+        if (writes.length === 5 && rejectFinal) conflict();
+        const stamp = new Date(start + ++serial * 1000).toISOString();
+        for (const write of writes) {
+            if (!write.update) continue;
+            const { name, fields } = write.update;
+            if (name === workspaceName) {
+                Object.assign(state, JSON.parse(fields.state.stringValue));
+                workspaceVersion = stamp;
+            } else docs.set(name, { name, fields: structuredClone(fields), updateTime: stamp });
+        }
+        if (writes.length === 5 && ambiguousFinal) throw Error("private transport error");
+        return { commitTime: stamp, writeResults: writes.map(write => write.verify ? {} : { updateTime: stamp }) };
+    };
+    const makeStore = () => createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => time,
+        allowDeviceRegistration: true, ownerRecovery: createOwnerRecoveryProof({
+            environment: "candidate", verifyIdentity: async proof => proof === "verified-owner" ? { ...identity } : null,
+            passkeys, clock: () => time, store: challengeStore,
+        }) });
+    const challengeStore = {
+        async create(key, record) { if (challengeRows.has(key)) return false; challengeRows.set(key, { record, version }); return true; },
+        async read(key) { return challengeRows.get(key) ?? null; },
+        async consume(key, expected) {
+            if (challengeRows.get(key)?.version !== expected) return false;
+            return challengeRows.delete(key);
+        },
+    };
+    const recovery = createOwnerRecoveryProof({ environment: "candidate", verifyIdentity: async proof =>
+        proof === "verified-owner" ? { ...identity } : null, passkeys, clock: () => time, store: challengeStore });
+    async function ceremony() {
+        const context = { identity, deviceId: replacement.deviceId, version: workspaceVersion };
+        const issued = await recovery.begin(context, "verified-owner");
+        const registrationChallenge = issued.registrationOptions.challenge;
+        return { loginProof: "verified-owner", registrationChallenge, possessionChallenge: issued.possessionChallenge,
+            registration: device.register(registrationChallenge), assertion: device.assertKey(issued.possessionChallenge) };
+    }
+    const complete = (code, proof, store = makeStore()) => store.recoverOwnerDevice(identity, replacement, workspaceVersion, code, proof);
+    return { state, docs, commits, device, replacement, employee, original, initial, recoveryName, factorName, ceremony,
+        complete, makeStore, challengeRows, advance: ms => { time += ms; },
+        recoveryRecord: () => JSON.parse(docs.get(recoveryName).fields.recovery.stringValue),
+        reject: () => { rejectFinal = true; }, ambiguous: () => { ambiguousFinal = true; } };
+}
+
+test("owner recovery replaces devices and passkey at license capacity, rotates all codes and queues notification atomically", async () => {
+    const f = await recoveryFixture(), proof = await f.ceremony(), oldCode = f.initial.recoveryCodes[0];
+    const result = await f.complete(oldCode, proof);
+    assert.equal(result.device.deviceId, f.replacement.deviceId);
+    assert.equal(result.recoveryCodes.length, 8);
+    assert.equal(result.notificationPending, true);
+    assert.equal(f.commits.length, 2);
+    assert.equal(f.commits[1].length, 5);
+    assert.equal(f.state.devices.find(row => row.deviceId === f.original.deviceCredential.deviceId).status, "revoked");
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.original.deviceCredential), null);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.replacement)).status, "approved");
+    assert.equal((await f.makeStore().authenticateDevice({ ...identity, subject: "employee" }, f.employee)).status, "approved");
+    assert.deepEqual(f.recoveryRecord().codeHashes, result.recoveryCodes.map(recoveryCodeHash));
+    assert.equal(f.recoveryRecord().failedAttempts, 0);
+    assert.ok(!f.recoveryRecord().codeHashes.includes(recoveryCodeHash(oldCode)));
+    assert.equal(JSON.parse(f.docs.get(f.factorName).fields.factor.stringValue).id, f.device.id);
+    const notification = [...f.docs.values()].find(doc => doc.fields.notification);
+    assert.equal(JSON.parse(notification.fields.notification.stringValue).status, "pending");
+    for (const secret of [...f.initial.recoveryCodes, ...result.recoveryCodes, f.replacement.secret, proof.registrationChallenge]) {
+        assert.ok(!JSON.stringify(f.commits).includes(secret));
+    }
+    await assert.rejects(f.complete(oldCode, proof), { code: "DEVICE_DENIED" });
+});
+
+test("five failed recovery attempts persist across reconstructed services and cooldown expires after fifteen minutes", async () => {
+    const f = await recoveryFixture(), proof = await f.ceremony();
+    for (let count = 1; count <= 5; count++) {
+        await assert.rejects(f.complete("bad code", proof), { code: "DEVICE_DENIED" });
+        assert.equal(f.recoveryRecord().failedAttempts, count);
+    }
+    const count = f.commits.length;
+    await assert.rejects(f.complete(f.initial.recoveryCodes[0], proof), { code: "OWNER_RECOVERY_COOLDOWN" });
+    assert.equal(f.commits.length, count);
+    f.advance(COOLDOWN_MS);
+    await assert.rejects(f.complete("bad code", await f.ceremony()), { code: "DEVICE_DENIED" });
+    assert.equal(f.recoveryRecord().failedAttempts, 1);
+    assert.equal(f.recoveryRecord().cooldownUntil, 0);
+});
+
+test("unverified owner proof cannot consume attempts or grant recovery", async () => {
+    const f = await recoveryFixture(), proof = await f.ceremony();
+    await assert.rejects(f.complete(f.initial.recoveryCodes[0], { ...proof, loginProof: "unverified" }), { code: "DEVICE_DENIED" });
+    assert.equal(f.commits.length, 0);
+    assert.equal(f.recoveryRecord().failedAttempts, 0);
+});
+
+test("valid recovery code alone cannot replace an owner without signed new-key possession", async () => {
+    const f = await recoveryFixture(), proof = await f.ceremony();
+    await assert.rejects(f.complete(f.initial.recoveryCodes[0], {
+        ...proof, assertion: f.device.assertKey(proof.possessionChallenge, 1, { wrongKey: true }),
+    }), { code: "DEVICE_DENIED" });
+    assert.equal(f.commits.length, 1);
+    assert.equal(f.recoveryRecord().failedAttempts, 1);
+    assert.equal(f.challengeRows.size, 0);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.original.deviceCredential)).status, "approved");
+});
+
+test("concurrent recovery attempts cannot both rotate credentials or issue recovery sets", async () => {
+    const f = await recoveryFixture(), a = await f.ceremony(), b = await f.ceremony();
+    const results = await Promise.allSettled([f.complete(f.initial.recoveryCodes[0], a), f.complete(f.initial.recoveryCodes[1], b)]);
+    assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal(f.state.devices.filter(row => row.subject === "owner" && row.status === "approved").length, 1);
+    assert.equal([...f.docs.values()].filter(doc => doc.fields.notification).length, 1);
+});
+
+test("recovery transaction conflict or unknown result never returns codes or blindly retries", async () => {
+    const f = await recoveryFixture(), proof = await f.ceremony();
+    f.reject();
+    await assert.rejects(f.complete(f.initial.recoveryCodes[0], proof), { code: "WORKSPACE_POLICY_STALE" });
+    assert.equal(f.commits.length, 2);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.original.deviceCredential)).status, "approved");
+    const g = await recoveryFixture(), second = await g.ceremony();
+    g.ambiguous();
+    await assert.rejects(g.complete(g.initial.recoveryCodes[0], second), /Workspace metadata unavailable/);
+    assert.equal(g.commits.length, 2);
+    assert.equal((await g.makeStore().authenticateDevice(identity, g.replacement)).status, "approved");
+    assert.equal([...g.docs.values()].filter(doc => doc.fields.notification).length, 1);
+});
