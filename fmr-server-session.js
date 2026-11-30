@@ -117,17 +117,18 @@ function createSessionService({ store, allowedEmail, clock = Date.now } = {}) {
 
 const FIELD_NAMES = ["subject", "email", "generation", "deviceLabel", "createdAt", "lastActivityAt", "expiresAt"];
 const TIME_FIELDS = new Set(["createdAt", "lastActivityAt", "expiresAt"]);
+const WORKSPACE_FIELDS = ["environment", "workspaceId", "subject", "deviceId", "createdAt", "lastActivityAt", "expiresAt"];
 
-function encodeRecord(record) {
-    return { fields: Object.fromEntries(FIELD_NAMES.map(name => [
+function encodeRecord(record, fields = FIELD_NAMES) {
+    return { fields: Object.fromEntries(fields.map(name => [
         name, TIME_FIELDS.has(name) ? { timestampValue: new Date(record[name]).toISOString() } : { stringValue: record[name] },
     ])) };
 }
 
-function decodeDocument(data) {
+function decodeDocument(data, fields = FIELD_NAMES) {
     if (!data || typeof data.updateTime !== "string" || !data.fields) throw new Error("Invalid session document.");
     const record = {};
-    for (const name of FIELD_NAMES) {
+    for (const name of fields) {
         const value = data.fields[name];
         record[name] = TIME_FIELDS.has(name) ? Date.parse(value?.timestampValue ?? "") : value?.stringValue;
         if (TIME_FIELDS.has(name) ? !Number.isSafeInteger(record[name]) : typeof record[name] !== "string") {
@@ -143,9 +144,12 @@ function defaultFirestoreRequest() {
     return async options => (await auth.request({ ...options, timeout: 10000, retry: false })).data;
 }
 
-function createFirestoreSessionStore({ environment, request } = {}) {
+function createSessionStore({ environment, request, workspace = false } = {}) {
     if (!["candidate", "production"].includes(environment)) throw new Error("Session environment is required.");
-    const collection = environment === "candidate" ? "fmr_auth_candidate_sessions" : "fmr_auth_sessions";
+    const collection = workspace
+        ? (environment === "candidate" ? "fmr_workspace_candidate_sessions" : "fmr_workspace_sessions")
+        : (environment === "candidate" ? "fmr_auth_candidate_sessions" : "fmr_auth_sessions");
+    const fields = workspace ? WORKSPACE_FIELDS : FIELD_NAMES;
     const base = "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/" + collection;
     const send = request || defaultFirestoreRequest();
     function documentUrl(key) {
@@ -165,16 +169,20 @@ function createFirestoreSessionStore({ environment, request } = {}) {
     return Object.freeze({
         async create(key, record) {
             documentUrl(key);
-            return Boolean(await call({ method: "POST", url: base + "?documentId=" + key, data: encodeRecord(record) }, ["ALREADY_EXISTS"]));
+            return Boolean(await call({ method: "POST", url: base + "?documentId=" + key, data: encodeRecord(record, fields) }, ["ALREADY_EXISTS"]));
         },
         async read(key) {
             const result = await call({ method: "GET", url: documentUrl(key) }, ["NOT_FOUND"]);
-            return result ? decodeDocument(result.data) : null;
+            if (!result) return null;
+            if (workspace && (result.data?.name !== documentUrl(key).slice("https://firestore.googleapis.com/v1/".length) ||
+                !result.data.fields || Object.keys(result.data.fields).length !== fields.length ||
+                !Number.isFinite(Date.parse(result.data.updateTime)))) throw new Error("Invalid session document.");
+            return decodeDocument(result.data, fields);
         },
         async replace(key, version, record) {
             if (typeof version !== "string" || !version) throw new Error("Session version is required.");
             const url = documentUrl(key) + "?currentDocument.updateTime=" + encodeURIComponent(version);
-            return Boolean(await call({ method: "PATCH", url, data: encodeRecord(record) }, ["NOT_FOUND", "FAILED_PRECONDITION", "ABORTED"]));
+            return Boolean(await call({ method: "PATCH", url, data: encodeRecord(record, fields) }, ["NOT_FOUND", "FAILED_PRECONDITION", "ABORTED"]));
         },
         async remove(key) {
             await call({ method: "DELETE", url: documentUrl(key) }, ["NOT_FOUND"]);
@@ -182,7 +190,17 @@ function createFirestoreSessionStore({ environment, request } = {}) {
     });
 }
 
+function createFirestoreSessionStore({ environment, request } = {}) {
+    return createSessionStore({ environment, request });
+}
+
+// Different collections prevent legacy owner-grant cookies from being accepted
+// as workspace/device sessions. Legacy adapter behavior remains unchanged.
+function createFirestoreWorkspaceSessionStore({ environment, request } = {}) {
+    return createSessionStore({ environment, request, workspace: true });
+}
+
 module.exports = {
     IDLE_MS, ABSOLUTE_MS, COOKIE_NAME, readSessionCookie, clearSessionCookie,
-    createSessionService, createFirestoreSessionStore, sessionCsrfToken,
+    createSessionService, createFirestoreSessionStore, createFirestoreWorkspaceSessionStore, sessionCsrfToken,
 };
