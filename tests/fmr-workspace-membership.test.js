@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { createFirestoreWorkspaceStore } = require("../fmr-workspace-store.js");
 const { FILE_KINDS } = require("../fmr-workspace-access.js");
+const { passkeyDocumentPath } = require("../fmr-workspace-passkeys.js");
 const ROOT = "projects/free-map-router/databases/fmr-auth/documents";
 const name = ROOT + "/fmr_workspaces/candidate-first";
 const start = Date.parse("2026-11-30T12:00:00.000Z");
@@ -32,32 +33,59 @@ function fixture({ enabled = true, allowance = 4, proof = async () => true,
             expiresAt: start + 86400000, features: ["routing", "permanentSync"] },
     };
     let time = start, serial = 0, version = new Date(start).toISOString(), ambiguous = false;
-    const writes = [], audits = [], proofs = [], acceptances = [];
+    const writes = [], audits = [], proofs = [], acceptances = [], factors = new Map();
+    let beforeCommit = null;
+    const factorName = who => ROOT + "/" + passkeyDocumentPath(identity(who));
+    const setFactor = (who, status = "active") => {
+        const factor = { schemaVersion: 1, ...identity(who), id: "AQ", publicKey: "Ag",
+            counter: 0, deviceType: "singleDevice", backedUp: false, status };
+        factors.set(factorName(who), { name: factorName(who), updateTime: new Date(start + ++serial * 1000).toISOString(),
+            fields: { factor: { stringValue: JSON.stringify(factor) } } });
+    };
+    const failure = status => Object.assign(Error("conflict"), { response: { data: { error: { status } } } });
     const request = async options => {
         if (options.method === "GET") {
-            assert.equal(options.url, "https://firestore.googleapis.com/v1/" + name);
-            return { name, updateTime: version, fields: { state: { stringValue: JSON.stringify(state) } } };
+            if (options.url === "https://firestore.googleapis.com/v1/" + name)
+                return { name, updateTime: version, fields: { state: { stringValue: JSON.stringify(state) } } };
+            const path = options.url.slice("https://firestore.googleapis.com/v1/".length);
+            assert.ok(path.startsWith(ROOT + "/fmr_candidate_admin_passkeys/"));
+            if (!factors.has(path)) throw failure("NOT_FOUND");
+            return structuredClone(factors.get(path));
         }
         assert.equal(options.url, "https://firestore.googleapis.com/v1/" + ROOT + ":commit");
-        const [write, audit] = options.data.writes;
+        const [write, audit, factorWrite] = options.data.writes;
         writes.push(options.data.writes);
-        if (write.currentDocument.updateTime !== version) throw Object.assign(Error("conflict"),
-            { response: { data: { error: { status: "FAILED_PRECONDITION" } } } });
+        if (beforeCommit) beforeCommit();
+        if (write.currentDocument.updateTime !== version) throw failure("FAILED_PRECONDITION");
         if (ambiguous) throw Error("private provider details");
-        assert.equal(options.data.writes.length, 2);
+        assert.equal(options.data.writes.length, factorWrite ? 3 : 2);
+        if (factorWrite) {
+            const path = factorWrite.update?.name ?? factorWrite.verify;
+            const prior = factors.get(path);
+            if (factorWrite.verify) {
+                assert.equal(factorWrite.currentDocument.exists, false);
+                if (prior) throw failure("FAILED_PRECONDITION");
+            } else if (!prior || prior.updateTime !== factorWrite.currentDocument.updateTime) {
+                throw failure("FAILED_PRECONDITION");
+            }
+        }
         assert.equal(write.update.name, name);
         assert.equal(audit.currentDocument.exists, false);
         assert.ok(audit.update.name.startsWith(ROOT + "/fmr_workspace_member_audit/"));
         Object.assign(state, JSON.parse(write.update.fields.state.stringValue));
         audits.push(JSON.parse(audit.update.fields.event.stringValue));
         version = new Date(start + ++serial * 1000).toISOString();
-        return { commitTime: version, writeResults: [{ updateTime: version }, { updateTime: version }] };
+        if (factorWrite?.update) factors.set(factorWrite.update.name, { ...factorWrite.update, updateTime: version });
+        return { commitTime: version, writeResults: [{ updateTime: version }, { updateTime: version },
+            ...(factorWrite ? [factorWrite.update ? { updateTime: version } : {}] : [])] };
     };
     const store = () => createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => time,
         allowMembershipChanges: enabled,
         verifyPrivileged: proof === null ? null : async args => { proofs.push(args); return proof(args); },
         verifyMemberIdentity: verify === null ? null : async args => { acceptances.push(args); return verify(args); } });
-    return { state, store, writes, audits, proofs, acceptances, version: () => version,
+    return { state, store, writes, audits, proofs, acceptances, version: () => version, setFactor,
+        factor: who => JSON.parse(factors.get(factorName(who))?.fields.factor.stringValue ?? "null"),
+        conflictFactor: who => { beforeCommit = () => setFactor(who); },
         advance: ms => { time += ms; }, ambiguous: () => { ambiguous = true; } };
 }
 
@@ -179,4 +207,56 @@ test("revoked or foreign actors and unverified selectors cannot modify membershi
     f.state.memberships[1].status = "revoked";
     await assert.rejects(store.updateMembership(identity("admin"), admin, revoke("user"), f.version()), { code: "DEVICE_DENIED" });
     assert.equal(f.writes.length, 0);
+});
+
+test("demotion atomically retires administrator factor and promotion cannot reactivate it", async () => {
+    const f = fixture(), store = f.store();
+    f.setFactor("admin");
+    await store.updateMembership(identity("owner"), owner, assign("admin", "user"), f.version());
+    assert.equal(f.factor("admin").status, "revoked");
+    assert.equal(f.audits[0].factorRetired, true);
+    assert.equal(f.writes[0].length, 3);
+    await store.updateMembership(identity("owner"), owner, assign("admin", "admin"), f.version());
+    assert.equal(f.factor("admin").status, "revoked");
+    assert.equal(f.audits[1].factorRetired, false);
+    assert.equal(f.state.memberships[1].role, "admin");
+});
+
+test("departure retires factor with membership and devices even during license suspension", async () => {
+    const f = fixture();
+    f.setFactor("admin");
+    f.state.entitlements.status = "suspended";
+    await f.store().updateMembership(identity("owner"), owner, revoke("admin"), f.version());
+    assert.equal(f.factor("admin").status, "revoked");
+    assert.equal(f.state.memberships[1].status, "revoked");
+    assert.equal(f.state.devices[1].status, "revoked");
+    assert.equal(f.audits[0].factorRetired, true);
+});
+
+test("factor version conflict or concurrent creation prevents role mutation and audit", async () => {
+    for (const exists of [true, false]) {
+        const f = fixture();
+        if (exists) f.setFactor("admin");
+        f.conflictFactor("admin");
+        await assert.rejects(f.store().updateMembership(identity("owner"), owner, assign("admin", "user"), f.version()), stale);
+        assert.equal(f.state.memberships[1].role, "admin");
+        assert.equal(f.factor("admin").status, "active");
+        assert.equal(f.audits.length, 0);
+        assert.equal(f.writes.length, 1);
+    }
+});
+
+test("no-op role assignment preserves active factor and unrelated factors remain untouched", async () => {
+    const f = fixture();
+    f.setFactor("admin");
+    f.setFactor("owner");
+    const store = f.store();
+    assert.equal((await store.updateMembership(identity("owner"), owner, assign("admin", "admin"), f.version())).changed, false);
+    assert.equal(f.factor("admin").status, "active");
+    assert.equal(f.writes.length, 0);
+    await store.updateMembership(identity("owner"), owner, assign("user", "admin"), f.version());
+    assert.equal(f.factor("admin").status, "active");
+    assert.equal(f.factor("owner").status, "active");
+    assert.equal(f.factor("user"), null);
+    assert.equal(f.writes[0][2].currentDocument.exists, false);
 });
