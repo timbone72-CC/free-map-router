@@ -13,9 +13,11 @@ const { createRequestHandler } = require("../google-route-server.js");
 const host = new URL(ORIGINS.candidate).host;
 const root = path.join(__dirname, "..");
 
-async function fixture(t, candidate = true) {
+async function fixture(t, candidate = true, origin = ORIGINS.candidate) {
+    const host = new URL(origin).host;
     const calls = [];
     const handler = createRequestHandler(candidate ? {
+        authOrigin: origin,
         candidateAuth: async (request, response, url) => {
             calls.push(url.pathname);
             response.writeHead(404, { "content-type": "application/json" });
@@ -118,4 +120,19 @@ test("legacy server does not serve candidate assets", async t => {
     assert.equal((await f.request("/")).status, 404);
     assert.equal((await f.request("/app.js")).status, 404);
     assert.equal((await f.request("/health")).status, 200);
+});
+
+test("production serves the same guarded app shell only at its canonical origin", async t => {
+    const f = await fixture(t, true, ORIGINS.production);
+    const res = await f.request("/");
+    assert.equal(res.status, 200);
+    assert.match(res.body, /id="fmrConnectionPanel"/);
+    assert.match(res.body, /id="fmrStartupPanel"/);
+    assert.doesNotMatch(res.body, /Candidate: Google business operations|accounts\.google\.com\/gsi\/client/);
+    assert.equal(res.headers["cache-control"], "no-store");
+    assert.match(res.headers["content-security-policy"], /frame-ancestors 'none'/);
+    assert.equal((await f.request("/", { headers: { host: new URL(ORIGINS.candidate).host } })).status, 403);
+    assert.equal((await f.request("/app.js?v=1")).status, 200);
+    assert.equal((await f.request("/fmr-auth-http.js")).status, 404);
+    assert.throws(() => createRequestHandler({ candidateAuth: () => {}, authOrigin: "https://unapproved.example" }), /Approved application origin/);
 });
