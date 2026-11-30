@@ -13,7 +13,7 @@
         if (!HEX.test(manifest?.version) || !Array.isArray(manifest.entries) ||
             manifest.entries.length < 1 || manifest.entries.length > 100 ||
             manifest.entries.some(entry => !HEX.test(entry.digest) ||
-                !/^\/(?:[a-zA-Z0-9_./-]+)?(?:\?v=[A-Za-z0-9._-]+)?$/.test(entry.path) ||
+                !(entry.path === "/" || /^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.(?:js|css|svg|webmanifest)(?:\?v=[A-Za-z0-9._-]+)?$/.test(entry.path)) ||
                 entry.path.includes("..")) ||
             new Set(manifest.entries.map(entry => entry.path)).size !== manifest.entries.length ||
             !manifest.entries.some(entry => entry.path === "/")) throw Error("Invalid offline shell manifest.");
