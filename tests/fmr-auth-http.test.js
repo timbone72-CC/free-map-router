@@ -213,7 +213,7 @@ test("named Drive reads require a verified session and pass only the server-held
     const meta = file => ({ id: file.id, name: file.name, parents: [WORKBOOK_FOLDER_ID], mimeType: "application/json",
         trashed: false, version: "1", size: String(Buffer.byteLength(file.contents)) });
     let calls = 0, rejected = false;
-    const reads = createGovernedDriveReader({ fetchImpl: async (target, options) => {
+    const reads = createGovernedDriveReader({ fileIds: { corrections: records[0].id, manualWork: records[1].id }, fetchImpl: async (target, options) => {
         calls++;
         const url = new URL(target);
         assert.equal(url.origin, "https://www.googleapis.com");
@@ -558,5 +558,32 @@ test("rolling backup HTTP rejects unverified receipts and configured candidate d
     assert.equal((await disabled.request("/api/drive/backup", { headers: h })).body.code, "CANDIDATE_DATA_DISABLED");
     for (const path of ["/api/drive/backup", "/api/drive/backup/clear"]) {
         assert.equal((await disabled.post(path, {}, h)).body.code, "CANDIDATE_DATA_DISABLED");
+    }
+});
+
+
+test("configured candidate opts in only to pinned permanent record reads and keeps all writes disabled", async () => {
+    const env = { FMR_AUTH_MODE: "candidate", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: "2" };
+    const paths = ["/api/drive/address-corrections", "/api/drive/manual-work"];
+    const pinned = { ...env, FMR_AUTH_PERMANENT_READS: "read-only", FMR_AUTH_CORRECTIONS_FILE_ID: "correction-fixture", FMR_AUTH_MANUAL_WORK_FILE_ID: "library-fixture" };
+    assert.throws(() => createConfiguredCandidateAuth({ ...env, FMR_AUTH_PERMANENT_READS: "enabled" }), /read mode/);
+    assert.throws(() => createConfiguredCandidateAuth({ ...env, FMR_AUTH_PERMANENT_READS: "read-only" }), /file IDs/);
+    assert.throws(() => createConfiguredCandidateAuth({ ...pinned, FMR_AUTH_MANUAL_WORK_FILE_ID: "correction-fixture" }), /file IDs/);
+    const disabled = createConfiguredCandidateAuth(env);
+    const readOnly = createConfiguredCandidateAuth(pinned);
+    async function request(handler, path, method = "GET") {
+        let status, payload;
+        await handler({ method, url: path, headers: { host, origin } }, {
+            writeHead(code) { status = code; }, end(raw) { payload = JSON.parse(raw); },
+        }, new URL(path, origin));
+        return { status, code: payload.code };
+    }
+    for (const path of paths) {
+        assert.deepEqual(await request(disabled, path), { status: 403, code: "CANDIDATE_DATA_DISABLED" });
+        assert.deepEqual(await request(readOnly, path), { status: 401, code: "SESSION_REQUIRED" });
+        assert.deepEqual(await request(readOnly, path, "POST"), { status: 405, code: "METHOD_NOT_ALLOWED" });
+    }
+    for (const [path, method] of [["/workbook-inbox", "GET"], ["/optimize", "POST"], ["/api/drive/backup", "GET"], ["/api/drive/backup", "POST"], ["/api/drive/backup/clear", "POST"], ["/api/drive/route-order", "POST"], ["/api/drive/gig-handoff", "POST"]]) {
+        assert.deepEqual(await request(readOnly, path, method), { status: 403, code: "CANDIDATE_DATA_DISABLED" });
     }
 });
