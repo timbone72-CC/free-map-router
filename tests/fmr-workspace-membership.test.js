@@ -6,6 +6,7 @@ const { createHash } = require("node:crypto");
 const { createFirestoreWorkspaceStore } = require("../fmr-workspace-store.js");
 const { FILE_KINDS } = require("../fmr-workspace-access.js");
 const { passkeyDocumentPath } = require("../fmr-workspace-passkeys.js");
+const { createAdminEnrollmentProof } = require("../fmr-admin-enrollment.js");
 const ROOT = "projects/free-map-router/databases/fmr-auth/documents";
 const name = ROOT + "/fmr_workspaces/candidate-first";
 const start = Date.parse("2026-11-30T12:00:00.000Z");
@@ -65,7 +66,8 @@ function fixture({ enabled = true, allowance = 4, proof = async () => true,
             if (factorWrite.verify) {
                 assert.equal(factorWrite.currentDocument.exists, false);
                 if (prior) throw failure("FAILED_PRECONDITION");
-            } else if (!prior || prior.updateTime !== factorWrite.currentDocument.updateTime) {
+            } else if (factorWrite.currentDocument.exists === false ? Boolean(prior) :
+                !prior || prior.updateTime !== factorWrite.currentDocument.updateTime) {
                 throw failure("FAILED_PRECONDITION");
             }
         }
@@ -79,7 +81,35 @@ function fixture({ enabled = true, allowance = 4, proof = async () => true,
         return { commitTime: version, writeResults: [{ updateTime: version }, { updateTime: version },
             ...(factorWrite ? [factorWrite.update ? { updateTime: version } : {}] : [])] };
     };
-    const store = () => createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => time,
+    const challenges = new Map();
+    const adminEnrollment = createAdminEnrollmentProof({ environment: "candidate", clock: () => time,
+        verifyIdentity: async value => identity(value),
+        passkeys: {
+            registrationOptions: async (who, challenge) => ({ challenge }),
+            verifyRegistration: async (who, challenge, response) => {
+                assert.equal(response.challenge, challenge);
+                return { schemaVersion: 1, ...who, id: response.id ?? "Aw", publicKey: response.publicKey ?? "BA",
+                    counter: 0, deviceType: "singleDevice", backedUp: false, status: "active" };
+            },
+            verifyNewAssertion: async (who, challenge, response, factor) => {
+                assert.equal(response.challenge, challenge);
+                return { ...factor, counter: 1 };
+            },
+        },
+        store: {
+            async create(key, record) {
+                if (challenges.has(key)) return false;
+                challenges.set(key, { record, version: new Date(start + ++serial * 1000).toISOString() });
+                return true;
+            },
+            async read(key) { return structuredClone(challenges.get(key) ?? null); },
+            async consume(key, version) {
+                if (challenges.get(key)?.version !== version) return false;
+                return challenges.delete(key);
+            },
+        },
+    });
+    const store = () => createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => time, adminEnrollment,
         allowMembershipChanges: enabled,
         verifyPrivileged: proof === null ? null : async args => { proofs.push(args); return proof(args); },
         verifyMemberIdentity: verify === null ? null : async args => { acceptances.push(args); return verify(args); } });
@@ -259,4 +289,74 @@ test("no-op role assignment preserves active factor and unrelated factors remain
     assert.equal(f.factor("owner").status, "active");
     assert.equal(f.factor("user"), null);
     assert.equal(f.writes[0][2].currentDocument.exists, false);
+});
+
+const enrollmentIntent = { action: "admin.enrollFactor", targetSubject: "admin", deviceId: admin.deviceId };
+const finishProof = (challenge, overrides = {}) => ({
+    loginProof: "admin", registrationChallenge: challenge.registrationOptions.challenge,
+    possessionChallenge: challenge.possessionChallenge,
+    registration: { challenge: challenge.registrationOptions.challenge },
+    assertion: { challenge: challenge.possessionChallenge }, ...overrides,
+});
+test("owner authorizes exact approved administrator device; target proves identity and possession before atomic install", async () => {
+    const f = fixture(), store = f.store(), version = f.version();
+    const challenge = await store.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, version);
+    assert.deepEqual(f.proofs[0], { identity: identity("owner"), actorDeviceId: owner.deviceId, intent: enrollmentIntent, version });
+    assert.equal(f.factor("admin"), null);
+    const result = await store.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, version, finishProof(challenge));
+    assert.equal(result.enrolled, true);
+    assert.equal(f.factor("admin").status, "active");
+    assert.equal(f.factor("admin").counter, 1);
+    assert.equal(f.audits[0].action, "admin.enrollFactor");
+    assert.equal(f.audits[0].targetDeviceId, admin.deviceId);
+    assert.ok(f.state.adminFactorGeneration);
+    await assert.rejects(store.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, f.version()), denied);
+});
+
+test("admin enrollment denies nonowner approval, wrong target device and missing owner proof", async () => {
+    const f = fixture(), store = f.store();
+    await assert.rejects(store.beginAdminEnrollment(identity("admin"), admin, enrollmentIntent, f.version()), denied);
+    await assert.rejects(store.beginAdminEnrollment(identity("owner"), owner, { ...enrollmentIntent, deviceId: user.deviceId }, f.version()), denied);
+    const g = fixture({ proof: async () => false });
+    await assert.rejects(g.store().beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, g.version()), denied);
+    assert.equal(f.writes.length + g.writes.length, 0);
+});
+
+test("admin enrollment binds Google identity, both devices, revision and one-use signed possession", async () => {
+    const f = fixture(), store = f.store(), version = f.version();
+    const c = await store.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, version);
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, version, finishProof(c, { loginProof: "user" })), denied);
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), user, owner.deviceId, version, finishProof(c)), denied);
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), admin, user.deviceId, version, finishProof(c)), denied);
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, version, finishProof(c, { assertion: {} })), denied);
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, version, finishProof(c)), denied);
+    assert.equal(f.writes.length, 0);
+});
+
+test("admin enrollment rejects expired approval, intervening demotion and retired key reuse", async () => {
+    const f = fixture(), store = f.store();
+    const c = await store.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, f.version());
+    f.advance(300000);
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, f.version(), finishProof(c)), denied);
+    const g = fixture(), s = g.store(), v = g.version();
+    const d = await s.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, v);
+    await s.updateMembership(identity("owner"), owner, assign("admin", "user"), v);
+    await assert.rejects(s.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, v, finishProof(d)), stale);
+    const h = fixture(), t = h.store();
+    h.setFactor("admin", "revoked");
+    const e = await t.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, h.version());
+    await assert.rejects(t.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, h.version(),
+        finishProof(e, { registration: { challenge: e.registrationOptions.challenge, id: "AQ" } })), denied);
+    assert.equal(h.factor("admin").status, "revoked");
+    assert.equal(h.writes.length, 0);
+});
+
+test("admin enrollment concurrent factor creation prevents atomic install and audit", async () => {
+    const f = fixture(), store = f.store();
+    const c = await store.beginAdminEnrollment(identity("owner"), owner, enrollmentIntent, f.version());
+    f.conflictFactor("admin");
+    await assert.rejects(store.finishAdminEnrollment(identity("admin"), admin, owner.deviceId, f.version(), finishProof(c)), stale);
+    assert.equal(f.audits.length, 0);
+    assert.equal(f.state.adminFactorGeneration, undefined);
+    assert.equal(f.factor("admin").id, "AQ");
 });
