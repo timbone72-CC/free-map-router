@@ -3,12 +3,13 @@
 const { createHash, randomUUID, randomBytes, timingSafeEqual } = require("node:crypto");
 const { createWorkspaceAccess, FILE_KINDS } = require("./fmr-workspace-access.js");
 const { createWorkspaceRolePolicy, GRANTS } = require("./fmr-workspace-role-policy.js");
+const { MAX_USERS, MAX_DEVICES, validEntitlements, usage, requireCapacity, requireFeature } = require("./fmr-workspace-entitlements.js");
 
 const ROOT = "projects/free-map-router/databases/fmr-auth/documents";
 const BASE = "https://firestore.googleapis.com/v1/" + ROOT;
 const MAX_BYTES = 128 * 1024;
-const MAX_MEMBERS = 100; // Storage bound, not a licensed seat allowance.
-const MAX_DEVICE_RECORDS = 256; // Technical bound, not a licensed allowance.
+const MAX_MEMBERS = MAX_USERS; // Storage bound, not a licensed seat allowance.
+const MAX_DEVICE_RECORDS = MAX_DEVICES; // Technical bound, not a licensed allowance.
 const MAX_PENDING_PER_SUBJECT = 5;
 const PENDING_MS = 24 * 60 * 60 * 1000;
 const deviceKey = value => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
@@ -39,10 +40,11 @@ const denied = () => Object.assign(Error("Permission change is not authorized.")
 const stale = () => Object.assign(Error("Workspace permissions changed. Reload before editing."), { code: "WORKSPACE_POLICY_STALE" });
 
 function createFirestoreWorkspaceStore({ environment, request, allowProvisioning = false,
-    verifyPrivileged = null, allowDeviceRegistration = false, clock = Date.now } = {}) {
+    verifyPrivileged = null, verifyLicenseChange = null, allowDeviceRegistration = false, clock = Date.now } = {}) {
     if (!["candidate", "production"].includes(environment) || typeof allowProvisioning !== "boolean" ||
         (request !== undefined && typeof request !== "function") ||
         (verifyPrivileged !== null && typeof verifyPrivileged !== "function") ||
+        (verifyLicenseChange !== null && typeof verifyLicenseChange !== "function") ||
         typeof allowDeviceRegistration !== "boolean" || typeof clock !== "function") throw Error("Invalid workspace store configuration.");
     const send = request || defaultRequest();
 
@@ -69,7 +71,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     async function validateState(state, workspaceId) {
         if (!exact(state, ["workspace", "memberships", "resources",
-            ...["permissions", "devices", "deviceAllowance"].filter(key => state && Object.hasOwn(state, key))]) ||
+            ...["permissions", "devices", "deviceAllowance", "entitlements"].filter(key => state && Object.hasOwn(state, key))]) ||
             !exact(state.workspace, ["schemaVersion", "environment", "workspaceId", "ownerSubject", "status"]) ||
             state.workspace.schemaVersion !== 1 || state.workspace.environment !== environment ||
             state.workspace.workspaceId !== workspaceId || !subject(state.workspace.ownerSubject) ||
@@ -96,6 +98,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
                 assigned.add(row.subject);
             }
         }
+        if (Object.hasOwn(state, "entitlements") && !validEntitlements(state.entitlements)) throw unavailable();
         if (Object.hasOwn(state, "deviceAllowance") && (!Number.isSafeInteger(state.deviceAllowance) ||
             state.deviceAllowance < 0 || state.deviceAllowance > MAX_DEVICE_RECORDS)) throw unavailable();
         if (Object.hasOwn(state, "devices")) {
@@ -316,6 +319,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         if (!row || row.state.workspace.status !== "active" ||
             !row.state.memberships.some(member => member.subject === identity.subject && member.status === "active")) throw deviceDenied();
         const time = now();
+        requireCapacity(row.state, time);
         const all = records(row.state);
         // Retain expired/revoked IDs; expiration is not a license release or reapproval.
         if (all.length >= MAX_DEVICE_RECORDS || all.filter(device => device.subject === identity.subject &&
@@ -370,11 +374,9 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         const pending = intent.action === "device.approve" ? target : replacement;
         if (pending && (time < pending.createdAt || time - pending.createdAt >= PENDING_MS)) throw deviceDenied();
         if (intent.action !== "device.revoke") {
-            // No implicit allowance. Future trusted entitlement configuration
-            // is stored in this same document so capacity and change are atomic.
-            const count = all.filter(device => device.status === "approved").length;
-            const nextCount = count + (intent.action === "device.approve" ? 1 : 0);
-            if (!Number.isSafeInteger(state.deviceAllowance) || nextCount > state.deviceAllowance) throw deviceLimit();
+            // The former deviceAllowance field is readable metadata only;
+            // it cannot grant licensed access without current entitlements.
+            requireCapacity(state, time, { addedDevices: intent.action === "device.approve" ? 1 : 0 });
         }
         let verified;
         try { verified = await verifyPrivileged({ identity, actorDeviceId: actorDevice.deviceId, intent, version: expectedVersion }); }
@@ -383,6 +385,9 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         const committedAt = now();
         if (committedAt < time || committedAt < target.changedAt ||
             (pending && (committedAt < pending.changedAt || committedAt - pending.createdAt >= PENDING_MS))) throw deviceDenied();
+        if (intent.action !== "device.revoke") {
+            requireCapacity(state, committedAt, { addedDevices: intent.action === "device.approve" ? 1 : 0 });
+        }
         const next = all.map(device => device.deviceId === target.deviceId ?
             { ...device, status: intent.action === "device.approve" ? "approved" : "revoked", changedAt: committedAt } :
             replacement && device.deviceId === replacement.deviceId ? { ...device, status: "approved", changedAt: committedAt } : device);
@@ -391,6 +396,78 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             deviceId: target.deviceId, ...(replacement ? { replacementId: replacement.deviceId } : {}), reason: intent.reason,
         });
         return { changed: true, version };
+    }
+
+    // Internal protected business-operation check. All decisions use the same
+    // workspace version: device, role, category policy, license and usage.
+    // The returned version must be bound to any subsequent governed write.
+    async function authorizeLicensedAction(identity, credential, intent) {
+        if (!validIdentity(identity) || !intent || typeof intent.action !== "string") throw deviceDenied();
+        identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
+        // Business selectors are primitives. Reject other action shapes in the
+        // existing role policy; do not let a caller choose the feature key.
+        intent = Object.freeze({ ...intent });
+        const row = await readState(identity.workspaceId);
+        if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw deviceDenied();
+        requireFeature(row.state, now(), intent.action);
+        const actor = await policyFor(row.state).authorize(identity, intent);
+        requireFeature(row.state, now(), intent.action);
+        return Object.freeze({ ...actor, deviceId: credential.deviceId, version: row.version });
+    }
+
+    // Capacity planning only, not an invitation or reservation. Future
+    // membership activation must check the prospective count inside its own
+    // CAS operation on this same workspace document.
+    async function readUserCapacity(identity, credential) {
+        if (!validIdentity(identity)) throw deviceDenied();
+        const row = await readState(identity.workspaceId);
+        if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw deviceDenied();
+        const actor = await policyFor(row.state).authorize(identity, { action: "device.list" });
+        if (!["owner", "admin"].includes(actor.role)) throw denied();
+        const config = requireCapacity(row.state, now());
+        const current = usage(row.state);
+        return { version: row.version, userAllowance: config.userAllowance, activeUsers: current.users,
+            deviceAllowance: config.deviceAllowance, approvedDevices: current.devices };
+    }
+
+    // Restricted private licensing operation, not a workspace-owner action.
+    // The injected verifier must authenticate the platform operator and bind
+    // fresh approval to the exact configuration, workspace and version.
+    // It must never derive platform authority from a workspace role.
+    async function updateEntitlements(workspaceId, config, expectedVersion) {
+        if (!verifyLicenseChange || !id(workspaceId) || !stamp(expectedVersion) || !validEntitlements(config)) throw denied();
+        config = Object.freeze({ ...config, features: Object.freeze([...config.features].sort()) });
+        const row = await readState(workspaceId);
+        if (!row) throw denied();
+        if (row.version !== expectedVersion) throw stale();
+        const current = usage(row.state);
+        if (config.status === "active" && (config.expiresAt <= now() ||
+            current.users > config.userAllowance || current.devices > config.deviceAllowance)) throw deviceLimit();
+        let actor;
+        try { actor = await verifyLicenseChange({ environment, workspaceId, config, version: expectedVersion }); }
+        catch { throw denied(); }
+        if (!exact(actor, ["operatorId"]) || !subject(actor.operatorId)) throw denied();
+        if (config.status === "active" && config.expiresAt <= now()) throw denied();
+        const previous = row.state.entitlements ?? null;
+        if (previous && previous.schemaVersion === config.schemaVersion && previous.status === config.status &&
+            previous.userAllowance === config.userAllowance && previous.deviceAllowance === config.deviceAllowance &&
+            previous.expiresAt === config.expiresAt && previous.features.length === config.features.length &&
+            previous.features.every(feature => config.features.includes(feature))) return { changed: false, version: row.version };
+        const next = { ...row.state, entitlements: config };
+        await validateState(next, workspaceId);
+        const write = createWrite(path(workspaceId), "state", next);
+        write.currentDocument = { updateTime: row.version };
+        const audit = createWrite("fmr_workspace_license_audit/" + randomUUID(), "event", {
+            schemaVersion: 1, environment, workspaceId, operatorId: actor.operatorId, action: "license.configure",
+            before: previous, after: config, at: new Date(now()).toISOString(),
+        });
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, audit] } },
+            ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]);
+        if (!result) throw stale();
+        if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
+            result.data.writeResults.length !== 2 || result.data.writeResults.some(item => !stamp(item?.updateTime))) throw unavailable();
+        return { changed: true, version: result.data.writeResults[0].updateTime };
     }
 
     // Trusted operator enrollment only, after independent owner proof and exact
@@ -426,7 +503,8 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     }
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
-        readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice });
+        readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
+        authorizeLicensedAction, readUserCapacity, updateEntitlements });
 }
 
 module.exports = { createFirestoreWorkspaceStore };
