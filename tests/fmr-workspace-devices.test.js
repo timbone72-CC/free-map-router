@@ -16,7 +16,7 @@ const digest = secret => createHash("sha256").update(secret).digest("hex");
 const record = (credential, subject) => ({ deviceId: credential.deviceId, subject, label: "Existing device",
     status: "approved", credentialHash: digest(credential.secret), createdAt: start, changedAt: start });
 const denied = { code: "DEVICE_DENIED" };
-const limit = { code: "DEVICE_LIMIT" };
+const limit = { code: "ENTITLEMENT_LIMIT" };
 
 function fixture({ allowance = 4, enabled = true, proof = async () => true } = {}) {
     const state = {
@@ -28,7 +28,8 @@ function fixture({ allowance = 4, enabled = true, proof = async () => true } = {
             fileIds: Object.fromEntries(FILE_KINDS.map(kind => [kind, "file-" + kind])) },
         permissions: [],
         devices: [record(actor, "owner"), record(old, "user"), record(admin, "admin")],
-        ...(allowance === null ? {} : { deviceAllowance: allowance }),
+        ...(allowance === null ? {} : { entitlements: { schemaVersion: 1, status: "active", userAllowance: 10,
+            deviceAllowance: allowance, expiresAt: start + 7 * 24 * 60 * 60 * 1000, features: ["routing"] } }),
     };
     let time = start, serial = 0, version = new Date(start).toISOString();
     const writes = [], events = [], proofs = [];
@@ -135,10 +136,13 @@ test("registration and mutation are disabled by default or when fresh independen
 });
 
 test("missing allowance, expired pending registration and self-revocation fail closed", async () => {
-    const f = fixture({ allowance: null }), store = f.store();
+    const f = fixture(), store = f.store();
     const pending = await store.registerPendingDevice(identity("owner"), "Phone");
-    await assert.rejects(store.updateDevice(identity("owner"), actor, intent("device.approve", pending.device.deviceId), f.version()), limit);
-    f.state.deviceAllowance = 4;
+    const license = f.state.entitlements;
+    delete f.state.entitlements;
+    f.state.deviceAllowance = 4; // Legacy field does not authorize a device.
+    await assert.rejects(store.updateDevice(identity("owner"), actor, intent("device.approve", pending.device.deviceId), f.version()), { code: "ENTITLEMENT_INACTIVE" });
+    f.state.entitlements = license;
     f.advance(24 * 60 * 60 * 1000);
     await assert.rejects(store.updateDevice(identity("owner"), actor, intent("device.approve", pending.device.deviceId), f.version()), denied);
     await assert.rejects(store.updateDevice(identity("owner"), actor, intent("device.revoke", actor.deviceId, "retired"), f.version()), denied);
