@@ -72,10 +72,11 @@ test("device lifecycle actions and synchronization management are role and targe
     }
 });
 
-test("shared core records are readable by members; restricted categories, edits and export require explicit grants", async () => {
+test("shared core records are owner-readable; member sharing, restricted categories, edits and export require explicit grants", async () => {
     const f = fixture();
     for (const category of ["addresses", "pins", "corrections", "streetRules"]) {
-        await f.check("user-one", "shared.read", { category });
+        await assert.rejects(f.check("user-one", "shared.read", { category }), denied);
+        await fixture({ grants: ["read:" + category] }).check("user-one", "shared.read", { category });
         await f.check("owner-one", "shared.write", { category });
         await assert.rejects(f.check("admin-one", "shared.write", { category }), denied);
         await assert.rejects(f.check("user-one", "shared.write", { category }), denied);
@@ -85,7 +86,7 @@ test("shared core records are readable by members; restricted categories, edits 
             await assert.rejects(f.check(subject, "shared.read", { category }), denied);
     }
     await assert.rejects(f.check("owner-one", "shared.export"), denied);
-    const granted = fixture({ grants: ["read:expectedPay", "write:expectedPay", "write:addresses", "export:shared"] });
+    const granted = fixture({ grants: ["read:expectedPay", "write:expectedPay", "read:addresses", "write:addresses", "export:shared"] });
     await granted.check("user-one", "shared.read", { category: "expectedPay" });
     await granted.check("user-one", "shared.write", { category: "expectedPay" });
     await granted.check("user-one", "shared.write", { category: "addresses" });
