@@ -1,7 +1,8 @@
 "use strict";
 
 const http = require("node:http");
-const { createConfiguredCandidateAuth } = require("./fmr-auth-http.js");
+const { createConfiguredCandidateAuth, configuredAuthEnvironment } = require("./fmr-auth-http.js");
+const { ORIGINS } = require("./fmr-google-authorization.js");
 const { serveCandidateAsset } = require("./fmr-public-assets.js");
 const {
     RouteContractError,
@@ -328,7 +329,9 @@ function createRequestHandler({
     authenticate = null,
     allowedOrigin = "",
     candidateAuth = null,
+    authOrigin = ORIGINS.candidate,
 } = {}) {
+    if (candidateAuth && !Object.values(ORIGINS).includes(authOrigin)) throw Error("Approved application origin required.");
     return async function requestHandler(request, response) {
         try {
             const url = new URL(request.url, "http://localhost");
@@ -339,7 +342,7 @@ function createRequestHandler({
             }
 
             if (candidateAuth) {
-                if (await serveCandidateAsset(request, response)) return;
+                if (await serveCandidateAsset(request, response, authOrigin)) return;
                 await candidateAuth(request, response, url);
                 return;
             }
@@ -470,6 +473,7 @@ function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
             authenticate: authenticateRequest,
             allowedOrigin,
             candidateAuth,
+            authOrigin: candidateAuth ? ORIGINS[configuredAuthEnvironment(process.env)] : undefined,
         }),
     );
     server.listen(port, "0.0.0.0", () => {
