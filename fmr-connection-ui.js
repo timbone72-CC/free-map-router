@@ -17,6 +17,7 @@
         OAUTH_CLIENT_REJECTED: "Google rejected FNR’s OAuth client configuration. Contact the administrator. (OAUTH_CLIENT_REJECTED)",
         CREDENTIAL_UNAVAILABLE: "FNR could not access or verify its stored Google connection. Contact the administrator. (CREDENTIAL_UNAVAILABLE)",
         IDENTITY_NOT_VERIFIED: "Google account identity could not be verified. Contact the administrator. (IDENTITY_NOT_VERIFIED)",
+        GOOGLE_POLICY_BLOCKED: "Google account or organization policy blocked sign-in. Contact the administrator. (GOOGLE_POLICY_BLOCKED)",
         GOOGLE_RETRY_LATER: "Google temporarily declined the request. Check status later. (GOOGLE_RETRY_LATER)",
         GOOGLE_UNAVAILABLE: "Google authorization did not complete. Contact the administrator if it persists. (GOOGLE_UNAVAILABLE)",
         GOOGLE_RESPONSE_INVALID: "Google returned an unexpected authorization response. Contact the administrator. (GOOGLE_RESPONSE_INVALID)",
