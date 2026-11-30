@@ -105,3 +105,10 @@ test("trusted writer factories retain recovery but HTTP factories expose only no
     assert.deepEqual(Object.keys(createConfiguredHandoffOperations(config, deps)), ["routeOrder","gigHandoff"]);
     assert.deepEqual(Object.keys(createConfiguredBackupOperations(config, deps)), ["read","save","clear"]);
 });
+
+test("administrative inspection honors the same explicit pinned credential acceptance", async () => {
+    const f = fixture();
+    const result = await run(["inspect"], { ...env, FMR_AUTH_CLIENT_SECRET_VERSION: "1", FMR_AUTH_RETAIN_EXPOSED_V1: "accepted" }, f.make);
+    assert.equal(result.environment, "candidate");
+    assert.deepEqual(f.calls, []);
+});
