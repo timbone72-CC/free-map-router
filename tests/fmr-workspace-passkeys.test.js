@@ -305,7 +305,9 @@ test("controlled first-device ceremony verifies actual possession and atomically
     for (const value of [f.secret, f.deviceCredential.secret, ...result.recoveryCodes, proof.registrationChallenge, proof.possessionChallenge]) {
         assert.ok(!serialized.includes(value));
     }
-    assert.equal((await f.store.authenticateDevice(identity, f.deviceCredential)).status, "approved");
+    assert.equal(result.acknowledgmentRequired, true);
+    assert.equal(await f.store.authenticateDevice(identity, f.deviceCredential), null);
+    await assert.rejects(f.store.authorizeLicensedAction(identity, f.deviceCredential, { action: "route.build" }), { code: "DEVICE_DENIED" });
     assert.equal(await f.store.authenticateDevice(identity, f.sibling), null);
     assert.equal(f.state.devices[1].status, "revoked");
     await assert.rejects(f.complete(proof), { code: "WORKSPACE_POLICY_STALE" });
@@ -389,6 +391,8 @@ async function recoveryFixture() {
     const original = bootstrapFixture();
     const initial = await original.complete(await original.ceremony());
     const state = structuredClone(original.state), docs = new Map(), commits = [];
+    // This recovery fixture starts from a previously acknowledged enrollment.
+    delete state.ownerDelivery;
     const root = "projects/free-map-router/databases/fmr-auth/documents/";
     const workspaceName = root + "fmr_workspaces/candidate-first";
     const recoveryName = root + ownerRecoveryDocumentPath(identity), factorName = root + passkeyDocumentPath(identity);
@@ -429,6 +433,7 @@ async function recoveryFixture() {
             if (!write.update) continue;
             const { name, fields } = write.update;
             if (name === workspaceName) {
+                for (const key of Object.keys(state)) delete state[key];
                 Object.assign(state, JSON.parse(fields.state.stringValue));
                 workspaceVersion = stamp;
             } else docs.set(name, { name, fields: structuredClone(fields), updateTime: stamp });
@@ -440,7 +445,8 @@ async function recoveryFixture() {
         allowDeviceRegistration: true, ownerRecovery: createOwnerRecoveryProof({
             environment: "candidate", verifyIdentity: async proof => proof === "verified-owner" ? { ...identity } : null,
             passkeys, clock: () => time, store: challengeStore,
-        }) });
+        }), ownerDelivery: createOwnerDeliveryProof({ environment: "candidate", verifyIdentity: async proof =>
+            proof === "verified-owner" ? { ...identity } : null, passkeys, clock: () => time, store: challengeStore }) });
     const challengeStore = {
         async create(key, record) { if (challengeRows.has(key)) return false; challengeRows.set(key, { record, version }); return true; },
         async read(key) { return challengeRows.get(key) ?? null; },
@@ -460,6 +466,7 @@ async function recoveryFixture() {
     }
     const complete = (code, proof, store = makeStore()) => store.recoverOwnerDevice(identity, replacement, workspaceVersion, code, proof);
     return { state, docs, commits, device, replacement, employee, original, initial, recoveryName, factorName, ceremony,
+        workspaceVersion: () => workspaceVersion,
         complete, makeStore, challengeRows, advance: ms => { time += ms; },
         recoveryRecord: () => JSON.parse(docs.get(recoveryName).fields.recovery.stringValue),
         reject: () => { rejectFinal = true; }, ambiguous: () => { ambiguousFinal = true; } };
@@ -475,7 +482,8 @@ test("owner recovery replaces devices and passkey at license capacity, rotates a
     assert.equal(f.commits[1].length, 5);
     assert.equal(f.state.devices.find(row => row.deviceId === f.original.deviceCredential.deviceId).status, "revoked");
     assert.equal(await f.makeStore().authenticateDevice(identity, f.original.deviceCredential), null);
-    assert.equal((await f.makeStore().authenticateDevice(identity, f.replacement)).status, "approved");
+    assert.equal(result.acknowledgmentRequired, true);
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
     assert.equal((await f.makeStore().authenticateDevice({ ...identity, subject: "employee" }, f.employee)).status, "approved");
     assert.deepEqual(f.recoveryRecord().codeHashes, result.recoveryCodes.map(recoveryCodeHash));
     assert.equal(f.recoveryRecord().failedAttempts, 0);
@@ -540,6 +548,73 @@ test("recovery transaction conflict or unknown result never returns codes or bli
     g.ambiguous();
     await assert.rejects(g.complete(g.initial.recoveryCodes[0], second), /Workspace metadata unavailable/);
     assert.equal(g.commits.length, 2);
-    assert.equal((await g.makeStore().authenticateDevice(identity, g.replacement)).status, "approved");
+    assert.equal(await g.makeStore().authenticateDevice(identity, g.replacement), null);
     assert.equal([...g.docs.values()].filter(doc => doc.fields.notification).length, 1);
+});
+
+
+const { createOwnerDeliveryProof } = require("../fmr-owner-delivery.js");
+
+async function deliveryFixture() {
+    const f = await recoveryFixture();
+    const result = await f.complete(f.initial.recoveryCodes[0], await f.ceremony());
+    let counter = 1;
+    const issue = async (action, loginProof = "verified-owner", credential = f.replacement) => {
+        const issued = await f.makeStore().beginOwnerDelivery(identity, credential, action, loginProof);
+        return { version: issued.version, proof: { loginProof, challenge: issued.options.challenge,
+            assertion: f.device.assertKey(issued.options.challenge, ++counter) } };
+    };
+    const finish = (action, issued, savedCode = null, credential = f.replacement) =>
+        f.makeStore().finishOwnerDelivery(identity, credential, action, issued.version, issued.proof, savedCode);
+    return { ...f, result, issue, finish };
+}
+
+test("owner access stays restricted until fresh signed acknowledgment of a delivered recovery code", async () => {
+    const f = await deliveryFixture();
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    await assert.rejects(f.makeStore().authorizeLicensedAction(identity, f.replacement, { action: "route.build" }), { code: "DEVICE_DENIED" });
+    const issued = await f.issue("acknowledge");
+    const result = await f.finish("acknowledge", issued, f.result.recoveryCodes[0]);
+    assert.equal(result.acknowledgmentRequired, false);
+    assert.equal(Object.hasOwn(result, "recoveryCodes"), false);
+    assert.equal(Object.hasOwn(f.state, "ownerDelivery"), false);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.replacement)).status, "approved");
+    assert.equal((await f.makeStore().authorizeLicensedAction(identity, f.replacement, { action: "route.build" })).role, "owner");
+    assert.deepEqual(f.recoveryRecord().codeHashes, f.result.recoveryCodes.map(recoveryCodeHash));
+    await assert.rejects(f.finish("acknowledge", issued, f.result.recoveryCodes[0]), { code: "WORKSPACE_POLICY_STALE" });
+});
+
+test("code delivery requires verified owner, exact replacement device, current code and action-bound passkey", async () => {
+    const f = await deliveryFixture();
+    await assert.rejects(f.issue("acknowledge", "unverified"), { code: "OWNER_DELIVERY_DENIED" });
+    await assert.rejects(f.issue("acknowledge", "verified-owner", f.original.deviceCredential), { code: "DEVICE_DENIED" });
+    const issued = await f.issue("acknowledge");
+    await assert.rejects(f.finish("replace", issued), { code: "DEVICE_DENIED" });
+    await assert.rejects(f.finish("acknowledge", issued, f.initial.recoveryCodes[0]), { code: "DEVICE_DENIED" });
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    await assert.rejects(f.finish("acknowledge", issued, f.result.recoveryCodes[0]), { code: "DEVICE_DENIED" });
+});
+
+test("interrupted delivery can rotate only the unacknowledged set using installed passkey, never restore old access", async () => {
+    const f = await deliveryFixture();
+    const originalGeneration = f.state.ownerDelivery.generation;
+    const replacement = await f.finish("replace", await f.issue("replace"));
+    assert.equal(replacement.acknowledgmentRequired, true);
+    assert.equal(replacement.recoveryCodes.length, 8);
+    assert.notEqual(f.state.ownerDelivery.generation, originalGeneration);
+    assert.ok(f.recoveryRecord().codeHashes.every(code => !f.result.recoveryCodes.map(recoveryCodeHash).includes(code)));
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.original.deviceCredential), null);
+    await assert.rejects(f.finish("acknowledge", await f.issue("acknowledge"), f.result.recoveryCodes[0]), { code: "DEVICE_DENIED" });
+    await f.finish("acknowledge", await f.issue("acknowledge"), replacement.recoveryCodes[0]);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.replacement)).status, "approved");
+    await assert.rejects(f.issue("replace"), { code: "DEVICE_DENIED" });
+    for (const code of [...f.result.recoveryCodes, ...replacement.recoveryCodes]) assert.ok(!JSON.stringify(f.commits).includes(code));
+});
+
+test("concurrent delivery replacements cannot both issue a new recovery set", async () => {
+    const f = await deliveryFixture(), a = await f.issue("replace"), b = await f.issue("replace");
+    const results = await Promise.allSettled([f.finish("replace", a), f.finish("replace", b)]);
+    assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
 });
