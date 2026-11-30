@@ -34,7 +34,7 @@ function json(response, status, payload, headers = {}) {
     response.end(JSON.stringify(payload));
 }
 function redirect(response, cookies, location = "/") {
-    response.writeHead(303, { ...HEADERS, location, "set-cookie": cookies });
+    response.writeHead(303, { ...HEADERS, location, ...(cookies.length ? { "set-cookie": cookies } : {}) });
     response.end();
 }
 function same(a, b) {
@@ -119,6 +119,19 @@ const ERROR_STATUS = Object.freeze({
     CREDENTIAL_UNAVAILABLE: 503, CREDENTIAL_BUSY: 503, CREDENTIAL_RECOVERY_REQUIRED: 503,
 });
 
+// Provider error names are untrusted; map only fixed recognized values.
+const PROVIDER_CALLBACK_ERRORS = Object.freeze({
+    access_denied: [400, "LOGIN_CANCELLED", "Google sign-in was cancelled."],
+    server_error: [503, "GOOGLE_RETRY_LATER", "Google authorization is temporarily unavailable."],
+    temporarily_unavailable: [503, "GOOGLE_RETRY_LATER", "Google authorization is temporarily unavailable."],
+    admin_policy_enforced: [403, "GOOGLE_POLICY_BLOCKED", "Google administrator policy blocked authorization."],
+    org_internal: [403, "GOOGLE_POLICY_BLOCKED", "Google organization policy blocked authorization."],
+    unauthorized_client: [503, "OAUTH_CLIENT_REJECTED", "Google client configuration is unavailable."],
+    invalid_client: [503, "OAUTH_CLIENT_REJECTED", "Google client configuration is unavailable."],
+});
+const CALLBACK_NOTICE_CODES = new Set([...Object.keys(ERROR_STATUS), "LOGIN_CANCELLED", "GOOGLE_POLICY_BLOCKED",
+    "OAUTH_CLIENT_REJECTED", "CLIENT_SECRET_UNAVAILABLE", "AUTH_UNAVAILABLE"]);
+
 const DRIVE_READ_PATHS = Object.freeze({
     "/api/drive/address-corrections": "corrections",
     "/api/drive/manual-work": "manualWork",
@@ -142,7 +155,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
         // Providers are supplied by trusted server configuration only; no live fallback.
         const callback = url.pathname === "/auth/callback";
         const browserCallback = callback && request.method === "GET" && String(request.headers.accept ?? "").includes("text/html");
-        let consumed = false;
+        let consumed = false, callbackEligible = false;
         try {
             if (request.headers.host !== new URL(origin).host) {
                 throw bad(403, "ORIGIN_NOT_ALLOWED", "Use the authorized application address.");
@@ -163,6 +176,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
             }
             if (callback) {
                 requireMethod(request, "GET");
+                callbackEligible = true;
                 const states = url.searchParams.getAll("state"), codes = url.searchParams.getAll("code"), errors = url.searchParams.getAll("error");
                 if (states.length !== 1 || !readLoginCookie(request.headers.cookie) ||
                     !((codes.length === 1 && errors.length === 0) || (errors.length === 1 && codes.length === 0))) {
@@ -170,7 +184,11 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                 }
                 const transaction = await login.consume({ state: states[0], cookieHeader: request.headers.cookie });
                 consumed = true;
-                if (errors.length) throw bad(400, "LOGIN_CANCELLED", "Google sign-in was cancelled.");
+                if (errors.length) {
+                    const details = Object.hasOwn(PROVIDER_CALLBACK_ERRORS, errors[0]) ? PROVIDER_CALLBACK_ERRORS[errors[0]] :
+                        [503, "GOOGLE_UNAVAILABLE", "Google authorization did not complete."];
+                    throw bad(...details);
+                }
                 const grant = await grants.connect({ code: codes[0], state: states[0], transaction });
                 // Prove the renewable grant before claiming connected; never send the access token.
                 await grants.access(grant);
@@ -327,10 +345,11 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
             const code = diagnostic ?? (known ? e.code : "AUTH_UNAVAILABLE");
             const message = known ? e.message : "Google connection is temporarily unavailable.";
             const headers = { ...(consumed ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
-            if (browserCallback && consumed) {
-                // Only fixed application error codes cross the redirect, never provider content.
-                const result = /^[A-Z_]+$/.test(code) ? code : "AUTH_UNAVAILABLE";
-                return redirect(response, [clearLoginCookie()], "/#google-connection=" + result);
+            if (browserCallback && callbackEligible) {
+                // Only fixed application codes cross the redirect. An unconsumed callback may
+                // belong to an older attempt: preserve the current login and session cookies.
+                const result = CALLBACK_NOTICE_CODES.has(code) ? code : "AUTH_UNAVAILABLE";
+                return redirect(response, consumed ? [clearLoginCookie()] : [], "/#google-connection=" + result);
             }
             return json(response, status, { ok: false, code, message }, headers);
         }
