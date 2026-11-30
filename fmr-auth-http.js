@@ -125,8 +125,8 @@ const DRIVE_READ_PATHS = Object.freeze({
 });
 
 function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null, backupOperations = null } = {}) {
-    if (origin !== ORIGINS.candidate || !login || !sessions || !grants || typeof limitStart !== "function") {
-        throw Error("Candidate authentication configuration is incomplete.");
+    if (!Object.values(ORIGINS).includes(origin) || !login || !sessions || !grants || typeof limitStart !== "function") {
+        throw Error("Unified authentication configuration is incomplete.");
     }
     if (businessReads && Object.values(DRIVE_READ_PATHS).some(name => typeof businessReads[name] !== "function")) {
         throw Error("Named business read handlers are incomplete.");
@@ -145,7 +145,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
         let consumed = false;
         try {
             if (request.headers.host !== new URL(origin).host) {
-                throw bad(403, "ORIGIN_NOT_ALLOWED", "Use the authorized candidate address.");
+                throw bad(403, "ORIGIN_NOT_ALLOWED", "Use the authorized application address.");
             }
             if (request.url.length > AUTH_MAX_BYTES) throw bad(413, "REQUEST_TOO_LARGE", "Request is too large.");
             if (!callback && url.search) throw bad(400, "INVALID_REQUEST", "Unexpected query parameters.");
@@ -343,6 +343,24 @@ function createConfiguredPermanentReads(env) {
     }) : null;
 }
 
+// Never choose the auth namespace from an incoming Host header.
+function configuredAuthEnvironment(env) {
+    const mode = env.FMR_AUTH_MODE ?? "legacy";
+    if (mode === "legacy") return null;
+    if (!Object.hasOwn(ORIGINS, mode)) throw Error("Unknown FMR authentication mode.");
+    if (mode === "production" && env.FMR_AUTH_PRODUCTION_READY !== "confirmed") {
+        throw Error("Production cutover readiness must be explicitly confirmed.");
+    }
+    return mode;
+}
+
+function writerEnvironment(env) {
+    // Existing direct factory fixtures default to candidate, not production.
+    const environment = configuredAuthEnvironment({ ...env, FMR_AUTH_MODE: env.FMR_AUTH_MODE ?? "candidate" });
+    if (!environment) throw Error("Unified writer environment required.");
+    return environment;
+}
+
 function createConfiguredPermanentWrites(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
     const mode = env.FMR_AUTH_PERMANENT_WRITES ?? "disabled";
     if (mode === "disabled") return null;
@@ -354,7 +372,7 @@ function createConfiguredPermanentWrites(env, { fetchImpl, createStore = createF
     createConfiguredPermanentReads(env); // Validate identical, distinct pinned IDs before initializing storage.
     const writer = createGovernedDriveWriter({
         fetchImpl,
-        store: createStore({ environment: "candidate" }),
+        store: createStore({ environment: writerEnvironment(env) }),
         fileIds: { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID },
     });
     // Do not expose internal reconciliation as an HTTP handler.
@@ -396,7 +414,7 @@ function createConfiguredHandoffOperations(env, { fetchImpl, createStore = creat
     if (ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(id) || id === WORKBOOK_FOLDER_ID) ||
         new Set(ids).size !== ids.length) throw Error("Verified distinct workbook and permanent file IDs are required.");
     const writer = createGovernedHandoffWriter({
-        fetchImpl, store: createStore({ environment: "candidate" }),
+        fetchImpl, store: createStore({ environment: writerEnvironment(env) }),
         fileIds: { routeOrder: env.FMR_AUTH_ROUTE_ORDER_FILE_ID, gigHandoff: env.FMR_AUTH_GIG_HANDOFF_FILE_ID },
     });
     return Object.freeze({ routeOrder: writer.routeOrder, gigHandoff: writer.gigHandoff });
@@ -414,7 +432,7 @@ function createConfiguredBackupCoordinator(env, { fetchImpl, createStore = creat
         env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID, env.FMR_AUTH_ROUTE_ORDER_FILE_ID, env.FMR_AUTH_GIG_HANDOFF_FILE_ID];
     if (typeof fileId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(fileId) ||
         fileId === WORKBOOK_FOLDER_ID || otherIds.includes(fileId)) throw Error("Verified distinct existing backup file ID is required.");
-    return createRollingBackupCoordinator({ fileId, fetchImpl, store: createStore({ environment: "candidate" }) });
+    return createRollingBackupCoordinator({ fileId, fetchImpl, store: createStore({ environment: writerEnvironment(env) }) });
 }
 
 function createConfiguredBackupOperations(env, dependencies) {
@@ -423,15 +441,13 @@ function createConfiguredBackupOperations(env, dependencies) {
 }
 
 function createConfiguredCandidateAuth(env = process.env, providers = {}) {
-    const mode = env.FMR_AUTH_MODE ?? "legacy";
-    if (mode === "legacy") return null;
-    if (mode !== "candidate") throw Error("Unknown FMR authentication mode.");
-    const environment = "candidate";
+    const environment = configuredAuthEnvironment(env);
+    if (!environment) return null;
     const allowedEmail = String(env.FMR_ALLOWED_EMAIL ?? "").trim().toLowerCase();
     // Do not enable real OAuth with the previously exposed credential version.
     const clientSecretVersion = env.FMR_AUTH_CLIENT_SECRET_VERSION;
     if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion) || clientSecretVersion === "1") {
-        throw Error("Candidate requires an explicitly configured replacement credential version.");
+        throw Error("Unified authentication requires an explicitly configured replacement credential version.");
     }
     const businessReads = createConfiguredPermanentReads(env);
     const routeOperations = createConfiguredRouteOperations(env, providers);
@@ -443,7 +459,7 @@ function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
     const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
     const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
-    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, backupOperations, limitStart: createLoginRateLimit({ environment }) });
+    return createAuthHttpHandler({ origin: ORIGINS[environment], login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, backupOperations, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations, createConfiguredBackupCoordinator, createConfiguredBackupOperations };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations, createConfiguredBackupCoordinator, createConfiguredBackupOperations, configuredAuthEnvironment };
