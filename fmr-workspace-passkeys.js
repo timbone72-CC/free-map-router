@@ -128,14 +128,15 @@ function createWorkspacePasskeys({ environment, factors } = {}) {
         return generateAuthenticationOptions({ rpID, challenge: new Uint8Array(nonce), timeout: TTL_MS,
             allowCredentials: [{ id: factor.id }], userVerification: "required" });
     }
-    // Adapter for createPrivilegedProofService.verifyAssertion. Only the
-    // current enrolled factor can verify an assertion. A conditional counter
-    // update (even for zero-counter passkeys) fences concurrent replacement.
-    async function verifyAssertion({ identity, challenge, assertion } = {}) {
+    // Verify possession of a newly registered or current public credential.
+    // The caller must independently consume a bound, fresh ceremony challenge.
+    // This primitive cannot install a factor or authorize a business action.
+    async function verifyNewAssertion(identity, challenge, assertion, factor) {
         validate(identity, challenge);
         identity = Object.freeze({ ...identity });
+        if (!validFactor(factor, identity) || factor.status !== "active") throw deny();
+        factor = Object.freeze({ ...factor });
         const input = responseInput(assertion, false);
-        const row = await read(identity), { factor } = row;
         if (input.id !== factor.id || (input.response.userHandle &&
             input.response.userHandle !== userHandle(identity).toString("base64url"))) throw deny();
         let info;
@@ -152,13 +153,20 @@ function createWorkspacePasskeys({ environment, factors } = {}) {
                 (factor.counter !== 0 || info.newCounter !== 0) && info.newCounter <= factor.counter ||
                 typeof info.credentialBackedUp !== "boolean") throw deny();
         } catch { throw deny(); }
+        return Object.freeze({ ...factor, counter: info.newCounter, backedUp: info.credentialBackedUp });
+    }
+    // Current enrolled factor only, with conditional persistence.
+    async function verifyAssertion({ identity, challenge, assertion } = {}) {
+        validate(identity, challenge);
+        identity = Object.freeze({ ...identity });
+        const row = await read(identity);
+        const next = await verifyNewAssertion(identity, challenge, assertion, row.factor);
         let committed;
-        try { committed = await factors.advance(identity, row.version, { ...factor, counter: info.newCounter,
-            backedUp: info.credentialBackedUp }); } catch { throw unavailable(); }
+        try { committed = await factors.advance(identity, row.version, next); } catch { throw unavailable(); }
         if (committed !== true) throw deny();
         return true;
     }
-    return Object.freeze({ registrationOptions, verifyRegistration, authenticationOptions, verifyAssertion });
+    return Object.freeze({ registrationOptions, verifyRegistration, authenticationOptions, verifyAssertion, verifyNewAssertion });
 }
 
 // One active passkey per named administrator for initial rollout. No public
@@ -166,15 +174,19 @@ function createWorkspacePasskeys({ environment, factors } = {}) {
 // be in an atomic workspace lifecycle commit (including workspace version)
 // and use this same scoped document. Counter writes intentionally do not
 // change the workspace version, since the challenge binds that version.
+function passkeyDocumentPath(identity) {
+    if (!identity || !Object.hasOwn(ORIGINS, identity.environment) || !validIdentity(identity, identity.environment)) throw deny();
+    return (identity.environment === "candidate" ? "fmr_candidate_admin_passkeys/" : "fmr_admin_passkeys/") + userHandle(identity).toString("hex");
+}
+
 function createFirestorePasskeyStore({ environment, request } = {}) {
     if (!Object.hasOwn(ORIGINS, environment) || (request !== undefined && typeof request !== "function")) {
         throw Error("Passkey storage configuration incomplete.");
     }
     const root = "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/";
-    const collection = environment === "candidate" ? "fmr_candidate_admin_passkeys/" : "fmr_admin_passkeys/";
     const path = identity => {
         if (!validIdentity(identity, environment)) throw deny();
-        return root + collection + userHandle(identity).toString("hex");
+        return root + passkeyDocumentPath(identity);
     };
     let send = request;
     if (!send) {
@@ -217,4 +229,4 @@ function createFirestorePasskeyStore({ environment, request } = {}) {
     });
 }
 
-module.exports = { createWorkspacePasskeys, createFirestorePasskeyStore };
+module.exports = { createWorkspacePasskeys, createFirestorePasskeyStore, validFactor, passkeyDocumentPath };
