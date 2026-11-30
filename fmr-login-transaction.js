@@ -4,6 +4,7 @@ const { randomBytes, createHash, timingSafeEqual } = require("node:crypto");
 const { OAuthError } = require("./fmr-google-authorization.js");
 
 const COOKIE_NAME = "__Host-fmr-login";
+const WORKSPACE_COOKIE_NAME = "__Host-fmr-workspace-login";
 const LOGIN_MS = 600000;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const KEY = /^[a-f0-9]{64}$/;
@@ -13,16 +14,16 @@ const hash = value => createHash("sha256").update(value).digest("hex");
 const expired = () => new OAuthError("LOGIN_EXPIRED", "Start Google sign-in again.");
 const unavailable = () => new OAuthError("CREDENTIAL_UNAVAILABLE", "Google sign-in storage is unavailable.");
 
-function readLoginCookie(header) {
+function readLoginCookie(header, cookieName = COOKIE_NAME) {
     if (typeof header !== "string" || header.length > 16384) return null;
-    const matches = header.split(";").map(part => part.trim()).filter(part => part.startsWith(COOKIE_NAME + "="));
+    const matches = header.split(";").map(part => part.trim()).filter(part => part.startsWith(cookieName + "="));
     if (matches.length !== 1) return null;
-    const token = matches[0].slice(COOKIE_NAME.length + 1);
+    const token = matches[0].slice(cookieName.length + 1);
     return opaque(token) ? token : null;
 }
 
-function loginCookie(token) {
-    return COOKIE_NAME + "=" + token + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600";
+function loginCookie(token, cookieName = COOKIE_NAME) {
+    return cookieName + "=" + token + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600";
 }
 function clearLoginCookie() {
     return COOKIE_NAME + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
@@ -36,11 +37,12 @@ function sameHash(a, b) {
     return keyValid(a) && keyValid(b) && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 }
 
-function createLoginTransactions({ store, authorization, clock = Date.now } = {}) {
-    if (!store || !authorization || typeof authorization.begin !== "function" ||
+function createLoginTransactions({ store, authorization, clock = Date.now, workspace = false } = {}) {
+    if (typeof workspace !== "boolean" || !store || !authorization || typeof authorization.begin !== "function" ||
         ["create", "read", "consume"].some(name => typeof store[name] !== "function")) {
         throw new Error("Login transaction configuration is incomplete.");
     }
+    const cookieName = workspace ? WORKSPACE_COOKIE_NAME : COOKIE_NAME;
     return Object.freeze({
         async begin({ consent = false } = {}) {
             const now = clock();
@@ -51,10 +53,10 @@ function createLoginTransactions({ store, authorization, clock = Date.now } = {}
             if (!opaque(transaction?.state) || !validRecord(record) ||
                 record.expiresAt <= now || record.expiresAt > now + LOGIN_MS + 1000) throw unavailable();
             if (!await store.create(hash(transaction.state), record)) throw unavailable();
-            return { url, cookie: loginCookie(browser) };
+            return { url, cookie: loginCookie(browser, cookieName) };
         },
         async consume({ state, cookieHeader } = {}) {
-            const browser = readLoginCookie(cookieHeader);
+            const browser = readLoginCookie(cookieHeader, cookieName);
             if (!opaque(state) || !browser) throw expired();
             const key = hash(state);
             const item = await store.read(key);
@@ -77,9 +79,11 @@ function defaultRequest() {
     return async options => (await auth.request({ ...options, timeout: 10000, retry: false })).data;
 }
 
-function createFirestoreLoginStore({ environment, request } = {}) {
-    if (!["candidate", "production"].includes(environment)) throw new Error("Login environment is required.");
-    const collection = environment === "candidate" ? "fmr_auth_candidate_logins" : "fmr_auth_logins";
+function createFirestoreLoginStore({ environment, request, workspace = false } = {}) {
+    if (!["candidate", "production"].includes(environment) || typeof workspace !== "boolean") throw new Error("Login environment is required.");
+    const collection = workspace
+        ? (environment === "candidate" ? "fmr_workspace_candidate_logins" : "fmr_workspace_logins")
+        : (environment === "candidate" ? "fmr_auth_candidate_logins" : "fmr_auth_logins");
     const base = "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/" + collection;
     const send = request || defaultRequest();
     function url(key) {
@@ -122,4 +126,4 @@ function createFirestoreLoginStore({ environment, request } = {}) {
     });
 }
 
-module.exports = { COOKIE_NAME, LOGIN_MS, readLoginCookie, clearLoginCookie, createLoginTransactions, createFirestoreLoginStore };
+module.exports = { COOKIE_NAME, WORKSPACE_COOKIE_NAME, LOGIN_MS, readLoginCookie, clearLoginCookie, createLoginTransactions, createFirestoreLoginStore };
