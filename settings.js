@@ -61,28 +61,28 @@
 
         const appBaseUrl = new URL("./", location.href).href;
 
-        try {
-            const registrations =
-                (await serviceWorker?.getRegistrations?.()) || [];
-            await Promise.allSettled(
-                registrations
-                    .filter((registration) =>
-                        String(registration?.scope || "").startsWith(appBaseUrl),
-                    )
-                    .map((registration) => registration.unregister()),
-            );
+        const registrations =
+            (await serviceWorker?.getRegistrations?.()) || [];
+        await Promise.all(
+            registrations
+                .filter((registration) =>
+                    String(registration?.scope || "").startsWith(appBaseUrl),
+                )
+                .map((registration) => registration.unregister()),
+        );
 
-            const cacheNames = (await cacheStorage?.keys?.()) || [];
-            await Promise.allSettled(
-                cacheNames
-                    .filter(isFreeMapRouterCache)
-                    .map((name) => cacheStorage.delete(name)),
-            );
-        } finally {
-            const updateUrl = new URL(location.href);
-            updateUrl.searchParams.set("update", String(now()));
-            location.replace(updateUrl.toString());
-        }
+        const cacheNames = (await cacheStorage?.keys?.()) || [];
+        await Promise.all(
+            cacheNames
+                .filter(isFreeMapRouterCache)
+                .map((name) => cacheStorage.delete(name)),
+        );
+
+        // An interrupted cleanup must not reload a new document under an
+        // old shell cache. The existing caller reports the update failure.
+        const updateUrl = new URL(location.href);
+        updateUrl.searchParams.set("update", String(now()));
+        location.replace(updateUrl.toString());
 
         return { updated: true };
     }

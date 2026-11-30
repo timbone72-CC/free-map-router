@@ -117,6 +117,15 @@
             } finally {
                 root.removeEventListener("error", captureError);
             }
+            // Register only from unified hosting, after successful local startup.
+            // A registration failure must never prevent use of saved work.
+            if (root.navigator.serviceWorker && root.navigator.onLine !== false) {
+                void root.navigator.serviceWorker.register("/fmr-offline-worker.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
+            }
+            // Update App is network-only for the refresh, not future reopens.
+            if (root.location.search && /^\?update=\d{1,16}$/.test(root.location.search)) {
+                root.history.replaceState(null, "", root.location.pathname + root.location.hash);
+            }
             panel.hidden = true; panel.style.display = "none";
             for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
         }

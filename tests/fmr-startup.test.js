@@ -111,3 +111,28 @@ test("actual recovery view loads only recovery dependencies, verifies file and c
     nodes.fmrStartupRetry.onclick();
     assert.equal(reloads, 1);
 });
+
+test("normal startup registers offline shell online without blocking saved work and normalizes update URL", async () => {
+    for (const online of [true, false]) {
+        const nodes = Object.fromEntries(["fmrStartupPanel", "fmrStartupStatus", "fmrStartupRetry"].map(id => [id, element()]));
+        const header = element(), main = element(), registrations = [], replacements = [];
+        const root = {
+            localStorage: memory(), navigator: { locks: lockManager(), onLine: online,
+                serviceWorker: { async register(...args) { registrations.push(args); throw Error("unavailable"); } } },
+            location: { pathname: "/", search: online ? "?update=123" : "", hash: "" },
+            history: { replaceState(...args) { replacements.push(args); } },
+            addEventListener() {}, removeEventListener() {},
+            document: {
+                getElementById: id => nodes[id], querySelector: sel => sel === "header" ? header : main,
+                querySelectorAll: () => [{ dataset: { fmrSrc: "app.js?v=1" } }],
+                createElement: () => element(), head: { appendChild(script) { script.onload(); } },
+            },
+        };
+        mount(root);
+        await tick();
+        assert.equal(main.inert, false);
+        assert.equal(nodes.fmrStartupPanel.hidden, true);
+        assert.deepEqual(registrations, online ? [["/fmr-offline-worker.js", { scope: "/", updateViaCache: "none" }]] : []);
+        assert.deepEqual(replacements, online ? [[null, "", "/"]] : []);
+    }
+});

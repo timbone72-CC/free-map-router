@@ -47,6 +47,30 @@ const CONNECTION_PANEL = `
             <hr />`;
 const STARTUP_PANEL = `<section id="fmrStartupPanel" class="section"><h2>Field Route Navigator</h2><p id="fmrStartupStatus" role="status" aria-live="polite">Opening saved work safely…</p><button id="fmrStartupRetry" class="btn btnSmall" type="button" hidden style="display:none">Retry</button></section>`;
 const GIS_TAG = '<script src="https://accounts.google.com/gsi/client" async></script>';
+const OFFLINE_WORKER_PATH = "/fmr-offline-worker.js";
+const sha256 = data => createHash("sha256").update(data).digest("hex");
+let workerPromise = null;
+
+// Derive the cache manifest from the actual unified HTML and its exact
+// allowlisted local asset references, not a second manually maintained list.
+async function renderOfflineWorker() {
+    if (!workerPromise) workerPromise = (async () => {
+        const index = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"));
+        const refs = [...index.matchAll(/(?:data-fmr-src|src|href)="([^"]+)"/g)].map(m => m[1])
+            .filter(ref => !/^(?:https?:|mailto:|#)/.test(ref))
+            .filter(ref => /\.(?:js|css|svg|webmanifest)(?:\?|$)/.test(ref));
+        const entries = [{ path: "/", digest: sha256(index) }];
+        for (const ref of new Set(refs)) {
+            const [file, query] = ref.split("?");
+            if (!PUBLIC_FILES.includes(file) || !allowedQuery(file, query === undefined ? "" : "?" + query)) throw Error("Unlisted offline asset.");
+            entries.push({ path: "/" + ref, digest: sha256(await readFile(path.join(__dirname, file))) });
+        }
+        const source = await readFile(path.join(__dirname, "fmr-offline-worker.js"), "utf8");
+        const version = sha256(JSON.stringify({ entries, policy: documentPolicy(index), source }));
+        return Buffer.from('"use strict";\nconst FMR_OFFLINE_MANIFEST = ' + JSON.stringify({ version, entries }) + ";\n" + source);
+    })().catch(error => { workerPromise = null; throw error; });
+    return workerPromise;
+}
 
 function documentPolicy(html) {
     // Existing inline app script is trusted repository content, not request input.
@@ -64,7 +88,7 @@ function documentPolicy(html) {
         "frame-ancestors 'none'",
         "base-uri 'none'",
         "form-action 'self'",
-        "worker-src 'none'",
+        "worker-src 'self'",
     ].join("; ");
 }
 
@@ -87,6 +111,22 @@ function respond(response, status, content, headers, head) {
     response.end(head ? undefined : content);
 }
 
+function renderIndex(html) {
+    if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
+    html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
+        .replace("</body>", '<script src="fmr-connection-ui.js?v=1.4.0"></script>\n    </body>')
+        .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
+        .replace("<main>", '<main hidden inert style="display:none">')
+        .replace("</main>", "</main>" + STARTUP_PANEL)
+        .replace(/<script src="([^"]+)"\s*><\/script>/g, (_, src) => {
+            const asset = src.split("?")[0];
+            if (!PUBLIC_FILES.includes(asset) || !allowedQuery(asset, src.slice(asset.length))) throw Error("Unlisted candidate startup asset.");
+            return '<script type="application/json" data-fmr-src="' + src + '"></script>';
+        })
+        .replace("</body>", '<script src="fmr-startup.js?v=1.1.0"></script>\n    </body>');
+    return html;
+}
+
 // Returns false for non-asset paths so the existing candidate auth handler owns them.
 async function serveCandidateAsset(request, response, origin = ORIGINS.candidate) {
     if (!Object.values(ORIGINS).includes(origin)) throw Error("Approved application origin required.");
@@ -95,8 +135,9 @@ async function serveCandidateAsset(request, response, origin = ORIGINS.candidate
     const split = target.indexOf("?");
     const rawPath = split === -1 ? target : target.slice(0, split);
     const query = split === -1 ? "" : target.slice(split);
+    const worker = rawPath === OFFLINE_WORKER_PATH;
     const file = FILES.get(rawPath);
-    if (!file) return false;
+    if (!file && !worker) return false;
     const head = request.method === "HEAD";
     if (request.headers.host !== new URL(origin).host) {
         respond(response, 403, Buffer.from("Forbidden"), { "content-type": "text/plain; charset=utf-8" }, head);
@@ -106,29 +147,25 @@ async function serveCandidateAsset(request, response, origin = ORIGINS.candidate
         respond(response, 405, Buffer.from("Method not allowed"), { "content-type": "text/plain; charset=utf-8", allow: "GET, HEAD" }, false);
         return true;
     }
-    if (!allowedQuery(file, query)) {
+    if (worker ? Boolean(query) : !allowedQuery(file, query)) {
         respond(response, 400, Buffer.from("Invalid query"), { "content-type": "text/plain; charset=utf-8" }, head);
         return true;
     }
     try {
+        if (worker) {
+            respond(response, 200, await renderOfflineWorker(), {
+                "content-type": TYPES[".js"], "service-worker-allowed": "/",
+                "content-security-policy": "default-src 'none'; connect-src 'self'",
+            }, head);
+            return true;
+        }
         let content = await readFile(path.join(__dirname, file));
         const headers = { "content-type": TYPES[path.extname(file)] };
         if (file.endsWith(".html")) {
             let html = content.toString("utf8");
             // Same-origin account controls are delivered only by unified hosting.
             if (file === "index.html") {
-                if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
-                html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
-                    .replace("</body>", '<script src="fmr-connection-ui.js?v=1.4.0"></script>\n    </body>')
-                    .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
-                    .replace("<main>", '<main hidden inert style="display:none">')
-                    .replace("</main>", "</main>" + STARTUP_PANEL)
-                    .replace(/<script src="([^"]+)"\s*><\/script>/g, (_, src) => {
-                        const asset = src.split("?")[0];
-                        if (!PUBLIC_FILES.includes(asset) || !allowedQuery(asset, src.slice(asset.length))) throw Error("Unlisted candidate startup asset.");
-                        return '<script type="application/json" data-fmr-src="' + src + '"></script>';
-                    })
-                    .replace("</body>", '<script src="fmr-startup.js?v=1.1.0"></script>\n    </body>');
+                html = renderIndex(html);
             }
             headers["content-security-policy"] = documentPolicy(html);
             content = Buffer.from(html);
@@ -140,4 +177,4 @@ async function serveCandidateAsset(request, response, origin = ORIGINS.candidate
     return true;
 }
 
-module.exports = { PUBLIC_FILES, serveCandidateAsset };
+module.exports = { PUBLIC_FILES, OFFLINE_WORKER_PATH, serveCandidateAsset };
