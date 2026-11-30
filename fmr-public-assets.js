@@ -29,7 +29,6 @@ const TYPES = Object.freeze({
     ".svg": "image/svg+xml",
     ".webmanifest": "application/manifest+json",
 });
-const HOST = new URL(ORIGINS.candidate).host;
 const SETTINGS_MARKER = "<h2>Settings</h2>";
 const CONNECTION_PANEL = `
             <section id="fmrConnectionPanel" aria-labelledby="fmrConnectionHeading">
@@ -43,10 +42,10 @@ const CONNECTION_PANEL = `
                 </div>
                 <p id="fmrConnectionNotice" class="tiny muted" role="status" aria-live="polite"></p>
                 <p class="tiny muted">Reconnect only when Google requires renewed permission. Disconnect affects this device only. Saved work is unchanged.</p>
-                <p class="tiny muted">Candidate: Google business operations are not enabled yet.</p>
+                <p class="tiny muted">Shared operations are available only when configured and authorized.</p>
             </section>
             <hr />`;
-const STARTUP_PANEL = `<section id="fmrStartupPanel" class="section"><h2>Free Map Router</h2><p id="fmrStartupStatus" role="status" aria-live="polite">Opening saved work safely…</p><button id="fmrStartupRetry" class="btn btnSmall" type="button" hidden style="display:none">Retry</button></section>`;
+const STARTUP_PANEL = `<section id="fmrStartupPanel" class="section"><h2>Field Route Navigator</h2><p id="fmrStartupStatus" role="status" aria-live="polite">Opening saved work safely…</p><button id="fmrStartupRetry" class="btn btnSmall" type="button" hidden style="display:none">Retry</button></section>`;
 const GIS_TAG = '<script src="https://accounts.google.com/gsi/client" async></script>';
 
 function documentPolicy(html) {
@@ -89,7 +88,8 @@ function respond(response, status, content, headers, head) {
 }
 
 // Returns false for non-asset paths so the existing candidate auth handler owns them.
-async function serveCandidateAsset(request, response) {
+async function serveCandidateAsset(request, response, origin = ORIGINS.candidate) {
+    if (!Object.values(ORIGINS).includes(origin)) throw Error("Approved application origin required.");
     const target = request.url;
     if (typeof target !== "string" || target.length > 16384) return false;
     const split = target.indexOf("?");
@@ -98,7 +98,7 @@ async function serveCandidateAsset(request, response) {
     const file = FILES.get(rawPath);
     if (!file) return false;
     const head = request.method === "HEAD";
-    if (request.headers.host !== HOST) {
+    if (request.headers.host !== new URL(origin).host) {
         respond(response, 403, Buffer.from("Forbidden"), { "content-type": "text/plain; charset=utf-8" }, head);
         return true;
     }
@@ -115,7 +115,7 @@ async function serveCandidateAsset(request, response) {
         const headers = { "content-type": TYPES[path.extname(file)] };
         if (file.endsWith(".html")) {
             let html = content.toString("utf8");
-            // Same-origin account controls are delivered only by candidate hosting.
+            // Same-origin account controls are delivered only by unified hosting.
             if (file === "index.html") {
                 if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
                 html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
