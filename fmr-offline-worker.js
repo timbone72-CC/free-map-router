@@ -25,7 +25,7 @@
     }
     function createShell({ manifest, origin, caches, fetch, crypto }) {
         const name = cacheKey(manifest);
-        const urls = new Set(manifest.entries.map(entry => new URL(entry.path, origin).href));
+        const urls = new Map(manifest.entries.map(entry => [new URL(entry.path, origin).href, entry.digest]));
         function match(request) {
             if (request.method !== "GET") return null;
             const url = new URL(request.url);
@@ -67,11 +67,15 @@
         async function serve(request, key) {
             // Read only this complete version. Do not open a deleted cache or
             // populate it from the network after an explicit Update App.
-            try {
-                const cached = await caches.match(key, { cacheName: name });
-                if (cached) return cached;
-            } catch {}
-            return fetch(request);
+            const cached = await caches.match(key, { cacheName: name });
+            if (cached) return cached;
+            if (!(await caches.keys()).includes(name)) return fetch(request);
+            // If an individual entry was evicted, never mix a newer response
+            // into this otherwise old release. Verify before returning it.
+            const response = await fetch(key, { method: "GET", cache: "no-store", credentials: "omit", redirect: "error" });
+            if (response.status !== 200 || response.redirected || response.url !== key ||
+                await digest(response, crypto) !== urls.get(key)) throw Error("Offline shell release mismatch.");
+            return response;
         }
         return Object.freeze({ name, match, install, activate, serve });
     }
