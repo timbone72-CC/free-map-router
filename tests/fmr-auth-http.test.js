@@ -585,3 +585,98 @@ test("configured candidate opts in only to pinned permanent record reads and kee
         assert.deepEqual(await request(readOnly, path, method), { status: 403, code: "CANDIDATE_DATA_DISABLED" });
     }
 });
+
+test("configured permanent saves require explicit isolation and use the existing reserved writer through the session", async t => {
+    const { createConfiguredPermanentReads, createConfiguredPermanentWrites } = require("../fmr-auth-http.js");
+    const { createGovernedDriveReader } = require("../fmr-drive-records.js");
+    const { WORKBOOK_FOLDER_ID, DRIVE_CORRECTIONS_NAME } = require("../google-drive.js");
+    const { DRIVE_MANUAL_WORK_NAME } = require("../manual-work-drive.js");
+    const { createCorrectionRecord } = require("../address-corrections.js");
+    const { emptyLibrary, upsertPropertyFromStop } = require("../manual-work-library.js");
+    const date = new Date("2026-11-30T12:00:00Z");
+    const records = [
+        { id: "correction-fixture", name: DRIVE_CORRECTIONS_NAME, contents: JSON.stringify(createCorrectionRecord([], date)), version: 1 },
+        { id: "library-fixture", name: DRIVE_MANUAL_WORK_NAME, contents: JSON.stringify(emptyLibrary(date)), version: 1 },
+    ];
+    const pins = { corrections: records[0].id, manualWork: records[1].id };
+    const config = { FMR_AUTH_PERMANENT_READS: "read-only", FMR_AUTH_PERMANENT_WRITES: "exclusive-writer",
+        FMR_AUTH_LEGACY_WRITERS_QUIESCED: "confirmed", FMR_AUTH_CORRECTIONS_FILE_ID: pins.corrections, FMR_AUTH_MANUAL_WORK_FILE_ID: pins.manualWork };
+    const rows = new Map();
+    let rev = 0, writes = 0, storeCalls = 0, loseResponse = false;
+    const store = {
+        async read(kind) { return structuredClone(rows.get(kind) ?? null); },
+        async compareAndSet(kind, version, pending) {
+            if ((rows.get(kind)?.version ?? null) !== version) return false;
+            rows.set(kind, { version: String(++rev), pending: structuredClone(pending) });
+            return true;
+        },
+    };
+    const meta = file => ({ id: file.id, name: file.name, parents: [WORKBOOK_FOLDER_ID], mimeType: "application/json",
+        trashed: false, version: String(file.version), size: String(Buffer.byteLength(file.contents)) });
+    const fetchImpl = async (target, options) => {
+        const url = new URL(target);
+        assert.equal(url.origin, "https://www.googleapis.com");
+        assert.equal(options.headers.authorization, "Bearer not-browser-access");
+        assert.equal(options.redirect, "error");
+        if (url.pathname === "/drive/v3/files/" + WORKBOOK_FOLDER_ID) return Response.json({
+            id: WORKBOOK_FOLDER_ID, name: "Free Map Router", mimeType: "application/vnd.google-apps.folder", trashed: false,
+        });
+        if (url.pathname === "/drive/v3/files") return Response.json({ files: records.filter(file =>
+            url.searchParams.get("q") === "name = '" + file.name + "' and '" + WORKBOOK_FOLDER_ID + "' in parents and trashed = false").map(meta) });
+        const file = records.find(r => url.pathname.endsWith("/" + r.id));
+        assert.ok(file);
+        if (options.method === "PATCH") {
+            assert.equal(url.pathname, "/upload/drive/v3/files/" + file.id);
+            writes++;
+            file.contents = options.body;
+            file.version++;
+            if (loseResponse) throw Error("fixture lost response");
+            return Response.json(meta(file));
+        }
+        assert.equal(options.method, "GET");
+        return url.searchParams.get("alt") === "media" ? new Response(file.contents) : Response.json(meta(file));
+    };
+    const deps = { fetchImpl, createStore: options => {
+        assert.deepEqual(options, { environment: "candidate" });
+        storeCalls++;
+        return store;
+    } };
+    assert.equal(createConfiguredPermanentWrites({}, deps), null);
+    assert.equal(createConfiguredPermanentWrites({ ...config, FMR_AUTH_PERMANENT_WRITES: "disabled" }, deps), null);
+    assert.throws(() => createConfiguredPermanentWrites({ ...config, FMR_AUTH_PERMANENT_WRITES: "enabled" }, deps), /write mode/);
+    assert.throws(() => createConfiguredPermanentWrites({ ...config, FMR_AUTH_PERMANENT_READS: "disabled" }, deps), /reads are required/);
+    assert.throws(() => createConfiguredPermanentWrites({ ...config, FMR_AUTH_LEGACY_WRITERS_QUIESCED: "false" }, deps), /isolation/);
+    assert.throws(() => createConfiguredPermanentWrites({ ...config, FMR_AUTH_MANUAL_WORK_FILE_ID: pins.corrections }, deps), /file IDs/);
+    assert.equal(storeCalls, 0);
+    assert.ok(createConfiguredPermanentReads(config));
+    const writer = createConfiguredPermanentWrites(config, deps);
+    assert.deepEqual(Object.keys(writer), ["corrections", "manualWork"]);
+    assert.equal(storeCalls, 1);
+    const f = await fixture(t, createGovernedDriveReader({ fetchImpl, fileIds: pins }), writer);
+    const cookie = (await f.finish(await f.start())).headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    const correctionPath = "/api/drive/address-corrections";
+    const libraryPath = "/api/drive/manual-work";
+    const digest = contents => createHash("sha256").update(contents).digest("hex");
+    const corrections = createCorrectionRecord([{ id: "a", address: "100 Main St, Elk City, OK", addressAliases: ["100 Mane St, Elk City, OK"] }], date);
+    const old = { expectedDigest: digest((await f.request(correctionPath, { headers })).body.contents), record: corrections };
+    assert.equal((await f.post(correctionPath, old, { cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal(writes, 0);
+    const saved = await f.post(correctionPath, old, headers);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.digest, digest(records[0].contents));
+    assert.equal(JSON.parse(saved.body.contents).corrections.length, 1);
+    assert.equal((await f.post(correctionPath, old, headers)).body.code, "DRIVE_SAVE_STALE");
+    const library = upsertPropertyFromStop(emptyLibrary(date), { id: "a", address: "100 Main St, Elk City, OK" }, { now: date, idFactory: () => "property-1" });
+    const input = { expectedDigest: digest((await f.request(libraryPath, { headers })).body.contents), record: library };
+    loseResponse = true;
+    assert.equal((await f.post(libraryPath, input, headers)).body.code, "DRIVE_SAVE_RECOVERY_REQUIRED");
+    assert.ok((await store.read("manualWork")).pending);
+    assert.equal((await f.post(libraryPath, input, headers)).body.code, "DRIVE_SAVE_RECOVERY_REQUIRED");
+    assert.equal(writes, 2);
+    assert.equal((await f.post("/api/drive/reconcile", {}, headers)).status, 404);
+    assert.equal((await f.post("/api/drive/backup", {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
+    assert.equal((await f.post("/api/drive/route-order", {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
+    assert.equal((await f.request("/workbook-inbox", { headers })).body.code, "CANDIDATE_DATA_DISABLED");
+});
