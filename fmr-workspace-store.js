@@ -380,9 +380,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         try { verified = await verifyPrivileged({ identity, actorDeviceId: actorDevice.deviceId, intent, version: expectedVersion }); }
         catch { throw deviceDenied(); }
         if (verified !== true) throw deviceDenied();
+        const committedAt = now();
+        if (committedAt < time || committedAt < target.changedAt ||
+            (pending && (committedAt < pending.changedAt || committedAt - pending.createdAt >= PENDING_MS))) throw deviceDenied();
         const next = all.map(device => device.deviceId === target.deviceId ?
-            { ...device, status: intent.action === "device.approve" ? "approved" : "revoked", changedAt: time } :
-            replacement && device.deviceId === replacement.deviceId ? { ...device, status: "approved", changedAt: time } : device);
+            { ...device, status: intent.action === "device.approve" ? "approved" : "revoked", changedAt: committedAt } :
+            replacement && device.deviceId === replacement.deviceId ? { ...device, status: "approved", changedAt: committedAt } : device);
         const version = await commitDeviceChange(identity, row, next, {
             action: intent.action, actorDeviceId: actorDevice.deviceId, target: target.subject,
             deviceId: target.deviceId, ...(replacement ? { replacementId: replacement.deviceId } : {}), reason: intent.reason,
