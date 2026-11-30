@@ -34,7 +34,7 @@ function memory() {
 }
 async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null, backupOperations = null, environment = "candidate") {
     const origin = ORIGINS[environment], host = new URL(origin).host;
-    let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
+    let nonce, wrong = false, outage = false, clientRejected = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
     const authorization = createGoogleAuthorization({ environment, allowedEmail: email,
@@ -42,6 +42,7 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
         verifyIdentity: async () => ({ sub: "subject", email: wrong ? "wrong@example.com" : email, email_verified: true, nonce }),
         fetchImpl: async (url, options) => {
             if (outage) throw Error("sensitive failure");
+            if (clientRejected) return { ok: false, status: 401, json: async () => ({ error: "invalid_client", error_description: "private-provider-detail" }) };
             const refresh = options.body.get("grant_type") === "refresh_token";
             if (refresh) refreshCalls++; else connectCalls++;
             return { ok: true, status: 200, json: async () => ({ access_token: "not-browser-access", token_type: "Bearer", expires_in: 3600,
@@ -94,7 +95,7 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
     async function finish(s) {
         return request("/auth/callback?code=fixture-code&state=" + s.state, { headers: { cookie: s.cookie } });
     }
-    return { request, post, start, finish, grants, setWrong: value => { wrong = value; }, setOutage: value => { outage = value; },
+    return { request, post, start, finish, grants, setWrong: value => { wrong = value; }, setOutage: value => { outage = value; }, setClientRejected: value => { clientRejected = value; },
         counts: () => ({ refreshCalls, connectCalls, limits }) };
 }
 
@@ -936,4 +937,19 @@ test("existing credential version 1 requires explicit server-side risk acceptanc
     }
     assert.throws(() => configuredCredentialSettings({ FMR_AUTH_MODE: "production", FMR_ALLOWED_EMAIL: email,
         FMR_AUTH_CLIENT_SECRET_VERSION: "1", FMR_AUTH_RETAIN_EXPOSED_V1: "accepted" }), /readiness/);
+});
+
+test("browser callback preserves safe credential rejection diagnostic and leaves no pending grant", async t => {
+    const f = await fixture(t);
+    f.setClientRejected(true);
+    const start = await f.start();
+    const rejected = await f.request("/auth/callback?code=fixture-code&state=" + start.state, {
+        headers: { cookie: start.cookie, accept: "text/html" }
+    });
+    assert.equal(rejected.status, 303);
+    assert.equal(rejected.headers.location, "/#google-connection=OAUTH_CLIENT_REJECTED");
+    assert.doesNotMatch(JSON.stringify(rejected), /private-provider-detail|fixture-code|fixture-secret/);
+    assert.equal(await f.grants.currentBinding(), null);
+    f.setClientRejected(false);
+    assert.equal((await f.finish(await f.start())).status, 303);
 });
