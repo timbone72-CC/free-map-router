@@ -5,7 +5,7 @@ const { RouteContractError, buildBackendRequest, validateBackendResponse } = req
 const { WorkbookInboxError, MAX_INBOX_BYTES, WORKBOOK_FOLDER_ID } = require("./workbook-inbox-reader.js");
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
-const { DriveRecordError, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
+const { DriveRecordError, createGovernedDriveReader, createGovernedDriveWriter, createGovernedHandoffWriter, createFirestoreDriveSaveStore, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
 const { validateMutation: validateBackupMutation, validateReceipt: validateBackupReceipt } = require("./fmr-rolling-backup.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
@@ -383,6 +383,25 @@ function createConfiguredRouteOperations(env, { optimize, readInbox } = {}) {
     return Object.keys(operations).length ? Object.freeze(operations) : null;
 }
 
+function createConfiguredHandoffOperations(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
+    const mode = env.FMR_AUTH_WORKBOOK_HANDOFF ?? "disabled";
+    if (mode === "disabled") return null;
+    if (mode !== "exclusive-writer") throw Error("Unknown workbook handoff mode.");
+    if (env.FMR_AUTH_LEGACY_WRITERS_QUIESCED !== "confirmed") throw Error("Exclusive legacy writer isolation must be confirmed.");
+    if (env.FMR_AUTH_WORKBOOK_INBOX !== "read-only" || env.FMR_AUTH_PERMANENT_READS !== "read-only") {
+        throw Error("Permanent record and workbook inbox read configuration is required before handoff.");
+    }
+    const ids = [env.FMR_AUTH_CORRECTIONS_FILE_ID, env.FMR_AUTH_MANUAL_WORK_FILE_ID,
+        env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID, env.FMR_AUTH_ROUTE_ORDER_FILE_ID, env.FMR_AUTH_GIG_HANDOFF_FILE_ID];
+    if (ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(id) || id === WORKBOOK_FOLDER_ID) ||
+        new Set(ids).size !== ids.length) throw Error("Verified distinct workbook and permanent file IDs are required.");
+    const writer = createGovernedHandoffWriter({
+        fetchImpl, store: createStore({ environment: "candidate" }),
+        fileIds: { routeOrder: env.FMR_AUTH_ROUTE_ORDER_FILE_ID, gigHandoff: env.FMR_AUTH_GIG_HANDOFF_FILE_ID },
+    });
+    return Object.freeze({ routeOrder: writer.routeOrder, gigHandoff: writer.gigHandoff });
+}
+
 function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     const mode = env.FMR_AUTH_MODE ?? "legacy";
     if (mode === "legacy") return null;
@@ -397,12 +416,13 @@ function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     const businessReads = createConfiguredPermanentReads(env);
     const routeOperations = createConfiguredRouteOperations(env, providers);
     const businessWrites = createConfiguredPermanentWrites(env);
+    const handoffOperations = createConfiguredHandoffOperations(env);
     const vault = createCredentialVault({ environment, clientSecretVersion });
     const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
     const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
     const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
-    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, routeOperations, limitStart: createLoginRateLimit({ environment }) });
+    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations };
