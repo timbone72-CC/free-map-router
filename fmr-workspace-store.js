@@ -206,31 +206,40 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     // Internal administrative read; the returned version is the exact
     // snapshot the operator is editing. No whole-workspace or raw file export.
-    async function readPermissionSettings(identity, targetSubject) {
-        if (!validIdentity(identity) || !subject(targetSubject)) throw denied();
+    async function readPermissionSettings(identity, credential, targetSubject) {
+        if (!validIdentity(identity) || !subject(targetSubject) || !exact(credential, ["deviceId", "secret"])) throw denied();
+        identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
         const row = await readState(identity.workspaceId);
-        if (!row || (row.state.ownerDelivery && identity.subject === row.state.workspace.ownerSubject)) throw denied();
+        if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw denied();
+        requireCapacity(row.state, now());
         await policyFor(row.state).authorize(identity, { action: "sharing.manage", targetSubject, grants: [] });
+        requireCapacity(row.state, now());
         const target = permission(row.state, targetSubject);
         return { version: row.version, grants: [...target.grants], ceiling: [...target.ceiling] };
     }
 
     // No public entry point. The trusted verifier must consume a fresh,
-    // independent administrator proof bound to this actor, exact change and
-    // observed version; do not use a browser confirmation or constant true.
-    // All role/grant decisions and the write use the same versioned state.
-    async function updatePermissionSettings(identity, intent, expectedVersion) {
-        if (!verifyPrivileged || !validIdentity(identity) || !stamp(expectedVersion) ||
+    // independent administrator proof bound to this actor, approved device,
+    // exact change and observed version. No browser confirmation or constant true.
+    // All device, entitlement, role/grant decisions and the write use the
+    // same versioned state.
+    async function updatePermissionSettings(identity, credential, intent, expectedVersion) {
+        if (!verifyPrivileged || !validIdentity(identity) || !exact(credential, ["deviceId", "secret"]) || !stamp(expectedVersion) ||
             !exact(intent, ["action", "targetSubject", "grants"]) ||
             !["sharing.manage", "sharing.setCeiling"].includes(intent.action) ||
             !subject(intent.targetSubject) || !validGrants(intent.grants)) throw denied();
         identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
         intent = Object.freeze({ ...intent, grants: Object.freeze([...intent.grants].sort()) });
         const row = await readState(identity.workspaceId);
         if (!row) throw denied();
         if (row.version !== expectedVersion) throw stale();
         const { state } = row;
-        if (state.ownerDelivery && identity.subject === state.workspace.ownerSubject) throw denied();
+        const actorDevice = matchDevice(state, identity, credential);
+        if (actorDevice?.status !== "approved") throw denied();
+        const time = now();
+        requireCapacity(state, time);
         const policy = policyFor(state);
         const old = permission(state, intent.targetSubject);
         const decision = await policy.authorize(identity, { action: "sharing.manage",
@@ -248,9 +257,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             if (removed.some(grant => !own.includes(grant) || !old.ceiling.includes(grant))) throw denied();
         }
         let verified;
-        try { verified = await verifyPrivileged({ identity, intent, version: expectedVersion }); }
+        try { verified = await verifyPrivileged({ identity, actorDeviceId: actorDevice.deviceId, intent, version: expectedVersion }); }
         catch { throw denied(); }
         if (verified !== true) throw denied();
+        const changedAt = now();
+        if (changedAt < time) throw denied();
+        requireCapacity(state, changedAt);
         const field = intent.action === "sharing.manage" ? "grants" : "ceiling";
         if (old[field].length === intent.grants.length && old[field].every(grant => intent.grants.includes(grant))) {
             return { changed: false, version: row.version };
@@ -262,9 +274,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         write.currentDocument = { updateTime: row.version };
         const audit = createWrite("fmr_workspace_policy_audit/" + randomUUID(), "event", {
             schemaVersion: 1, environment, workspaceId: identity.workspaceId, actor: identity.subject,
-            target: intent.targetSubject, action: intent.action, before: old[field], after: intent.grants,
-            at: new Date().toISOString(),
+            actorDeviceId: actorDevice.deviceId, target: intent.targetSubject, action: intent.action,
+            before: old[field], after: intent.grants, at: new Date(changedAt).toISOString(),
         });
+        const finalTime = now();
+        if (finalTime < changedAt) throw denied();
+        requireCapacity(state, finalTime);
         const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, audit] } },
             ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]);
         if (!result) throw stale();
