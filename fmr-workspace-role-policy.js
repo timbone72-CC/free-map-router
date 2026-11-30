@@ -28,7 +28,7 @@ const validSubject = v => typeof v === "string" && v.length > 0 && v.length <= 2
 const denied = () => Object.assign(Error("Workspace action is not authorized."), { code: "WORKSPACE_ACTION_DENIED" });
 const unavailable = () => Object.assign(Error("Workspace policy is temporarily unavailable."), { code: "WORKSPACE_POLICY_UNAVAILABLE" });
 const isGrantList = list => Array.isArray(list) && list.length <= GRANTS.length &&
-    list.every(grant => GRANTS.includes(grant)) && new Set(list).size === list.length;
+    Array.from(list).every(grant => GRANTS.includes(grant)) && new Set(list).size === list.length;
 
 function createWorkspaceRolePolicy({ environment, readPolicySnapshot } = {}) {
     if (!["candidate", "production"].includes(environment) || typeof readPolicySnapshot !== "function") {
@@ -84,7 +84,7 @@ function createWorkspaceRolePolicy({ environment, readPolicySnapshot } = {}) {
         const manageableTarget = activeTarget && (owner || (admin && (target.role === "user" || ownTarget)));
         const grants = new Set(snapshot.grants);
         const category = request.category;
-        const canRead = category => SHARED_CATEGORIES.includes(category) || grants.has("read:" + category);
+        const canRead = category => (owner && SHARED_CATEGORIES.includes(category)) || grants.has("read:" + category);
         const canWrite = category => canRead(category) &&
             ((owner && SHARED_CATEGORIES.includes(category)) || grants.has("write:" + category));
 
