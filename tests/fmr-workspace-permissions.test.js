@@ -2,6 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { createFirestoreWorkspaceStore } = require("../fmr-workspace-store.js");
 const { createWorkspaceRolePolicy } = require("../fmr-workspace-role-policy.js");
 const { FILE_KINDS } = require("../fmr-workspace-access.js");
@@ -12,10 +13,24 @@ const identity = subject => ({ environment: "candidate", workspaceId: "first", s
 const members = ["owner", "admin", "user", "other"].map(subject => ({
     workspaceId: "first", subject, role: subject === "owner" ? "owner" : subject === "admin" ? "admin" : "user", status: "active",
 }));
+const start = Date.parse(initialVersion);
+const credentials = Object.fromEntries(members.map((member, i) => [member.subject, {
+    deviceId: "00000000-0000-4000-8000-00000000000" + (i + 1),
+    secret: Buffer.alloc(32, i + 1).toString("base64url"),
+}]));
+const credential = subject => ({ ...credentials[subject] });
 function fixture({ verifyPrivileged = async () => true, legacy = false } = {}) {
+    let time = start;
     const state = {
         workspace: { schemaVersion: 1, environment: "candidate", workspaceId: "first", ownerSubject: "owner", status: "active" },
         memberships: structuredClone(members),
+        devices: members.map(member => ({
+            deviceId: credentials[member.subject].deviceId, subject: member.subject, label: member.subject,
+            status: "approved", credentialHash: createHash("sha256").update(credentials[member.subject].secret).digest("hex"),
+            createdAt: start, changedAt: start,
+        })),
+        entitlements: { schemaVersion: 1, status: "active", userAllowance: 4, deviceAllowance: 4,
+            expiresAt: start + 3600000, features: ["permanentSync"] },
         resources: { environment: "candidate", workspaceId: "first", grantSubject: "owner", folderId: "folder",
             fileIds: Object.fromEntries(FILE_KINDS.map(kind => [kind, "file-" + kind])) },
         ...(!legacy ? { permissions: [
@@ -49,12 +64,12 @@ function fixture({ verifyPrivileged = async () => true, legacy = false } = {}) {
         version = new Date(Date.parse(initialVersion) + ++count * 1000).toISOString();
         return { commitTime: version, writeResults: [{ updateTime: version }, { updateTime: version }] };
     };
-    const store = () => createFirestoreWorkspaceStore({ environment: "candidate", request,
+    const store = () => createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => time,
         verifyPrivileged: verifyPrivileged === null ? null : async proof => {
             proofs.push(proof);
             return verifyPrivileged(proof);
         } });
-    return { state, writes, events, proofs, store, version: () => version,
+    return { state, writes, events, proofs, store, version: () => version, advance: ms => { time += ms; },
         conflict: () => { beforeCommit = () => { version = "2026-11-30T13:00:00.000Z"; }; },
         ambiguous: () => { ambiguous = true; } };
 }
@@ -76,13 +91,15 @@ test("persisted grants feed existing role policy and survive reconstruction; leg
 
 test("owner changes permissions with exact version and bound independent proof; audit and settings commit together", async () => {
     const f = fixture(), store = f.store();
-    const observed = await store.readPermissionSettings(identity("owner"), "user");
-    const result = await store.updatePermissionSettings(identity("owner"), change("user", ["read:addresses"]), observed.version);
+    const observed = await store.readPermissionSettings(identity("owner"), credential("owner"), "user");
+    const result = await store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", ["read:addresses"]), observed.version);
     assert.equal(result.changed, true);
     assert.equal(result.version, f.version());
-    assert.deepEqual(f.proofs[0], { identity: identity("owner"), intent: change("user", ["read:addresses"]), version: observed.version });
-    assert.deepEqual((await f.store().readPermissionSettings(identity("owner"), "user")).grants, ["read:addresses"]);
+    assert.deepEqual(f.proofs[0], { identity: identity("owner"), actorDeviceId: credential("owner").deviceId, intent: change("user", ["read:addresses"]), version: observed.version });
+    assert.deepEqual((await f.store().readPermissionSettings(identity("owner"), credential("owner"), "user")).grants, ["read:addresses"]);
     assert.equal(f.events[0].actor, "owner");
+    assert.equal(f.events[0].actorDeviceId, credential("owner").deviceId);
+    assert.ok(!JSON.stringify(f.writes).includes(credential("owner").secret));
     assert.deepEqual(f.events[0].before, ["read:addresses", "read:expectedPay"]);
     assert.deepEqual(f.events[0].after, ["read:addresses"]);
     assert.equal(f.writes.length, 1);
@@ -92,43 +109,43 @@ test("owner changes permissions with exact version and bound independent proof; 
 
 test("admins may delegate within ceiling but cannot add or remove owner-protected grants or edit themselves", async () => {
     const f = fixture(), store = f.store();
-    await store.updatePermissionSettings(identity("admin"), change("other", ["read:addresses"]), f.version());
+    await store.updatePermissionSettings(identity("admin"), credential("admin"), change("other", ["read:addresses"]), f.version());
     for (const intent of [change("user", ["read:addresses"]), change("other", ["read:expectedPay"]),
         change("admin", ["read:addresses"]), change("owner", []), change("other", [], "sharing.setCeiling")]) {
-        await assert.rejects(store.updatePermissionSettings(identity("admin"), intent, f.version()), denied);
+        await assert.rejects(store.updatePermissionSettings(identity("admin"), credential("admin"), intent, f.version()), denied);
     }
-    await assert.rejects(store.updatePermissionSettings(identity("user"), change("other", []), f.version()), denied);
+    await assert.rejects(store.updatePermissionSettings(identity("user"), credential("user"), change("other", []), f.version()), denied);
     assert.equal(f.writes.length, 1);
     assert.equal(f.proofs.length, 1);
 });
 
 test("owner delegation ceiling limits later admin changes without revoking existing owner-assigned permissions", async () => {
     const f = fixture(), store = f.store();
-    await store.updatePermissionSettings(identity("owner"), change("user", [], "sharing.setCeiling"), f.version());
-    assert.deepEqual((await store.readPermissionSettings(identity("owner"), "user")).grants, ["read:addresses", "read:expectedPay"]);
-    await assert.rejects(store.updatePermissionSettings(identity("admin"), change("user", []), f.version()), denied);
-    await assert.rejects(store.updatePermissionSettings(identity("owner"), change("admin", [], "sharing.setCeiling"), f.version()), denied);
+    await store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", [], "sharing.setCeiling"), f.version());
+    assert.deepEqual((await store.readPermissionSettings(identity("owner"), credential("owner"), "user")).grants, ["read:addresses", "read:expectedPay"]);
+    await assert.rejects(store.updatePermissionSettings(identity("admin"), credential("admin"), change("user", []), f.version()), denied);
+    await assert.rejects(store.updatePermissionSettings(identity("owner"), credential("owner"), change("admin", [], "sharing.setCeiling"), f.version()), denied);
     assert.equal(f.writes.length, 1);
 });
 
 test("missing or failed independent proof prevents writes; no caller-supplied role or confirmation accepted", async () => {
     for (const verifier of [null, async () => false, async () => { throw Error("private proof"); }]) {
         const f = fixture({ verifyPrivileged: verifier });
-        await assert.rejects(f.store().updatePermissionSettings(identity("owner"), change("user", []), f.version()), denied);
+        await assert.rejects(f.store().updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), f.version()), denied);
         assert.equal(f.writes.length, 0);
     }
     const f = fixture();
-    await assert.rejects(f.store().updatePermissionSettings({ ...identity("owner"), role: "owner" }, change("user", []), f.version()), denied);
-    await assert.rejects(f.store().updatePermissionSettings(identity("owner"), { ...change("user", []), confirmed: true }, f.version()), denied);
+    await assert.rejects(f.store().updatePermissionSettings({ ...identity("owner"), role: "owner" }, credential("owner"), change("user", []), f.version()), denied);
+    await assert.rejects(f.store().updatePermissionSettings(identity("owner"), credential("owner"), { ...change("user", []), confirmed: true }, f.version()), denied);
     assert.equal(f.proofs.length, 0);
 });
 
 test("observed version and commit precondition reject stale or concurrent permission edits without audit or retry", async () => {
     const f = fixture(), store = f.store();
-    await assert.rejects(store.updatePermissionSettings(identity("owner"), change("user", []), "2026-11-30T11:00:00.000Z"), stale);
+    await assert.rejects(store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), "2026-11-30T11:00:00.000Z"), stale);
     assert.equal(f.proofs.length, 0);
     f.conflict();
-    await assert.rejects(store.updatePermissionSettings(identity("owner"), change("user", []), f.version()), stale);
+    await assert.rejects(store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), f.version()), stale);
     assert.equal(f.writes.length, 1);
     assert.equal(f.events.length, 0);
     assert.deepEqual(f.state.permissions[1].grants, ["read:addresses", "read:expectedPay"]);
@@ -136,21 +153,68 @@ test("observed version and commit precondition reject stale or concurrent permis
 
 test("identical grants avoid unnecessary writes; ambiguous commit fails without retry or false success", async () => {
     const f = fixture(), store = f.store();
-    assert.deepEqual(await store.updatePermissionSettings(identity("owner"), change("user", ["read:expectedPay", "read:addresses"]), f.version()), { changed: false, version: f.version() });
+    assert.deepEqual(await store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", ["read:expectedPay", "read:addresses"]), f.version()), { changed: false, version: f.version() });
     assert.equal(f.writes.length, 0);
     f.ambiguous();
-    await assert.rejects(store.updatePermissionSettings(identity("owner"), change("user", []), f.version()), /verify before retrying/);
+    await assert.rejects(store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), f.version()), /verify before retrying/);
     assert.equal(f.writes.length, 1);
     assert.equal(f.events.length, 0);
 });
 
 test("malformed permissions, revoked membership and cross-environment input fail closed", async () => {
     const f = fixture(), store = f.store();
-    await assert.rejects(store.readPermissionSettings(identity("user"), "other"), denied);
-    await assert.rejects(store.updatePermissionSettings({ ...identity("owner"), environment: "production" }, change("user", []), f.version()), denied);
+    await assert.rejects(store.readPermissionSettings(identity("user"), credential("user"), "other"), denied);
+    await assert.rejects(store.updatePermissionSettings({ ...identity("owner"), environment: "production" }, credential("owner"), change("user", []), f.version()), denied);
     f.state.memberships[1].status = "revoked";
-    await assert.rejects(store.updatePermissionSettings(identity("admin"), change("other", ["read:addresses"]), f.version()), denied);
+    await assert.rejects(store.updatePermissionSettings(identity("admin"), credential("admin"), change("other", ["read:addresses"]), f.version()), denied);
     f.state.permissions.push({ subject: "unknown", grants: [], ceiling: [] });
     await assert.rejects(store.readPolicySnapshot({ ...identity("owner"), targetSubject: null }), /metadata unavailable/);
+    assert.equal(f.writes.length, 0);
+});
+
+test("permission reads and changes require the exact approved actor device before invoking proof", async () => {
+    const f = fixture(), store = f.store(), actor = identity("owner"), intent = change("user", []);
+    for (const bad of [null, credential("admin"), { ...credential("owner"), secret: credential("other").secret },
+        { ...credential("owner"), approved: true }]) {
+        await assert.rejects(store.readPermissionSettings(actor, bad, "user"), denied);
+        await assert.rejects(store.updatePermissionSettings(actor, bad, intent, f.version()), denied);
+    }
+    for (const status of ["pending", "revoked"]) {
+        f.state.devices[0].status = status;
+        await assert.rejects(store.readPermissionSettings(actor, credential("owner"), "user"), denied);
+        await assert.rejects(store.updatePermissionSettings(actor, credential("owner"), intent, f.version()), denied);
+    }
+    assert.equal(f.proofs.length, 0);
+    assert.equal(f.writes.length, 0);
+});
+
+test("owner delivery restriction blocks sharing settings until acknowledgment", async () => {
+    const f = fixture(), store = f.store();
+    f.state.ownerDelivery = { deviceId: credential("owner").deviceId, generation: "00000000-0000-4000-8000-000000000099" };
+    await assert.rejects(store.readPermissionSettings(identity("owner"), credential("owner"), "user"), denied);
+    await assert.rejects(store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), f.version()), denied);
+    assert.equal(f.proofs.length, 0);
+    assert.equal(f.writes.length, 0);
+    await store.readPermissionSettings(identity("admin"), credential("admin"), "other");
+});
+
+test("permission operations reject inactive, missing or exceeded entitlements before proof", async () => {
+    for (const alter of [s => { s.entitlements.status = "suspended"; }, s => { delete s.entitlements; },
+        s => { s.entitlements.deviceAllowance = 1; }]) {
+        const f = fixture(), store = f.store();
+        alter(f.state);
+        const error = { code: f.state.entitlements?.status === "active" ? "ENTITLEMENT_LIMIT" : "ENTITLEMENT_INACTIVE" };
+        await assert.rejects(store.readPermissionSettings(identity("owner"), credential("owner"), "user"), error);
+        await assert.rejects(store.updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), f.version()), error);
+        assert.equal(f.proofs.length, 0);
+        assert.equal(f.writes.length, 0);
+    }
+});
+
+test("entitlement expiry during independent proof prevents permission mutation", async () => {
+    const f = fixture({ verifyPrivileged: async () => { f.advance(3600000); return true; } });
+    await assert.rejects(f.store().updatePermissionSettings(identity("owner"), credential("owner"), change("user", []), f.version()),
+        { code: "ENTITLEMENT_INACTIVE" });
+    assert.equal(f.proofs.length, 1);
     assert.equal(f.writes.length, 0);
 });
