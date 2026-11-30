@@ -842,6 +842,23 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             revokedDevices = affected.map(device => device.deviceId);
             devices = devices.map(device => revokedDevices.includes(device.deviceId) ? { ...device, status: "revoked", changedAt } : device);
         }
+        // Role transitions and departure must not leave a usable old
+        // administrator factor. Fence even an absent factor against a
+        // competing enrollment. A new appointment requires fresh enrollment.
+        let factorWrite = null, factorRetired = false;
+        if (action !== "member.invite") {
+            const { createFirestorePasskeyStore, passkeyDocumentPath } = require("./fmr-workspace-passkeys.js");
+            const targetIdentity = { ...identity, subject: targetSubject };
+            const factorPath = passkeyDocumentPath(targetIdentity);
+            const prior = await createFirestorePasskeyStore({ environment, request: send }).read(targetIdentity);
+            if (prior) {
+                factorRetired = prior.factor.status === "active";
+                factorWrite = createWrite(factorPath, "factor", { ...prior.factor, status: "revoked" });
+                factorWrite.currentDocument = { updateTime: prior.version };
+            } else {
+                factorWrite = { verify: ROOT + "/" + factorPath, currentDocument: { exists: false } };
+            }
+        }
         const next = { ...state, memberships, permissions, devices };
         await validateState(next, identity.workspaceId);
         const write = createWrite(path(identity.workspaceId), "state", next);
@@ -850,14 +867,20 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             schemaVersion: 1, environment, workspaceId: identity.workspaceId, actor: identity.subject,
             actorDeviceId: actorDevice.deviceId, target: targetSubject, action,
             before: target ?? null, after: memberships.find(member => member.subject === targetSubject),
-            revokedDevices, ...(action === "member.revoke" ? { reason: intent.reason } : {}),
+            revokedDevices, ...(factorWrite ? { factorRetired } : {}),
+            ...(action === "member.revoke" ? { reason: intent.reason } : {}),
             at: new Date(changedAt).toISOString(),
         });
-        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, audit] } },
-            ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]);
+        const finalTime = now();
+        if (finalTime < changedAt) throw denied();
+        if (action !== "member.revoke") requireCapacity(state, finalTime, { addedUsers: action === "member.invite" ? 1 : 0 });
+        const writes = [write, audit, ...(factorWrite ? [factorWrite] : [])];
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes } },
+            ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED", "ALREADY_EXISTS"]);
         if (!result) throw stale();
         if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
-            result.data.writeResults.length !== 2 || result.data.writeResults.some(item => !stamp(item?.updateTime))) throw unavailable();
+            result.data.writeResults.length !== writes.length ||
+            [0, 1, ...(factorWrite?.update ? [2] : [])].some(i => !stamp(result.data.writeResults[i]?.updateTime))) throw unavailable();
         return { changed: true, version: result.data.writeResults[0].updateTime, revokedDeviceCount: revokedDevices.length };
     }
 
