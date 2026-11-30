@@ -40,7 +40,7 @@ const denied = () => Object.assign(Error("Permission change is not authorized.")
 const stale = () => Object.assign(Error("Workspace permissions changed. Reload before editing."), { code: "WORKSPACE_POLICY_STALE" });
 
 function createFirestoreWorkspaceStore({ environment, request, allowProvisioning = false,
-    verifyPrivileged = null, verifyLicenseChange = null, verifyMemberIdentity = null, verifyOwnerBootstrap = null, ownerRecovery = null,
+    verifyPrivileged = null, verifyLicenseChange = null, verifyMemberIdentity = null, verifyOwnerBootstrap = null, ownerRecovery = null, ownerDelivery = null,
     allowDeviceRegistration = false, allowMembershipChanges = false, clock = Date.now } = {}) {
     if (!["candidate", "production"].includes(environment) || typeof allowProvisioning !== "boolean" ||
         (request !== undefined && typeof request !== "function") ||
@@ -49,6 +49,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         (verifyMemberIdentity !== null && typeof verifyMemberIdentity !== "function") ||
         (verifyOwnerBootstrap !== null && typeof verifyOwnerBootstrap !== "function") ||
         (ownerRecovery !== null && (typeof ownerRecovery.authorize !== "function" || typeof ownerRecovery.verify !== "function")) ||
+        (ownerDelivery !== null && (typeof ownerDelivery.begin !== "function" || typeof ownerDelivery.verify !== "function")) ||
         typeof allowMembershipChanges !== "boolean" ||
         typeof allowDeviceRegistration !== "boolean" || typeof clock !== "function") throw Error("Invalid workspace store configuration.");
     const send = request || defaultRequest();
@@ -76,7 +77,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     async function validateState(state, workspaceId) {
         if (!exact(state, ["workspace", "memberships", "resources",
-            ...["permissions", "devices", "deviceAllowance", "entitlements"].filter(key => state && Object.hasOwn(state, key))]) ||
+            ...["permissions", "devices", "deviceAllowance", "entitlements", "ownerDelivery"].filter(key => state && Object.hasOwn(state, key))]) ||
             !exact(state.workspace, ["schemaVersion", "environment", "workspaceId", "ownerSubject", "status"]) ||
             state.workspace.schemaVersion !== 1 || state.workspace.environment !== environment ||
             state.workspace.workspaceId !== workspaceId || !subject(state.workspace.ownerSubject) ||
@@ -119,6 +120,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
                 ids.add(device.deviceId);
                 digests.add(device.credentialHash);
             }
+        }
+        if (Object.hasOwn(state, "ownerDelivery")) {
+            const delivery = state.ownerDelivery;
+            if (!exact(delivery, ["deviceId", "generation"]) || !deviceKey(delivery.deviceId) ||
+                !deviceKey(delivery.generation) || !state.devices?.some(device => device.deviceId === delivery.deviceId &&
+                    device.subject === ownerSubject && device.status === "approved")) throw unavailable();
         }
         // Use the same strict resource validator as the access resolver.
         // Normalize status only for structural validation, never for a real access decision.
@@ -202,7 +209,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     async function readPermissionSettings(identity, targetSubject) {
         if (!validIdentity(identity) || !subject(targetSubject)) throw denied();
         const row = await readState(identity.workspaceId);
-        if (!row) throw denied();
+        if (!row || (row.state.ownerDelivery && identity.subject === row.state.workspace.ownerSubject)) throw denied();
         await policyFor(row.state).authorize(identity, { action: "sharing.manage", targetSubject, grants: [] });
         const target = permission(row.state, targetSubject);
         return { version: row.version, grants: [...target.grants], ceiling: [...target.ceiling] };
@@ -223,6 +230,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         if (!row) throw denied();
         if (row.version !== expectedVersion) throw stale();
         const { state } = row;
+        if (state.ownerDelivery && identity.subject === state.workspace.ownerSubject) throw denied();
         const policy = policyFor(state);
         const old = permission(state, intent.targetSubject);
         const decision = await policy.authorize(identity, { action: "sharing.manage",
@@ -272,13 +280,15 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return time;
     }
 
-    function matchDevice(state, identity, credential) {
+    function matchDevice(state, identity, credential, restrictedDelivery = false) {
         if (!exact(credential, ["deviceId", "secret"]) || !deviceKey(credential.deviceId) ||
             !deviceSecret(credential.secret) || state.workspace.status !== "active" ||
             !state.memberships.some(member => member.subject === identity.subject && member.status === "active")) return null;
         const device = records(state).find(row => row.deviceId === credential.deviceId && row.subject === identity.subject);
         if (!device || !timingSafeEqual(Buffer.from(device.credentialHash, "hex"),
             Buffer.from(deviceDigest(credential.secret), "hex"))) return null;
+        if (!restrictedDelivery && state.ownerDelivery && identity.subject === state.workspace.ownerSubject &&
+            device.status === "approved") return null;
         return device;
     }
 
@@ -318,7 +328,8 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             all.some(device => committedAt < device.changedAt)) throw deviceDenied();
         requireCapacity(state, committedAt, { addedDevices: 1 });
         const factor = Object.freeze({ ...verified.factor });
-        const next = { ...state, devices: all.map(device => ({ ...device,
+        const next = { ...state, ownerDelivery: { deviceId: target.deviceId, generation: randomUUID() },
+            devices: all.map(device => ({ ...device,
             status: device.deviceId === target.deviceId ? "approved" : "revoked", changedAt: committedAt })) };
         await validateState(next, identity.workspaceId);
         const { codes, codeHashes } = generateRecoveryCodes();
@@ -349,7 +360,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         // The private caller must deliver securely and handle lost receipts;
         // no automatic retry, re-issuance or response logging.
         return { device: deviceView(next.devices.find(device => device.deviceId === target.deviceId)),
-            version: result.data.writeResults[0].updateTime, recoveryCodes: codes };
+            version: result.data.writeResults[0].updateTime, recoveryCodes: codes, acknowledgmentRequired: true };
     }
 
     // Recovery is separate from first-device bootstrap. It is disabled
@@ -417,7 +428,8 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             !Number.isSafeInteger(verified.expiresAt) || changedAt < attemptTime || changedAt >= verified.expiresAt ||
             changedAt - target.createdAt >= PENDING_MS ||
             all.some(device => device.subject === identity.subject && changedAt < device.changedAt)) throw deviceDenied();
-        const next = { ...state, devices: replaceDevices(changedAt) };
+        const next = { ...state, devices: replaceDevices(changedAt),
+            ownerDelivery: { deviceId: target.deviceId, generation: randomUUID() } };
         requireCapacity(next, changedAt);
         await validateState(next, identity.workspaceId);
         const { codes, codeHashes } = generateRecoveryCodes();
@@ -451,7 +463,102 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
             result.data.writeResults.length !== writes.length || result.data.writeResults.some(item => !stamp(item?.updateTime))) throw unavailable();
         return { device: deviceView(next.devices.find(device => device.deviceId === target.deviceId)),
-            version: result.data.writeResults[0].updateTime, recoveryCodes: codes, notificationPending: true };
+            version: result.data.writeResults[0].updateTime, recoveryCodes: codes, notificationPending: true, acknowledgmentRequired: true };
+    }
+
+    // Restricted owner delivery: the device is reserved in the license,
+    // but cannot authenticate for business or administrator operations.
+    // Only this narrow ceremony can bypass the delivery restriction.
+    async function deliveryContext(identity, credential, action, expectedVersion = null) {
+        if (!ownerDelivery || !validIdentity(identity) || !["acknowledge", "replace"].includes(action) ||
+            (expectedVersion !== null && !stamp(expectedVersion))) throw deviceDenied();
+        identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
+        const row = await readState(identity.workspaceId);
+        if (!row) throw deviceDenied();
+        if (expectedVersion !== null && row.version !== expectedVersion) throw stale();
+        const state = row.state, pending = state.ownerDelivery;
+        const device = matchDevice(state, identity, credential, true);
+        if (!pending || identity.subject !== state.workspace.ownerSubject ||
+            device?.status !== "approved" || pending.deviceId !== device.deviceId) throw deviceDenied();
+        requireCapacity(state, now());
+        const { createFirestorePasskeyStore } = require("./fmr-workspace-passkeys.js");
+        const factor = await createFirestorePasskeyStore({ environment, request: send }).read(identity);
+        if (!factor || factor.factor.status !== "active") throw deviceDenied();
+        const context = Object.freeze({ identity, deviceId: device.deviceId, version: row.version,
+            generation: pending.generation, action });
+        return { row, context, factor };
+    }
+
+    async function beginOwnerDelivery(identity, credential, action, loginProof) {
+        const { context, factor } = await deliveryContext(identity, credential, action);
+        const issued = await ownerDelivery.begin(context, loginProof, factor.factor);
+        return { ...issued, version: context.version, generation: context.generation };
+    }
+
+    async function finishOwnerDelivery(identity, credential, action, expectedVersion, proof, savedCode = null) {
+        if (!stamp(expectedVersion)) throw deviceDenied();
+        const { row, context, factor } = await deliveryContext(identity, credential, action, expectedVersion);
+        identity = context.identity;
+        const { ownerRecoveryDocumentPath, generateRecoveryCodes } = require("./fmr-owner-bootstrap.js");
+        const { validRecoveryRecord, matchesRecoveryCode } = require("./fmr-owner-recovery.js");
+        const { validFactor, passkeyDocumentPath } = require("./fmr-workspace-passkeys.js");
+        const recoveryPath = ownerRecoveryDocumentPath(identity);
+        const response = await call({ method: "GET", url: BASE + "/" + recoveryPath }, ["NOT_FOUND"]);
+        if (!response) throw deviceDenied();
+        const doc = response.data, raw = doc?.fields?.recovery?.stringValue;
+        if (doc?.name !== ROOT + "/" + recoveryPath || !stamp(doc.updateTime) ||
+            !exact(doc.fields, ["recovery"]) || !exact(doc.fields.recovery, ["stringValue"]) ||
+            typeof raw !== "string" || Buffer.byteLength(raw) > MAX_BYTES) throw unavailable();
+        let recovery;
+        try { recovery = JSON.parse(raw); } catch { throw unavailable(); }
+        if (!validRecoveryRecord(recovery, identity)) throw unavailable();
+        let verified;
+        try { verified = await ownerDelivery.verify(context, proof, factor.factor); } catch { throw deviceDenied(); }
+        const changedAt = now();
+        if (!exact(verified, ["factor", "expiresAt"]) || !validFactor(verified.factor, identity) ||
+            verified.factor.status !== "active" || verified.factor.id !== factor.factor.id ||
+            verified.factor.publicKey !== factor.factor.publicKey || !Number.isSafeInteger(verified.expiresAt) ||
+            changedAt >= verified.expiresAt) throw deviceDenied();
+        // Check a saved code only after a fresh owner/device/passkey proof.
+        // It proves receipt of this generation, not that all codes are
+        // physically stored. The UI must require explicit saved confirmation.
+        if (action === "acknowledge" && !matchesRecoveryCode(recovery, savedCode)) throw deviceDenied();
+        if (action === "replace" && savedCode !== null) throw deviceDenied();
+        const next = { ...row.state };
+        let codes, recoveryWrite;
+        if (action === "acknowledge") {
+            delete next.ownerDelivery;
+            recoveryWrite = { verify: ROOT + "/" + recoveryPath, currentDocument: { updateTime: doc.updateTime } };
+        } else {
+            const generated = generateRecoveryCodes();
+            codes = generated.codes;
+            next.ownerDelivery = { deviceId: context.deviceId, generation: randomUUID() };
+            recoveryWrite = createWrite(recoveryPath, "recovery", { ...recovery,
+                codeHashes: generated.codeHashes, failedAttempts: 0, cooldownUntil: 0, createdAt: changedAt });
+            recoveryWrite.currentDocument = { updateTime: doc.updateTime };
+        }
+        await validateState(next, identity.workspaceId);
+        const write = createWrite(path(identity.workspaceId), "state", next);
+        write.currentDocument = { updateTime: row.version };
+        const factorWrite = createWrite(passkeyDocumentPath(identity), "factor", verified.factor);
+        factorWrite.currentDocument = { updateTime: factor.version };
+        const audit = createWrite("fmr_workspace_device_audit/" + randomUUID(), "event", {
+            schemaVersion: 1, ...identity, actor: identity.subject, deviceId: context.deviceId,
+            action: action === "acknowledge" ? "owner.codesAcknowledged" : "owner.codesReplacedBeforeAcknowledgment",
+            at: new Date(changedAt).toISOString(),
+        });
+        const finalTime = now();
+        if (finalTime < changedAt || finalTime >= verified.expiresAt) throw deviceDenied();
+        requireCapacity(next, finalTime);
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, factorWrite, recoveryWrite, audit] } },
+            ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED", "ALREADY_EXISTS"]);
+        if (!result) throw stale();
+        if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
+            result.data.writeResults.length !== 4 ||
+            [0, 1, 3, ...(action === "replace" ? [2] : [])].some(i => !stamp(result.data.writeResults[i]?.updateTime))) throw unavailable();
+        return { version: result.data.writeResults[0].updateTime, acknowledgmentRequired: action === "replace",
+            ...(action === "replace" ? { recoveryCodes: codes } : {}) };
     }
 
     // Used by future session authentication. Credential and membership are
@@ -773,7 +880,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
-        authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice });
+        authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery });
 }
 
 module.exports = { createFirestoreWorkspaceStore };
