@@ -49,7 +49,8 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
                 ...(refresh ? {} : { refresh_token: "not-browser-refresh", id_token: "identity", scope }) }) };
         },
     });
-    const login = createLoginTransactions({ authorization, store: memory() });
+    let loginClockOffset = 0;
+    const login = createLoginTransactions({ authorization, store: memory(), clock: () => Date.now() + loginClockOffset });
     const sessions = createSessionService({ store: memory(), allowedEmail: email });
     const grants = createGrantCoordinator({ allowedEmail: email, authorization,
         store: { async read() { return structuredClone(row); }, async compareAndSet(expected, state) {
@@ -95,7 +96,7 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
     async function finish(s) {
         return request("/auth/callback?code=fixture-code&state=" + s.state, { headers: { cookie: s.cookie } });
     }
-    return { request, post, start, finish, grants, setWrong: value => { wrong = value; }, setOutage: value => { outage = value; }, setClientRejected: value => { clientRejected = value; },
+    return { request, post, start, finish, grants, setWrong: value => { wrong = value; }, setOutage: value => { outage = value; }, setClientRejected: value => { clientRejected = value; }, expireLogin: () => { loginClockOffset = AUTH_WINDOW_MS + 1000; }, resetLoginClock: () => { loginClockOffset = 0; },
         counts: () => ({ refreshCalls, connectCalls, limits }) };
 }
 
@@ -952,4 +953,72 @@ test("browser callback preserves safe credential rejection diagnostic and leaves
     assert.equal(await f.grants.currentBinding(), null);
     f.setClientRejected(false);
     assert.equal((await f.finish(await f.start())).status, 303);
+});
+
+test("provider callback distinguishes cancellation, policy, temporary, client and unknown errors without exposing details", async t => {
+    const f = await fixture(t);
+    for (const [error, expected] of [
+        ["access_denied", "LOGIN_CANCELLED"],
+        ["server_error", "GOOGLE_RETRY_LATER"],
+        ["temporarily_unavailable", "GOOGLE_RETRY_LATER"],
+        ["admin_policy_enforced", "GOOGLE_POLICY_BLOCKED"],
+        ["org_internal", "GOOGLE_POLICY_BLOCKED"],
+        ["unauthorized_client", "OAUTH_CLIENT_REJECTED"],
+        ["invalid_client", "OAUTH_CLIENT_REJECTED"],
+        ["unknown_private_error", "GOOGLE_UNAVAILABLE"],
+        ["constructor", "GOOGLE_UNAVAILABLE"],
+    ]) {
+        const start = await f.start();
+        const result = await f.request("/auth/callback?error=" + error + "&error_description=private-provider-detail&state=" + start.state, {
+            headers: { cookie: start.cookie, accept: "text/html" }
+        });
+        assert.equal(result.status, 303);
+        assert.equal(result.headers.location, "/#google-connection=" + expected);
+        assert.equal(result.headers["set-cookie"].length, 1);
+        assert.match(result.headers["set-cookie"][0], /__Host-fmr-login=;/);
+        assert.doesNotMatch(JSON.stringify(result), /private-provider-detail|unknown_private_error/);
+        assert.equal((await f.finish(start)).body.code, "LOGIN_EXPIRED");
+    }
+    assert.equal(await f.grants.currentBinding(), null);
+    assert.equal(f.counts().connectCalls, 0);
+    assert.equal(f.counts().refreshCalls, 0);
+});
+
+test("missing, expired and wrong-browser callbacks recover to Settings without clearing a newer login", async t => {
+    const f = await fixture(t), first = await f.start();
+    const path = "/auth/callback?code=fixture-code&state=" + first.state;
+    const headers = { accept: "text/html" };
+    const missing = await f.request(path, { headers });
+    f.expireLogin();
+    const expired = await f.request(path, { headers: { ...headers, cookie: first.cookie } });
+    f.resetLoginClock();
+    const newer = await f.start();
+    const wrongBrowser = await f.request(path, { headers: { ...headers, cookie: newer.cookie } });
+    for (const result of [missing, expired, wrongBrowser]) {
+        assert.equal(result.status, 303);
+        assert.equal(result.headers.location, "/#google-connection=LOGIN_EXPIRED");
+        assert.equal(result.headers["set-cookie"], undefined);
+        assert.doesNotMatch(JSON.stringify(result), /fixture-code|state=/);
+    }
+    const wrongHost = await f.request(path, { headers: { ...headers, host: new URL(ORIGINS.production).host, cookie: newer.cookie } });
+    assert.equal(wrongHost.status, 403);
+    assert.equal(wrongHost.headers.location, undefined);
+    assert.equal(wrongHost.headers["set-cookie"], undefined);
+    const wrongMethod = await f.request(path, { method: "POST", headers });
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.location, undefined);
+    assert.equal(f.counts().connectCalls, 0);
+    assert.equal(f.counts().refreshCalls, 0);
+    assert.equal(await f.grants.currentBinding(), null);
+    const accepted = await f.finish(newer);
+    assert.equal(accepted.status, 303);
+    const session = accepted.headers["set-cookie"][1].split(";")[0];
+    const later = await f.start();
+    const failed = await f.request("/auth/callback?error=admin_policy_enforced&state=" + later.state, {
+        headers: { ...headers, cookie: later.cookie + "; " + session }
+    });
+    assert.equal(failed.headers.location, "/#google-connection=GOOGLE_POLICY_BLOCKED");
+    assert.equal(failed.headers["set-cookie"].length, 1);
+    assert.match(failed.headers["set-cookie"][0], /__Host-fmr-login=;/);
+    assert.equal((await f.request("/auth/status", { headers: { cookie: session } })).body.connected, true);
 });
