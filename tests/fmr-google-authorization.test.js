@@ -110,3 +110,18 @@ test("secret storage errors never expose provider response or payload", async ()
     const vault = createCredentialVault({ environment: "candidate", clientSecretVersion: "1", request: async () => { throw new Error("secret material"); } });
     await assert.rejects(vault.readClientSecret(), { code: "CREDENTIAL_UNAVAILABLE", message: "Google credential storage is unavailable." });
 });
+
+test("client credential failures provide fixed diagnostics without exposing provider details", async () => {
+    const f = fixture();
+    f.setStatus(401);
+    f.setBody({ error: "invalid_client", error_description: "private provider content" });
+    await assert.rejects(f.exchange(), { code: "CREDENTIAL_UNAVAILABLE", diagnostic: "OAUTH_CLIENT_REJECTED", message: "Google client configuration is unavailable." });
+    const auth = createGoogleAuthorization({ environment: "candidate", allowedEmail: email,
+        readClientSecret: async () => { throw Error("private secret content"); },
+        verifyIdentity: async () => { throw Error("must not verify"); },
+        fetchImpl: async () => { throw Error("must not fetch"); }, clock: () => time });
+    const { transaction } = auth.begin();
+    await assert.rejects(auth.exchange({ code: "code", state: transaction.state, transaction }), {
+        code: "CREDENTIAL_UNAVAILABLE", diagnostic: "CLIENT_SECRET_UNAVAILABLE", message: "Google credential storage is unavailable."
+    });
+});

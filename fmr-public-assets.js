@@ -114,7 +114,7 @@ function respond(response, status, content, headers, head) {
 function renderIndex(html) {
     if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
-        .replace("</body>", '<script src="fmr-connection-ui.js?v=1.4.0"></script>\n    </body>')
+        .replace("</body>", '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
         .replace("<main>", '<main hidden inert style="display:none">')
         .replace("</main>", "</main>" + STARTUP_PANEL)

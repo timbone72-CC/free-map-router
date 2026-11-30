@@ -173,3 +173,28 @@ test("rolling backup adapter shares the session, verifies exact digest and revis
     assert.equal(input.expectedRevision, 3);
     assert.equal(clear.expectedRevision, 4);
 });
+
+test("known authentication failures remain distinct and never display provider details", async () => {
+    const f = fixture();
+    for (const [code, pattern] of [
+        ["CLIENT_SECRET_UNAVAILABLE", /could not read/],
+        ["OAUTH_CLIENT_REJECTED", /Google rejected/],
+        ["CREDENTIAL_UNAVAILABLE", /stored Google connection/],
+        ["IDENTITY_NOT_VERIFIED", /identity could not be verified/],
+        ["GOOGLE_POLICY_BLOCKED", /policy blocked sign-in/],
+        ["GOOGLE_RETRY_LATER", /temporarily declined/],
+        ["GOOGLE_UNAVAILABLE", /did not complete/],
+        ["GOOGLE_RESPONSE_INVALID", /unexpected authorization response/],
+    ]) {
+        f.respond({ code, message: "private provider detail" });
+        await f.c.refresh();
+        assert.match(f.view().message, pattern);
+        assert.match(f.view().message, new RegExp(code));
+        assert.doesNotMatch(f.view().message, /private provider detail/);
+        assert.equal(f.view().state, "unknown");
+    }
+    f.respond({ connected: false });
+    await f.c.refresh("Sign-in completed.");
+    assert.match(f.view().message, /SESSION_NOT_VERIFIED/);
+    assert.equal(f.view().state, "disconnected");
+});

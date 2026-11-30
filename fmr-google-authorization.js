@@ -19,14 +19,15 @@ const CLIENT_SECRET = "fmr-oauth-client-secret";
 const REFRESH_SECRET = "fmr-oauth-refresh-grant";
 
 class OAuthError extends Error {
-    constructor(code, message) {
+    constructor(code, message, diagnostic) {
         super(message);
         this.name = "OAuthError";
         this.code = code;
+        if (diagnostic) this.diagnostic = diagnostic;
     }
 }
 
-function fail(code, message) { throw new OAuthError(code, message); }
+function fail(code, message, diagnostic) { throw new OAuthError(code, message, diagnostic); }
 function randomValue() { return randomBytes(32).toString("base64url"); }
 function sha256(value) { return createHash("sha256").update(value).digest(); }
 function same(a, b) {
@@ -70,8 +71,8 @@ function createGoogleAuthorization({ environment, allowedEmail, readClientSecret
     async function tokenRequest(parameters, isRefresh) {
         let secret;
         try { secret = await readClientSecret(); }
-        catch { fail("CREDENTIAL_UNAVAILABLE", "Google credential storage is unavailable."); }
-        if (!credential(secret)) fail("CREDENTIAL_UNAVAILABLE", "Google credential storage is unavailable.");
+        catch { fail("CREDENTIAL_UNAVAILABLE", "Google credential storage is unavailable.", "CLIENT_SECRET_UNAVAILABLE"); }
+        if (!credential(secret)) fail("CREDENTIAL_UNAVAILABLE", "Google credential storage is unavailable.", "CLIENT_SECRET_UNAVAILABLE");
         let response, body;
         try {
             response = await fetchImpl("https://oauth2.googleapis.com/token", {
@@ -88,7 +89,7 @@ function createGoogleAuthorization({ environment, allowedEmail, readClientSecret
                 fail(isRefresh ? "REAUTHORIZATION_REQUIRED" : "LOGIN_EXPIRED",
                     isRefresh ? "Reconnect the approved Google account." : "Start Google sign-in again.");
             }
-            if (body?.error === "invalid_client") fail("CREDENTIAL_UNAVAILABLE", "Google client configuration is unavailable.");
+            if (body?.error === "invalid_client") fail("CREDENTIAL_UNAVAILABLE", "Google client configuration is unavailable.", "OAUTH_CLIENT_REJECTED");
             if (response.status === 429 || body?.error === "temporarily_unavailable") {
                 fail("GOOGLE_RETRY_LATER", "Google authorization is temporarily unavailable.");
             }
