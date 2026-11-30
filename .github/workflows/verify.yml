@@ -21,6 +21,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --engine-strict
+
       - name: Run complete regression suite
         run: npm test
 
