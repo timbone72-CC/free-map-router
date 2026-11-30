@@ -169,3 +169,14 @@ test("foreign workspace, revoked members, wrong credential and cross-user replac
     await assert.rejects(store.registerPendingDevice(identity("user"), "Phone"), denied);
     assert.equal(await store.authenticateDevice(identity("user"), old), null);
 });
+
+test("pending registration cannot be approved if it expires during administrator verification", async () => {
+    let f;
+    f = fixture({ proof: async () => { f.advance(24 * 60 * 60 * 1000); return true; } });
+    const store = f.store();
+    const pending = await store.registerPendingDevice(identity("owner"), "Phone");
+    await assert.rejects(store.updateDevice(identity("owner"), actor,
+        intent("device.approve", pending.device.deviceId), f.version()), denied);
+    assert.equal(f.state.devices.at(-1).status, "pending");
+    assert.equal(f.writes.length, 1);
+});
