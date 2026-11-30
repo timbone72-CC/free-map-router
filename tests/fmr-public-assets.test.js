@@ -136,3 +136,32 @@ test("production serves the same guarded app shell only at its canonical origin"
     assert.equal((await f.request("/fmr-auth-http.js")).status, 404);
     assert.throws(() => createRequestHandler({ candidateAuth: () => {}, authOrigin: "https://unapproved.example" }), /Approved application origin/);
 });
+
+test("unified worker manifest exactly matches the rendered shell and public versioned assets", async t => {
+    for (const origin of [ORIGINS.candidate, ORIGINS.production]) {
+        const f = await fixture(t, true, origin);
+        const shell = await f.request("/");
+        const worker = await f.request("/fmr-offline-worker.js");
+        assert.equal(worker.status, 200);
+        assert.match(worker.headers["content-type"], /javascript/);
+        assert.equal(worker.headers["service-worker-allowed"], "/");
+        assert.equal(worker.headers["cache-control"], "no-store");
+        assert.match(shell.headers["content-security-policy"], /worker-src 'self'/);
+        const manifest = JSON.parse(/^const FMR_OFFLINE_MANIFEST = (.+);$/m.exec(worker.body)[1]);
+        assert.match(manifest.version, /^[a-f0-9]{64}$/);
+        const refs = [...shell.body.matchAll(/(?:data-fmr-src|src|href)="([^"]+)"/g)].map(m => m[1])
+            .filter(ref => !/^(?:https?:|mailto:|#)/.test(ref))
+            .filter(ref => /\.(?:js|css|svg|webmanifest)(?:\?|$)/.test(ref));
+        assert.deepEqual(manifest.entries.map(entry => entry.path), ["/", ...[...new Set(refs)].map(ref => "/" + ref)]);
+        for (const entry of manifest.entries) {
+            const response = await f.request(entry.path);
+            assert.equal(response.status, 200, entry.path);
+            assert.equal(createHash("sha256").update(response.body).digest("hex"), entry.digest, entry.path);
+        }
+        assert.equal((await f.request("/fmr-offline-worker.js?file=other")).status, 400);
+        const other = origin === ORIGINS.candidate ? ORIGINS.production : ORIGINS.candidate;
+        assert.equal((await f.request("/fmr-offline-worker.js", { headers: { host: new URL(other).host } })).status, 403);
+    }
+    const legacy = await fixture(t, false);
+    assert.equal((await legacy.request("/fmr-offline-worker.js")).status, 404);
+});
