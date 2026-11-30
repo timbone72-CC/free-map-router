@@ -181,6 +181,7 @@ test("known authentication failures remain distinct and never display provider d
         ["OAUTH_CLIENT_REJECTED", /Google rejected/],
         ["CREDENTIAL_UNAVAILABLE", /stored Google connection/],
         ["IDENTITY_NOT_VERIFIED", /identity could not be verified/],
+        ["GOOGLE_POLICY_BLOCKED", /policy blocked sign-in/],
         ["GOOGLE_RETRY_LATER", /temporarily declined/],
         ["GOOGLE_UNAVAILABLE", /did not complete/],
         ["GOOGLE_RESPONSE_INVALID", /unexpected authorization response/],
