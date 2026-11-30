@@ -61,7 +61,7 @@ async function run(args, env, makeServices = createServices) {
         const grant = (await services.grantStore.read())?.state;
         const backup = (await services.backupStore.read())?.state;
         const pendingId = row => row?.pending?.id ?? null;
-        return { ...result, grant: { connected: Boolean(grant?.active && !grant.reconnect),
+        return { ...result, grant: { grantPresent: Boolean(grant?.active), reconnectRequired: Boolean(grant?.reconnect),
             pending: grant?.pending ? { id: grant.pending.id, phase: grant.pending.phase, kind: grant.pending.kind } : null },
             backup: { initialized: Boolean(backup), revision: backup?.revision ?? null, pending: pendingId(backup) },
             corrections: pendingId(await services.driveStore.read("corrections")),
@@ -87,6 +87,7 @@ async function run(args, env, makeServices = createServices) {
     const row = backupCommand ? await services.backupStore.read() : await services.driveStore.read(kind);
     const pending = backupCommand ? row?.state?.pending : row?.pending;
     if (command === "backup-initialize" ? row !== null : pending?.id !== operationId) throw Error("ADMIN_OPERATION_MISMATCH");
+    if ((await services.grantStore.read())?.state?.pending) throw Error("ADMIN_GRANT_RECOVERY_REQUIRED");
     const grants = services.grants();
     const binding = await grants.currentBinding();
     if (!binding) throw Error("ADMIN_CONNECTION_REQUIRED");
