@@ -452,10 +452,14 @@ function configuredCredentialSettings(env) {
     const environment = configuredAuthEnvironment(env);
     if (!environment) return null;
     const allowedEmail = String(env.FMR_ALLOWED_EMAIL ?? "").trim().toLowerCase();
-    // Do not enable real OAuth with the previously exposed credential version.
     const clientSecretVersion = env.FMR_AUTH_CLIENT_SECRET_VERSION;
-    if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion) || clientSecretVersion === "1") {
-        throw Error("Unified authentication requires an explicitly configured replacement credential version.");
+    if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion)) {
+        throw Error("Unified authentication requires an explicitly configured numeric credential version.");
+    }
+    // Version 1 was previously exposed. Retention is an explicit operator
+    // risk decision, never the default and never a browser-controlled option.
+    if (clientSecretVersion === "1" && env.FMR_AUTH_RETAIN_EXPOSED_V1 !== "accepted") {
+        throw Error("Unified authentication requires a replacement credential or explicit acceptance of version 1 risk.");
     }
     return Object.freeze({ environment, allowedEmail, clientSecretVersion });
 }

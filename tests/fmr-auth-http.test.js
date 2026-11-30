@@ -161,8 +161,8 @@ test("legacy remains default and exposed or invalid credential config cannot ena
     assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "production" }), /readiness/);
     assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "invalid" }), /Unknown/);
     for (const v of [undefined, "1", "latest", "0"]) {
-        assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "candidate", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: v }), /replacement credential/);
-        assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: v }), /replacement credential/);
+        assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "candidate", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: v }), /credential/);
+        assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: v }), /credential/);
     }
 });
 test("distributed fixed-window start limit uses exact conditional metadata and resets window", async () => {
@@ -917,4 +917,23 @@ test("production writer factories select production stores only with confirmed r
         assert.ok(factory({ ...config, FMR_AUTH_MODE: "candidate" }, deps));
     }
     assert.deepEqual(environments, ["production","candidate","production","candidate","production","candidate"]);
+});
+
+test("existing credential version 1 requires explicit server-side risk acceptance in either environment", () => {
+    const { configuredCredentialSettings } = require("../fmr-auth-http.js");
+    for (const mode of ["candidate", "production"]) {
+        const env = { FMR_AUTH_MODE: mode, FMR_AUTH_PRODUCTION_READY: "confirmed", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: "1" };
+        for (const value of [undefined, "true", "yes", "false"]) {
+            assert.throws(() => configuredCredentialSettings({ ...env, FMR_AUTH_RETAIN_EXPOSED_V1: value }), /explicit acceptance/);
+        }
+        const accepted = { ...env, FMR_AUTH_RETAIN_EXPOSED_V1: "accepted" };
+        assert.deepEqual(configuredCredentialSettings(accepted), { environment: mode, allowedEmail: email, clientSecretVersion: "1" });
+        for (const version of [undefined, "latest", "0", "01", "-1"]) {
+            assert.throws(() => configuredCredentialSettings({ ...accepted, FMR_AUTH_CLIENT_SECRET_VERSION: version }), /numeric credential/);
+        }
+        assert.throws(() => configuredCredentialSettings({ ...accepted, FMR_ALLOWED_EMAIL: "" }), /credential/);
+        assert.equal(configuredCredentialSettings({ ...env, FMR_AUTH_CLIENT_SECRET_VERSION: "2" }).clientSecretVersion, "2");
+    }
+    assert.throws(() => configuredCredentialSettings({ FMR_AUTH_MODE: "production", FMR_ALLOWED_EMAIL: email,
+        FMR_AUTH_CLIENT_SECRET_VERSION: "1", FMR_AUTH_RETAIN_EXPOSED_V1: "accepted" }), /readiness/);
 });
