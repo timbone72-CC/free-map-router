@@ -32,11 +32,12 @@ function memory() {
         async remove(key) { rows.delete(key); },
     };
 }
-async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null, backupOperations = null) {
+async function fixture(t, businessReads = null, businessWrites = null, routeOperations = null, handoffOperations = null, backupOperations = null, environment = "candidate") {
+    const origin = ORIGINS[environment], host = new URL(origin).host;
     let nonce, wrong = false, outage = false, refreshCalls = 0, connectCalls = 0, limits = 0;
     let row = null, version = 0;
     const secrets = new Map();
-    const authorization = createGoogleAuthorization({ environment: "candidate", allowedEmail: email,
+    const authorization = createGoogleAuthorization({ environment, allowedEmail: email,
         readClientSecret: async () => "fixture-secret",
         verifyIdentity: async () => ({ sub: "subject", email: wrong ? "wrong@example.com" : email, email_verified: true, nonce }),
         fetchImpl: async (url, options) => {
@@ -60,7 +61,7 @@ async function fixture(t, businessReads = null, businessWrites = null, routeOper
     });
     const candidateAuth = createAuthHttpHandler({ origin, login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, backupOperations, limitStart: async () => { limits++; } });
     const server = http.createServer(createRequestHandler({
-        candidateAuth, optimize: async () => { throw Error("live optimization called"); },
+        candidateAuth, authOrigin: origin, optimize: async () => { throw Error("live optimization called"); },
         readInbox: async () => { throw Error("live inbox called"); },
         authenticate: async () => { throw Error("legacy auth called"); },
     }));
@@ -157,9 +158,11 @@ test("signed wrong-account login cannot poison shared grant; callback replay can
 });
 test("legacy remains default and exposed or invalid credential config cannot enable candidate", () => {
     assert.equal(createConfiguredCandidateAuth({}), null);
-    assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "production" }), /Unknown/);
+    assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "production" }), /readiness/);
+    assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "invalid" }), /Unknown/);
     for (const v of [undefined, "1", "latest", "0"]) {
         assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "candidate", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: v }), /replacement credential/);
+        assert.throws(() => createConfiguredCandidateAuth({ FMR_AUTH_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed", FMR_ALLOWED_EMAIL: email, FMR_AUTH_CLIENT_SECRET_VERSION: v }), /replacement credential/);
     }
 });
 test("distributed fixed-window start limit uses exact conditional metadata and resets window", async () => {
@@ -871,4 +874,47 @@ test("configured workbook writer sends gigs first, verifies both files and block
     assert.deepEqual(writes, ["gig-file", "route-file", "gig-file", "route-file"]);
     assert.equal((await f.post("/api/drive/reconcile", {}, headers)).status, 404);
     assert.equal((await f.post("/api/drive/backup", {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
+});
+
+test("production origin uses its exact OAuth callback and rejects candidate host, origin and session", async t => {
+    const { configuredAuthEnvironment } = require("../fmr-auth-http.js");
+    const production = { FMR_AUTH_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed" };
+    assert.equal(configuredAuthEnvironment({}), null);
+    assert.equal(configuredAuthEnvironment({ FMR_AUTH_MODE: "candidate" }), "candidate");
+    assert.equal(configuredAuthEnvironment(production), "production");
+    const candidate = await fixture(t);
+    const f = await fixture(t, null, null, null, null, null, "production");
+    assert.equal((await f.post("/auth/start", {}, { host: new URL(ORIGINS.candidate).host })).status, 403);
+    assert.equal((await f.post("/auth/start", {}, { origin: ORIGINS.candidate })).status, 403);
+    const first = await f.start();
+    assert.equal(new URL(first.response.body.url).searchParams.get("redirect_uri"), ORIGINS.production + "/auth/callback");
+    const callback = await f.finish(first);
+    assert.equal(callback.status, 303);
+    const cookie = callback.headers["set-cookie"][1].split(";")[0];
+    assert.match(callback.headers["set-cookie"][1], /; Path=\/; Secure; HttpOnly; SameSite=Lax/);
+    assert.doesNotMatch(callback.headers["set-cookie"][1], /Domain=/i);
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    assert.equal(status.body.connected, true);
+    assert.equal((await candidate.request("/auth/status", { headers: { cookie } })).body.connected, false);
+    assert.equal((await f.post("/optimize", {}, { cookie, "x-fmr-csrf": status.body.csrfToken })).body.code, "CANDIDATE_DATA_DISABLED");
+    assert.equal((await f.post("/api/drive/backup", {}, { cookie, "x-fmr-csrf": status.body.csrfToken })).body.code, "CANDIDATE_DATA_DISABLED");
+    assert.doesNotMatch(JSON.stringify([callback,status]), /not-browser-access|not-browser-refresh|fixture-secret/);
+});
+
+test("production writer factories select production stores only with confirmed release and isolation", () => {
+    const { createConfiguredPermanentWrites, createConfiguredHandoffOperations, createConfiguredBackupCoordinator } = require("../fmr-auth-http.js");
+    const config = { FMR_AUTH_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed", FMR_AUTH_LEGACY_WRITERS_QUIESCED: "confirmed",
+        FMR_AUTH_PERMANENT_READS: "read-only", FMR_AUTH_PERMANENT_WRITES: "exclusive-writer",
+        FMR_AUTH_WORKBOOK_INBOX: "read-only", FMR_AUTH_WORKBOOK_HANDOFF: "exclusive-writer", FMR_AUTH_ROLLING_BACKUP: "exclusive-writer",
+        FMR_AUTH_CORRECTIONS_FILE_ID: "corrections", FMR_AUTH_MANUAL_WORK_FILE_ID: "library", FMR_AUTH_WORKBOOK_INBOX_FILE_ID: "inbox",
+        FMR_AUTH_ROUTE_ORDER_FILE_ID: "route", FMR_AUTH_GIG_HANDOFF_FILE_ID: "gig", FMR_AUTH_BACKUP_FILE_ID: "backup" };
+    const environments = [];
+    const deps = { createStore: ({ environment }) => { environments.push(environment); return {}; } };
+    for (const factory of [createConfiguredPermanentWrites, createConfiguredHandoffOperations, createConfiguredBackupCoordinator]) {
+        assert.throws(() => factory({ ...config, FMR_AUTH_PRODUCTION_READY: "false" }, deps), /readiness/);
+        assert.throws(() => factory({ ...config, FMR_AUTH_LEGACY_WRITERS_QUIESCED: "false" }, deps), /isolation/);
+        assert.ok(factory(config, deps));
+        assert.ok(factory({ ...config, FMR_AUTH_MODE: "candidate" }, deps));
+    }
+    assert.deepEqual(environments, ["production","candidate","production","candidate","production","candidate"]);
 });
