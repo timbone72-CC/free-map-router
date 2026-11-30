@@ -2,7 +2,7 @@
 
 const { timingSafeEqual } = require("node:crypto");
 const { RouteContractError, buildBackendRequest, validateBackendResponse } = require("./google-route-contract.js");
-const { WorkbookInboxError, MAX_INBOX_BYTES } = require("./workbook-inbox-reader.js");
+const { WorkbookInboxError, MAX_INBOX_BYTES, WORKBOOK_FOLDER_ID } = require("./workbook-inbox-reader.js");
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
 const { DriveRecordError, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
@@ -134,7 +134,8 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
     if (businessWrites && (!businessReads || Object.values(DRIVE_READ_PATHS).some(name => typeof businessWrites[name] !== "function"))) {
         throw Error("Named business write handlers are incomplete.");
     }
-    if (routeOperations && (typeof routeOperations.optimize !== "function" || typeof routeOperations.readInbox !== "function")) throw Error("Route operations are incomplete.");
+    if (routeOperations && (!["optimize", "readInbox"].some(name => typeof routeOperations[name] === "function") ||
+        Object.keys(routeOperations).some(name => !["optimize", "readInbox"].includes(name) || typeof routeOperations[name] !== "function"))) throw Error("Route operations are incomplete.");
     if (handoffOperations && (typeof handoffOperations.routeOrder !== "function" || typeof handoffOperations.gigHandoff !== "function")) throw Error("Handoff operations are incomplete.");
     if (backupOperations && ["read","save","clear"].some(name => typeof backupOperations[name] !== "function")) throw Error("Rolling backup operations are incomplete.");
     return async function handle(request, response, url) {
@@ -288,9 +289,8 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                 return json(response, 200, expected);
             }
             if (["/optimize", "/workbook-inbox"].includes(url.pathname)) {
-                // Configured candidate has no live or billable operations.
-                if (!routeOperations) throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
                 const optimize = url.pathname === "/optimize";
+                if (typeof routeOperations?.[optimize ? "optimize" : "readInbox"] !== "function") throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
                 requireMethod(request, optimize ? "POST" : "GET");
                 checkOrigin(request, origin, optimize);
                 if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact route operation.");
@@ -361,7 +361,29 @@ function createConfiguredPermanentWrites(env, { fetchImpl, createStore = createF
     return Object.freeze({ corrections: writer.corrections, manualWork: writer.manualWork });
 }
 
-function createConfiguredCandidateAuth(env = process.env) {
+function createConfiguredRouteOperations(env, { optimize, readInbox } = {}) {
+    const optimizeMode = env.FMR_AUTH_ROUTE_OPTIMIZE ?? "disabled";
+    const inboxMode = env.FMR_AUTH_WORKBOOK_INBOX ?? "disabled";
+    if (!["disabled", "enabled"].includes(optimizeMode)) throw Error("Unknown route optimization mode.");
+    if (!["disabled", "read-only"].includes(inboxMode)) throw Error("Unknown workbook inbox mode.");
+    const operations = {};
+    if (optimizeMode === "enabled") {
+        if (env.GOOGLE_CLOUD_PROJECT !== "free-map-router" || typeof optimize !== "function") throw Error("Approved optimizer project and provider required.");
+        operations.optimize = optimize;
+    }
+    if (inboxMode === "read-only") {
+        if (env.FMR_AUTH_PERMANENT_READS !== "read-only") throw Error("Permanent record reads are required before workbook inbox access.");
+        createConfiguredPermanentReads(env);
+        const pin = env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID;
+        if (typeof pin !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(pin) ||
+            [env.FMR_AUTH_CORRECTIONS_FILE_ID, env.FMR_AUTH_MANUAL_WORK_FILE_ID, WORKBOOK_FOLDER_ID].includes(pin) ||
+            typeof readInbox !== "function") throw Error("Verified workbook inbox file ID and reader required.");
+        operations.readInbox = () => readInbox({ expectedFileId: pin });
+    }
+    return Object.keys(operations).length ? Object.freeze(operations) : null;
+}
+
+function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     const mode = env.FMR_AUTH_MODE ?? "legacy";
     if (mode === "legacy") return null;
     if (mode !== "candidate") throw Error("Unknown FMR authentication mode.");
@@ -373,13 +395,14 @@ function createConfiguredCandidateAuth(env = process.env) {
         throw Error("Candidate requires an explicitly configured replacement credential version.");
     }
     const businessReads = createConfiguredPermanentReads(env);
+    const routeOperations = createConfiguredRouteOperations(env, providers);
     const businessWrites = createConfiguredPermanentWrites(env);
     const vault = createCredentialVault({ environment, clientSecretVersion });
     const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
     const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
     const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
-    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, limitStart: createLoginRateLimit({ environment }) });
+    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, routeOperations, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations };

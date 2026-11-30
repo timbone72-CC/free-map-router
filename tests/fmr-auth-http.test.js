@@ -680,3 +680,72 @@ test("configured permanent saves require explicit isolation and use the existing
     assert.equal((await f.post("/api/drive/route-order", {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
     assert.equal((await f.request("/workbook-inbox", { headers })).body.code, "CANDIDATE_DATA_DISABLED");
 });
+
+test("configured route providers independently gate billable optimization and pinned workbook reads", async t => {
+    const { createConfiguredRouteOperations } = require("../fmr-auth-http.js");
+    const { readWorkbookInbox, WORKBOOK_FOLDER_ID, WORKBOOK_INBOX_NAME, DRIVE_FILES_ENDPOINT } = require("../workbook-inbox-reader.js");
+    const { buildBrowserRequest } = require("../google-route-browser.js");
+    const input = buildBrowserRequest({ home: { latitude: 35.4, longitude: -99.4 },
+        stops: [{ id: "a", address: "100 Main St, Elk City, OK" }, { id: "b", address: "200 Main St, Elk City, OK" }] }, "configured-route");
+    const inbox = { app: "free-map-router", inboxVersion: 1, source: "InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt: "2026-11-30T12:00:00Z", planningDate: "2026-12-01",
+        addresses: [{ address: "100 Main St, Elk City, OK", source: "GIS", orderIds: ["ORDER-A"] }] };
+    const config = { GOOGLE_CLOUD_PROJECT: "free-map-router", FMR_AUTH_PERMANENT_READS: "read-only",
+        FMR_AUTH_CORRECTIONS_FILE_ID: "corrections", FMR_AUTH_MANUAL_WORK_FILE_ID: "library",
+        FMR_AUTH_WORKBOOK_INBOX_FILE_ID: "inbox-fixture" };
+    let optimized = 0, reads = 0, wrong = false, incomplete = false;
+    const providers = {
+        async optimize(request) {
+            optimized++;
+            assert.equal(request.requestId, input.requestId);
+            return { requestId: request.requestId, orderedStopIds: ["b", "a"], skippedStopIds: [], totalDistanceMeters: 1000, totalDurationSeconds: 600 };
+        },
+        readInbox: options => readWorkbookInbox({ ...options, driveClient: {
+            async request(req) {
+                reads++;
+                assert.equal(req.method, "GET");
+                if (req.url === DRIVE_FILES_ENDPOINT) {
+                    assert.match(req.params.q, new RegExp(WORKBOOK_FOLDER_ID));
+                    return { data: { ...(incomplete ? { nextPageToken: "another" } : {}), files: [{
+                        id: wrong ? "substitute" : "inbox-fixture", name: WORKBOOK_INBOX_NAME, mimeType: "application/json",
+                        parents: [WORKBOOK_FOLDER_ID], trashed: false,
+                    }] } };
+                }
+                assert.equal(req.url, DRIVE_FILES_ENDPOINT + "/inbox-fixture");
+                return { data: inbox };
+            },
+        } }),
+    };
+    assert.equal(createConfiguredRouteOperations({}, providers), null);
+    assert.throws(() => createConfiguredRouteOperations({ FMR_AUTH_ROUTE_OPTIMIZE: "enabled" }, providers), /project/);
+    assert.throws(() => createConfiguredRouteOperations({ ...config, FMR_AUTH_ROUTE_OPTIMIZE: "wrong" }, providers), /mode/);
+    assert.throws(() => createConfiguredRouteOperations({ ...config, FMR_AUTH_WORKBOOK_INBOX: "wrong" }, providers), /mode/);
+    assert.throws(() => createConfiguredRouteOperations({ ...config, FMR_AUTH_WORKBOOK_INBOX: "read-only", FMR_AUTH_PERMANENT_READS: "disabled" }, providers), /Permanent record/);
+    assert.throws(() => createConfiguredRouteOperations({ ...config, FMR_AUTH_WORKBOOK_INBOX: "read-only", FMR_AUTH_WORKBOOK_INBOX_FILE_ID: "library" }, providers), /file ID/);
+    assert.equal(reads + optimized, 0);
+    const readOnly = await fixture(t, null, null, createConfiguredRouteOperations({ ...config, FMR_AUTH_WORKBOOK_INBOX: "read-only" }, providers));
+    const optimizer = await fixture(t, null, null, createConfiguredRouteOperations({ ...config, FMR_AUTH_ROUTE_OPTIMIZE: "enabled" }, providers));
+    async function login(f) {
+        const cookie = (await f.finish(await f.start())).headers["set-cookie"][1].split(";")[0];
+        const status = await f.request("/auth/status", { headers: { cookie } });
+        return { cookie, "x-fmr-csrf": status.body.csrfToken };
+    }
+    const readHeaders = await login(readOnly), optimizeHeaders = await login(optimizer);
+    assert.equal((await readOnly.post("/optimize", input, readHeaders)).body.code, "CANDIDATE_DATA_DISABLED");
+    assert.equal((await optimizer.request("/workbook-inbox", { headers: optimizeHeaders })).body.code, "CANDIDATE_DATA_DISABLED");
+    assert.equal((await readOnly.request("/workbook-inbox")).status, 401);
+    assert.equal((await optimizer.post("/optimize", input, { cookie: optimizeHeaders.cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal(reads + optimized, 0);
+    const result = await readOnly.request("/workbook-inbox", { headers: readHeaders });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, inbox);
+    assert.equal(reads, 2);
+    wrong = true;
+    assert.equal((await readOnly.request("/workbook-inbox", { headers: readHeaders })).body.code, "WORKBOOK_INBOX_LOOKUP_FAILED");
+    wrong = false; incomplete = true;
+    assert.equal((await readOnly.request("/workbook-inbox", { headers: readHeaders })).body.code, "WORKBOOK_INBOX_AMBIGUOUS");
+    assert.equal(reads, 4);
+    assert.deepEqual((await optimizer.post("/optimize", input, optimizeHeaders)).body.orderedStopIds, ["b", "a"]);
+    assert.equal(optimized, 1);
+    assert.equal((await optimizer.post("/api/drive/route-order", {}, optimizeHeaders)).body.code, "CANDIDATE_DATA_DISABLED");
+});

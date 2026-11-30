@@ -40,7 +40,9 @@ function exactInboxQuery() {
     );
 }
 
-async function findExactWorkbookInbox(driveClient) {
+async function findExactWorkbookInbox(driveClient, { expectedFileId } = {}) {
+    const pinned = expectedFileId !== undefined;
+    if (pinned && (typeof expectedFileId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(expectedFileId) || expectedFileId === WORKBOOK_FOLDER_ID)) throw new WorkbookInboxError(502, "WORKBOOK_INBOX_LOOKUP_FAILED", "The verified workbook inbox identity is required.");
     let response;
     try {
         response = await driveClient.request({
@@ -49,7 +51,7 @@ async function findExactWorkbookInbox(driveClient) {
             params: {
                 q: exactInboxQuery(),
                 spaces: "drive",
-                fields: "files(id,name,mimeType,modifiedTime,parents)",
+                fields: pinned ? "nextPageToken,incompleteSearch,files(id,name,mimeType,modifiedTime,parents,trashed)" : "files(id,name,mimeType,modifiedTime,parents)",
                 orderBy: "modifiedTime desc",
                 pageSize: 2,
             },
@@ -80,12 +82,16 @@ async function findExactWorkbookInbox(driveClient) {
         );
     }
 
+    if (pinned && (response?.data?.incompleteSearch === true || response?.data?.nextPageToken)) {
+        throw new WorkbookInboxError(409, "WORKBOOK_INBOX_AMBIGUOUS", "The workbook inbox could not be verified as unique.");
+    }
     const file = files[0];
     if (
         !String(file?.id ?? "").trim() ||
         file?.name !== WORKBOOK_INBOX_NAME ||
         !Array.isArray(file?.parents) ||
-        !file.parents.includes(WORKBOOK_FOLDER_ID)
+        !file.parents.includes(WORKBOOK_FOLDER_ID) ||
+        (pinned && (file.id !== expectedFileId || file.mimeType !== "application/json" || file.trashed !== false || file.parents.length !== 1))
     ) {
         throw new WorkbookInboxError(
             502,
@@ -97,9 +103,9 @@ async function findExactWorkbookInbox(driveClient) {
     return file;
 }
 
-async function readWorkbookInbox({ driveClient } = {}) {
+async function readWorkbookInbox({ driveClient, expectedFileId } = {}) {
     const client = driveClient || (await defaultDriveClient());
-    const file = await findExactWorkbookInbox(client);
+    const file = await findExactWorkbookInbox(client, { expectedFileId });
 
     let response;
     try {
