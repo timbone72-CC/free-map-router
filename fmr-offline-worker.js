@@ -1,0 +1,89 @@
+"use strict";
+
+// Generated manifest supplied by the unified asset server. No dynamic data
+// requests are ever intercepted or cached by this worker.
+(function attach(root, factory) {
+    const api = factory();
+    if (typeof module === "object" && module.exports) module.exports = api;
+    else api.mount(root, FMR_OFFLINE_MANIFEST);
+})(typeof globalThis !== "undefined" ? globalThis : self, function build() {
+    const PREFIX = "fmr-offline-shell-";
+    const HEX = /^[a-f0-9]{64}$/;
+    function cacheKey(manifest) {
+        if (!HEX.test(manifest?.version) || !Array.isArray(manifest.entries) ||
+            manifest.entries.length < 1 || manifest.entries.length > 100 ||
+            manifest.entries.some(entry => !HEX.test(entry.digest) ||
+                !/^\/(?:[a-zA-Z0-9_./-]+)?(?:\?v=[A-Za-z0-9._-]+)?$/.test(entry.path) ||
+                entry.path.includes("..")) ||
+            new Set(manifest.entries.map(entry => entry.path)).size !== manifest.entries.length ||
+            !manifest.entries.some(entry => entry.path === "/")) throw Error("Invalid offline shell manifest.");
+        return PREFIX + manifest.version;
+    }
+    async function digest(response, crypto) {
+        const bytes = await response.clone().arrayBuffer();
+        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
+    }
+    function createShell({ manifest, origin, caches, fetch, crypto }) {
+        const name = cacheKey(manifest);
+        const urls = new Set(manifest.entries.map(entry => new URL(entry.path, origin).href));
+        function match(request) {
+            if (request.method !== "GET") return null;
+            const url = new URL(request.url);
+            if (url.origin !== origin) return null;
+            if (request.mode === "navigate") {
+                // Explicit Update App stays network-only. Never cache OAuth
+                // callback URLs, query strings, or other navigation targets.
+                return (url.pathname === "/" || url.pathname === "/index.html") && !url.search
+                    ? new URL("/", origin).href : null;
+            }
+            return urls.has(url.href) && url.pathname !== "/" ? url.href : null;
+        }
+        async function install() {
+            // Verify the complete release before publishing it to CacheStorage.
+            // A partial download cannot replace the active release.
+            const entries = [];
+            for (const entry of manifest.entries) {
+                const url = new URL(entry.path, origin).href;
+                const response = await fetch(url, { method: "GET", cache: "no-store", credentials: "omit", redirect: "error" });
+                if (response.status !== 200 || response.redirected || response.url !== url ||
+                    await digest(response, crypto) !== entry.digest) throw Error("Offline shell release mismatch.");
+                entries.push([url, response]);
+            }
+            const existed = (await caches.keys()).includes(name);
+            try {
+                const cache = await caches.open(name);
+                for (const [url, response] of entries) await cache.put(url, response);
+            } catch (error) {
+                if (!existed) await caches.delete(name);
+                throw error;
+            }
+        }
+        async function activate() {
+            // Never skip waiting or force control of an open writing tab.
+            for (const key of await caches.keys()) {
+                if (key.startsWith(PREFIX) && key !== name) await caches.delete(key);
+            }
+        }
+        async function serve(request, key) {
+            // Read only this complete version. Do not open a deleted cache or
+            // populate it from the network after an explicit Update App.
+            try {
+                const cached = await caches.match(key, { cacheName: name });
+                if (cached) return cached;
+            } catch {}
+            return fetch(request);
+        }
+        return Object.freeze({ name, match, install, activate, serve });
+    }
+    function mount(root, manifest) {
+        const shell = createShell({ manifest, origin: root.location.origin, caches: root.caches,
+            fetch: root.fetch.bind(root), crypto: root.crypto });
+        root.addEventListener("install", event => event.waitUntil(shell.install()));
+        root.addEventListener("activate", event => event.waitUntil(shell.activate()));
+        root.addEventListener("fetch", event => {
+            const key = shell.match(event.request);
+            if (key) event.respondWith(shell.serve(event.request, key));
+        });
+    }
+    return Object.freeze({ PREFIX, createShell, mount });
+});
