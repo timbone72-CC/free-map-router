@@ -334,6 +334,15 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
     };
 }
 
+function createConfiguredPermanentReads(env) {
+    // Default remains data-disabled. Only trusted configuration can enable reads.
+    const permanentReads = env.FMR_AUTH_PERMANENT_READS ?? "disabled";
+    if (!["disabled", "read-only"].includes(permanentReads)) throw Error("Unknown permanent record read mode.");
+    return permanentReads === "read-only" ? createGovernedDriveReader({
+        fileIds: { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID },
+    }) : null;
+}
+
 function createConfiguredCandidateAuth(env = process.env) {
     const mode = env.FMR_AUTH_MODE ?? "legacy";
     if (mode === "legacy") return null;
@@ -345,13 +354,7 @@ function createConfiguredCandidateAuth(env = process.env) {
     if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion) || clientSecretVersion === "1") {
         throw Error("Candidate requires an explicitly configured replacement credential version.");
     }
-    // Default remains data-disabled. A deliberate read-only configuration pins
-    // the two verified existing files; it cannot enable any mutation or optimizer.
-    const permanentReads = env.FMR_AUTH_PERMANENT_READS ?? "disabled";
-    if (!["disabled", "read-only"].includes(permanentReads)) throw Error("Unknown permanent record read mode.");
-    const businessReads = permanentReads === "read-only" ? createGovernedDriveReader({
-        fileIds: { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID },
-    }) : null;
+    const businessReads = createConfiguredPermanentReads(env);
     const vault = createCredentialVault({ environment, clientSecretVersion });
     const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
@@ -360,4 +363,4 @@ function createConfiguredCandidateAuth(env = process.env) {
     return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads };
