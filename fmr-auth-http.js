@@ -361,7 +361,7 @@ function writerEnvironment(env) {
     return environment;
 }
 
-function createConfiguredPermanentWrites(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
+function createConfiguredPermanentWriter(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
     const mode = env.FMR_AUTH_PERMANENT_WRITES ?? "disabled";
     if (mode === "disabled") return null;
     if (mode !== "exclusive-writer") throw Error("Unknown permanent record write mode.");
@@ -370,13 +370,17 @@ function createConfiguredPermanentWrites(env, { fetchImpl, createStore = createF
     // Cached legacy clients and other writers must actually be excluded first.
     if (env.FMR_AUTH_LEGACY_WRITERS_QUIESCED !== "confirmed") throw Error("Exclusive legacy writer isolation must be confirmed.");
     createConfiguredPermanentReads(env); // Validate identical, distinct pinned IDs before initializing storage.
-    const writer = createGovernedDriveWriter({
+    return createGovernedDriveWriter({
         fetchImpl,
         store: createStore({ environment: writerEnvironment(env) }),
         fileIds: { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID },
     });
+}
+
+function createConfiguredPermanentWrites(env, dependencies) {
+    const writer = createConfiguredPermanentWriter(env, dependencies);
     // Do not expose internal reconciliation as an HTTP handler.
-    return Object.freeze({ corrections: writer.corrections, manualWork: writer.manualWork });
+    return writer ? Object.freeze({ corrections: writer.corrections, manualWork: writer.manualWork }) : null;
 }
 
 function createConfiguredRouteOperations(env, { optimize, readInbox } = {}) {
@@ -401,7 +405,7 @@ function createConfiguredRouteOperations(env, { optimize, readInbox } = {}) {
     return Object.keys(operations).length ? Object.freeze(operations) : null;
 }
 
-function createConfiguredHandoffOperations(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
+function createConfiguredHandoffWriter(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
     const mode = env.FMR_AUTH_WORKBOOK_HANDOFF ?? "disabled";
     if (mode === "disabled") return null;
     if (mode !== "exclusive-writer") throw Error("Unknown workbook handoff mode.");
@@ -413,11 +417,15 @@ function createConfiguredHandoffOperations(env, { fetchImpl, createStore = creat
         env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID, env.FMR_AUTH_ROUTE_ORDER_FILE_ID, env.FMR_AUTH_GIG_HANDOFF_FILE_ID];
     if (ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(id) || id === WORKBOOK_FOLDER_ID) ||
         new Set(ids).size !== ids.length) throw Error("Verified distinct workbook and permanent file IDs are required.");
-    const writer = createGovernedHandoffWriter({
+    return createGovernedHandoffWriter({
         fetchImpl, store: createStore({ environment: writerEnvironment(env) }),
         fileIds: { routeOrder: env.FMR_AUTH_ROUTE_ORDER_FILE_ID, gigHandoff: env.FMR_AUTH_GIG_HANDOFF_FILE_ID },
     });
-    return Object.freeze({ routeOrder: writer.routeOrder, gigHandoff: writer.gigHandoff });
+}
+
+function createConfiguredHandoffOperations(env, dependencies) {
+    const writer = createConfiguredHandoffWriter(env, dependencies);
+    return writer ? Object.freeze({ routeOrder: writer.routeOrder, gigHandoff: writer.gigHandoff }) : null;
 }
 
 // Trusted server-side composition only. Initialization and recovery are
@@ -440,7 +448,7 @@ function createConfiguredBackupOperations(env, dependencies) {
     return coordinator ? Object.freeze({ read: coordinator.read, save: coordinator.save, clear: coordinator.clear }) : null;
 }
 
-function createConfiguredCandidateAuth(env = process.env, providers = {}) {
+function configuredCredentialSettings(env) {
     const environment = configuredAuthEnvironment(env);
     if (!environment) return null;
     const allowedEmail = String(env.FMR_ALLOWED_EMAIL ?? "").trim().toLowerCase();
@@ -449,6 +457,13 @@ function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion) || clientSecretVersion === "1") {
         throw Error("Unified authentication requires an explicitly configured replacement credential version.");
     }
+    return Object.freeze({ environment, allowedEmail, clientSecretVersion });
+}
+
+function createConfiguredCandidateAuth(env = process.env, providers = {}) {
+    const settings = configuredCredentialSettings(env);
+    if (!settings) return null;
+    const { environment, allowedEmail, clientSecretVersion } = settings;
     const businessReads = createConfiguredPermanentReads(env);
     const routeOperations = createConfiguredRouteOperations(env, providers);
     const businessWrites = createConfiguredPermanentWrites(env);
@@ -462,4 +477,4 @@ function createConfiguredCandidateAuth(env = process.env, providers = {}) {
     return createAuthHttpHandler({ origin: ORIGINS[environment], login, sessions, grants, businessReads, businessWrites, routeOperations, handoffOperations, backupOperations, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations, createConfiguredBackupCoordinator, createConfiguredBackupOperations, configuredAuthEnvironment };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations, createConfiguredHandoffOperations, createConfiguredBackupCoordinator, createConfiguredBackupOperations, configuredAuthEnvironment, configuredCredentialSettings, createConfiguredPermanentWriter, createConfiguredHandoffWriter };
