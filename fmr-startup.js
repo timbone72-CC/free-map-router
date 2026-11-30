@@ -134,8 +134,8 @@
             const rolledBack = api.rollback(root.localStorage);
             if (!manual) {
                 status.textContent = "Interrupted restore rolled back. Open Free Map Router to verify your saved work.";
-                retry.hidden = false;
-                retry.textContent = "Open Free Map Router";
+                retry.hidden = false; retry.style.removeProperty("display");
+                retry.textContent = "Open Field Route Navigator";
                 retry.onclick = reloadNormal;
                 return;
             }
@@ -151,7 +151,7 @@
             status.textContent = (rolledBack ? "Interrupted restore rolled back. " : "") +
                 "Restore the recovery file for this device. The existing site and Google Drive are not changed.";
             detail.textContent = "Select the device recovery JSON file, not the shared Drive backup.";
-            retry.hidden = false;
+            retry.hidden = false; retry.style.removeProperty("display");
             retry.textContent = "Cancel and open app";
             retry.onclick = reloadNormal;
             restore.addEventListener("click", () => input.click());
@@ -171,7 +171,7 @@
                     const result = api.restore(root.localStorage, text, { confirmed: true });
                     finished = true;
                     detail.textContent = "Restored " + result.addressCount + " saved addresses and device recovery data. Keep the original file and old site until verified.";
-                    retry.textContent = "Open Free Map Router";
+                    retry.textContent = "Open Field Route Navigator";
                 } catch (error) {
                     detail.textContent = error?.message || "Device recovery failed.";
                     if (root.localStorage.getItem(MARKER) !== null) {
