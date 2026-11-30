@@ -321,7 +321,10 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
             if (e instanceof WorkbookInboxError || e instanceof GoogleRouteProviderError) return json(response, e.statusCode, { ok: false, code: e.code, message: e.message });
             const known = e instanceof AuthHttpError || e instanceof DriveRecordError || (e instanceof OAuthError && Object.hasOwn(ERROR_STATUS, e.code));
             const status = e instanceof AuthHttpError || e instanceof DriveRecordError ? e.status : known ? ERROR_STATUS[e.code] : 503;
-            const code = known ? e.code : "AUTH_UNAVAILABLE";
+            // Only fixed internally assigned diagnostics can refine credential errors.
+            const diagnostic = e instanceof OAuthError && e.code === "CREDENTIAL_UNAVAILABLE" &&
+                ["CLIENT_SECRET_UNAVAILABLE", "OAUTH_CLIENT_REJECTED"].includes(e.diagnostic) ? e.diagnostic : null;
+            const code = diagnostic ?? (known ? e.code : "AUTH_UNAVAILABLE");
             const message = known ? e.message : "Google connection is temporarily unavailable.";
             const headers = { ...(consumed ? { "set-cookie": clearLoginCookie() } : {}), ...(status === 429 ? { "retry-after": "600" } : status === 503 ? { "retry-after": "5" } : {}) };
             if (browserCallback && consumed) {
