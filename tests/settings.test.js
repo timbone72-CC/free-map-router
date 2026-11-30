@@ -125,3 +125,14 @@ test("Settings exposes the protected Update App control", () => {
     assert.match(app, /els\.updateApp\.addEventListener\("click"/);
     assert.match(app, /online: navigator\.onLine !== false/);
 });
+
+test("Update App never reloads after interrupted shell cache cleanup", async () => {
+    let replaced = false;
+    await assert.rejects(updateApp({
+        online: true,
+        serviceWorker: { getRegistrations: async () => [] },
+        cacheStorage: { keys: async () => ["fmr-offline-shell-old"], delete: async () => { throw Error("cleanup failed"); } },
+        location: { href: "https://example.test/", replace() { replaced = true; } },
+    }), /cleanup failed/);
+    assert.equal(replaced, false);
+});
