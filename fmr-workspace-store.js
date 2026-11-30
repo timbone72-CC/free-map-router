@@ -40,11 +40,14 @@ const denied = () => Object.assign(Error("Permission change is not authorized.")
 const stale = () => Object.assign(Error("Workspace permissions changed. Reload before editing."), { code: "WORKSPACE_POLICY_STALE" });
 
 function createFirestoreWorkspaceStore({ environment, request, allowProvisioning = false,
-    verifyPrivileged = null, verifyLicenseChange = null, allowDeviceRegistration = false, clock = Date.now } = {}) {
+    verifyPrivileged = null, verifyLicenseChange = null, verifyMemberIdentity = null,
+    allowDeviceRegistration = false, allowMembershipChanges = false, clock = Date.now } = {}) {
     if (!["candidate", "production"].includes(environment) || typeof allowProvisioning !== "boolean" ||
         (request !== undefined && typeof request !== "function") ||
         (verifyPrivileged !== null && typeof verifyPrivileged !== "function") ||
         (verifyLicenseChange !== null && typeof verifyLicenseChange !== "function") ||
+        (verifyMemberIdentity !== null && typeof verifyMemberIdentity !== "function") ||
+        typeof allowMembershipChanges !== "boolean" ||
         typeof allowDeviceRegistration !== "boolean" || typeof clock !== "function") throw Error("Invalid workspace store configuration.");
     const send = request || defaultRequest();
 
@@ -470,6 +473,103 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return { changed: true, version: result.data.writeResults[0].updateTime };
     }
 
+    // Internal administrative list, not a public directory or permission grant.
+    async function listMembers(identity, credential) {
+        if (!validIdentity(identity)) throw deviceDenied();
+        identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
+        const row = await readState(identity.workspaceId);
+        if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw deviceDenied();
+        const actor = await policyFor(row.state).authorize(identity, { action: "device.list" });
+        return { version: row.version, members: row.state.memberships.filter(member => actor.role === "owner" ||
+            member.role === "user" || member.subject === actor.subject).map(member => ({ ...member })) };
+    }
+
+    // Trusted membership changes only. The activation path takes the exact
+    // Google subject independently verified by a future identity/consent
+    // provider, not an email address or a claim asserted by a browser.
+    // No invitation sending, public registration, or reactivation here.
+    async function updateMembership(identity, credential, intent, expectedVersion) {
+        if (!allowMembershipChanges || !verifyPrivileged || !validIdentity(identity) || !stamp(expectedVersion) ||
+            !intent || !["member.invite", "member.assignRole", "member.revoke"].includes(intent.action) ||
+            !exact(intent, ["action", "targetSubject", ...(intent.action === "member.assignRole" ? ["role"] : []),
+                ...(intent.action === "member.revoke" ? ["reason"] : [])]) ||
+            !subject(intent.targetSubject) ||
+            (intent.action === "member.assignRole" && !["admin", "user"].includes(intent.role)) ||
+            (intent.action === "member.revoke" && !["departure", "security", "retired", "other"].includes(intent.reason))) throw denied();
+        identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
+        intent = Object.freeze({ ...intent });
+        const row = await readState(identity.workspaceId);
+        if (!row) throw denied();
+        if (row.version !== expectedVersion) throw stale();
+        const { state } = row;
+        const actorDevice = matchDevice(state, identity, credential);
+        if (actorDevice?.status !== "approved") throw deviceDenied();
+        const { action, targetSubject } = intent;
+        const target = state.memberships.find(member => member.subject === targetSubject);
+        const policyIntent = { action, targetSubject, ...(action === "member.assignRole" ? { role: intent.role } : {}) };
+        await policyFor(state).authorize(identity, policyIntent);
+        const time = now();
+        // Removing access must remain possible when a license is inactive.
+        // Promotion, demotion and enrollment are separate from revocation.
+        if (action !== "member.revoke") requireCapacity(state, time, { addedUsers: action === "member.invite" ? 1 : 0 });
+        if (action === "member.invite" && (!verifyMemberIdentity || state.memberships.length >= MAX_MEMBERS)) throw denied();
+        let verified;
+        try {
+            verified = await verifyPrivileged({ identity, actorDeviceId: actorDevice.deviceId, intent, version: expectedVersion });
+        } catch { throw denied(); }
+        if (verified !== true) throw denied();
+        if (action === "member.invite") {
+            // Provider must verify the named individual's accepted enrollment
+            // and bind it to this exact workspace and version. No Google login
+            // alone, client assertion, email match or constant true is enough.
+            let accepted;
+            try { accepted = await verifyMemberIdentity({ identity, actorDeviceId: actorDevice.deviceId,
+                intent, version: expectedVersion }); } catch { throw denied(); }
+            if (!exact(accepted, ["subject"]) || accepted.subject !== targetSubject) throw denied();
+        }
+        const changedAt = now();
+        if (changedAt < time) throw denied();
+        if (action !== "member.revoke") requireCapacity(state, changedAt, { addedUsers: action === "member.invite" ? 1 : 0 });
+        if (action === "member.assignRole" && target.role === intent.role) return { changed: false, version: row.version };
+        let memberships = state.memberships, permissions = state.permissions ?? [], devices = records(state);
+        let revokedDevices = [];
+        if (action === "member.invite") {
+            memberships = [...memberships, { workspaceId: identity.workspaceId, subject: targetSubject, role: "user", status: "active" }];
+            permissions = [...permissions, { subject: targetSubject, grants: [], ceiling: [] }];
+        } else if (action === "member.assignRole") {
+            memberships = memberships.map(member => member.subject === targetSubject ? { ...member, role: intent.role } : member);
+            // Preserve explicitly granted category access, but reset delegation
+            // ceiling on role change. Admin authority comes from current role.
+            permissions = permissions.map(entry => entry.subject === targetSubject ? { ...entry, ceiling: [] } : entry);
+        } else {
+            memberships = memberships.map(member => member.subject === targetSubject ? { ...member, status: "revoked" } : member);
+            permissions = permissions.filter(entry => entry.subject !== targetSubject);
+            const affected = devices.filter(device => device.subject === targetSubject && device.status !== "revoked");
+            if (affected.some(device => changedAt < device.changedAt)) throw denied();
+            revokedDevices = affected.map(device => device.deviceId);
+            devices = devices.map(device => revokedDevices.includes(device.deviceId) ? { ...device, status: "revoked", changedAt } : device);
+        }
+        const next = { ...state, memberships, permissions, devices };
+        await validateState(next, identity.workspaceId);
+        const write = createWrite(path(identity.workspaceId), "state", next);
+        write.currentDocument = { updateTime: row.version };
+        const audit = createWrite("fmr_workspace_member_audit/" + randomUUID(), "event", {
+            schemaVersion: 1, environment, workspaceId: identity.workspaceId, actor: identity.subject,
+            actorDeviceId: actorDevice.deviceId, target: targetSubject, action,
+            before: target ?? null, after: memberships.find(member => member.subject === targetSubject),
+            revokedDevices, ...(action === "member.revoke" ? { reason: intent.reason } : {}),
+            at: new Date(changedAt).toISOString(),
+        });
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, audit] } },
+            ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]);
+        if (!result) throw stale();
+        if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
+            result.data.writeResults.length !== 2 || result.data.writeResults.some(item => !stamp(item?.updateTime))) throw unavailable();
+        return { changed: true, version: result.data.writeResults[0].updateTime, revokedDeviceCount: revokedDevices.length };
+    }
+
     // Trusted operator enrollment only, after independent owner proof and exact
     // Drive metadata/grant verification. Not an HTTP handler or automatic login action.
     // No overwrites, delete, claim release, or cross-environment adoption here.
@@ -504,7 +604,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
-        authorizeLicensedAction, readUserCapacity, updateEntitlements });
+        authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership });
 }
 
 module.exports = { createFirestoreWorkspaceStore };
