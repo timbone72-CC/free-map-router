@@ -13,6 +13,13 @@
         SCOPE_NOT_GRANTED: "Required Google permissions were not granted. Select Reconnect.",
         CREDENTIAL_RECOVERY_REQUIRED: "The shared Google connection needs recovery. Contact the administrator.",
         CREDENTIAL_BUSY: "Google connection is being updated. Check status again.",
+        CLIENT_SECRET_UNAVAILABLE: "FNR could not read its configured Google client credential. Contact the administrator. (CLIENT_SECRET_UNAVAILABLE)",
+        OAUTH_CLIENT_REJECTED: "Google rejected FNR’s OAuth client configuration. Contact the administrator. (OAUTH_CLIENT_REJECTED)",
+        CREDENTIAL_UNAVAILABLE: "FNR could not access or verify its stored Google connection. Contact the administrator. (CREDENTIAL_UNAVAILABLE)",
+        IDENTITY_NOT_VERIFIED: "Google account identity could not be verified. Contact the administrator. (IDENTITY_NOT_VERIFIED)",
+        GOOGLE_RETRY_LATER: "Google temporarily declined the request. Check status later. (GOOGLE_RETRY_LATER)",
+        GOOGLE_UNAVAILABLE: "Google authorization did not complete. Contact the administrator if it persists. (GOOGLE_UNAVAILABLE)",
+        GOOGLE_RESPONSE_INVALID: "Google returned an unexpected authorization response. Contact the administrator. (GOOGLE_RESPONSE_INVALID)",
         AUTH_RATE_LIMIT: "Too many sign-in attempts. Try again later.",
         AUTH_UNAVAILABLE: "Google connection is temporarily unavailable. Check status again.",
         CONNECTED: "Sign-in completed.",
@@ -85,7 +92,8 @@
                     } else if (data?.connected === false) {
                         state = "disconnected"; email = ""; csrf = "";
                     } else throw Error("Invalid connection response");
-                    lastNotice = message;
+                    lastNotice = state === "disconnected" && message === MESSAGES.CONNECTED ?
+                        "Sign-in returned, but the device session was not verified. (SESSION_NOT_VERIFIED)" : message;
                 } catch (error) {
                     state = "unknown"; email = ""; csrf = "";
                     lastNotice = notice(error?.code);
