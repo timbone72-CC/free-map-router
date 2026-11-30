@@ -70,7 +70,7 @@ test("partial startup failure retains its lock; unsupported browser never starts
     await coordinate(options(undefined, storage, { unavailable(message) { assert.match(message, /does not support/); } }));
 });
 function element() {
-    return { hidden: false, disabled: false, inert: false, style: { removeProperty() {} }, listeners: {},
+    return { hidden: false, disabled: false, inert: false, style: { removeProperty(name) { delete this[name]; } }, listeners: {},
         addEventListener(type, fn) { this.listeners[type] = fn; }, appendChild(child) { this.child = child; }, click() { this.clicked = true; } };
 }
 test("actual recovery view loads only recovery dependencies, verifies file and confirmation before replacement", async () => {
@@ -79,12 +79,15 @@ test("actual recovery view loads only recovery dependencies, verifies file and c
     const text = recovery.create(source, { deviceLabel: "A16", now: new Date("2026-11-29T12:00:00Z") });
     const ids = ["fmrStartupPanel", "fmrStartupStatus", "fmrStartupRetry", "fmrLocalBackup", "backupFile", "restoreBackup", "downloadBackup", "fmrDeviceRecoveryChoice", "backupStatus"];
     const nodes = Object.fromEntries(ids.map(id => [id, element()]));
-    const header = element(), main = element(), scripts = [];
+    // Match the actual startup panel's hidden attribute AND inline display:none.
+    nodes.fmrStartupRetry.hidden = true;
+    nodes.fmrStartupRetry.style.display = "none";
+    const header = element(), main = element(), scripts = [], replacements = [];
     let confirmed = false, reloads = 0;
     const root = {
         FMRDeviceRecovery: recovery, localStorage: dest, navigator: { locks },
         location: { hash: "#device-recovery", pathname: "/", search: "", reload() { reloads++; } },
-        history: { replaceState() {} }, confirm: () => confirmed, addEventListener() {}, removeEventListener() {},
+        history: { replaceState(...args) { replacements.push(args); } }, confirm: () => confirmed, addEventListener() {}, removeEventListener() {},
         document: {
             getElementById: id => nodes[id], querySelector: sel => sel === "header" ? header : main,
             querySelectorAll: () => [...DEPENDENCIES, "app.js", "fmr-connection-ui.js"].map(name => ({ dataset: { fmrSrc: name + "?v=1" } })),
@@ -97,6 +100,9 @@ test("actual recovery view loads only recovery dependencies, verifies file and c
     assert.equal(main.inert, true);
     assert.equal([...locks.held][0].mode, "exclusive");
     assert.equal(nodes.fmrStartupPanel.child, nodes.fmrLocalBackup);
+    assert.equal(nodes.fmrStartupRetry.hidden, false);
+    assert.equal(nodes.fmrStartupRetry.style.display, undefined);
+    assert.equal(nodes.fmrStartupRetry.textContent, "Cancel and open app");
     nodes.restoreBackup.listeners.click();
     assert.equal(nodes.backupFile.clicked, true);
     const file = { size: Buffer.byteLength(text), text: async () => text };
@@ -108,7 +114,12 @@ test("actual recovery view loads only recovery dependencies, verifies file and c
     assert.equal(contract.readStops(dest).stops[0].id, "a");
     assert.equal(nodes.restoreBackup.disabled, true);
     assert.match(nodes.backupStatus.textContent, /Restored 1/);
+    assert.equal(nodes.fmrStartupRetry.hidden, false);
+    assert.equal(nodes.fmrStartupRetry.style.display, undefined);
+    assert.equal(nodes.fmrStartupRetry.disabled, false);
+    assert.equal(nodes.fmrStartupRetry.textContent, "Open Field Route Navigator");
     nodes.fmrStartupRetry.onclick();
+    assert.deepEqual(replacements, [[null, "", "/"]]);
     assert.equal(reloads, 1);
 });
 
