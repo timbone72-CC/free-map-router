@@ -30,6 +30,11 @@ function normalizeIntent(value) {
             new Set(value.grants).size !== value.grants.length) throw denied();
         return { action, targetSubject: value.targetSubject, grants: [...value.grants].sort() };
     }
+    if (action === "admin.enrollFactor") {
+        if (!exact(value, ["action", "targetSubject", "deviceId"]) || !validSubject(value.targetSubject) ||
+            !validId(value.deviceId)) throw denied();
+        return { action, targetSubject: value.targetSubject, deviceId: value.deviceId };
+    }
     if (action === "member.invite" || action === "member.revoke" || action === "member.assignRole") {
         const extra = action === "member.revoke" ? ["reason"] : action === "member.assignRole" ? ["role"] : [];
         if (!exact(value, ["action", "targetSubject", ...extra]) || !validSubject(value.targetSubject) ||
@@ -88,7 +93,7 @@ function createPrivilegedProofService({ environment, sessions, workspaceStore, s
         }
         const actor = list?.members?.find(member => member.subject === identity.subject);
         if (list?.version !== version || actor?.status !== "active" || !["owner", "admin"].includes(actor.role) ||
-            (["sharing.setCeiling", "member.assignRole"].includes(intent.action) && actor.role !== "owner")) throw denied();
+            (["sharing.setCeiling", "member.assignRole", "admin.enrollFactor"].includes(intent.action) && actor.role !== "owner")) throw denied();
         const binding = hash(JSON.stringify({ identity, deviceId: credential.deviceId, sessionHash: hash(token), intent, version }));
         return { identity, actorDeviceId: credential.deviceId, intent, version, binding };
     }
