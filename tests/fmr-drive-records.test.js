@@ -7,10 +7,10 @@ const { createCorrectionRecord } = require("../address-corrections.js");
 const contents = JSON.stringify(createCorrectionRecord([], new Date("2026-11-29T12:00:00Z")));
 const metadata = { id: "record", name: DRIVE_CORRECTIONS_NAME, mimeType: "application/json",
     parents: [WORKBOOK_FOLDER_ID], trashed: false, version: "7", size: String(Buffer.byteLength(contents)) };
-function fixture({ folder = {}, pages = [{ files: [metadata] }], media = contents, after = metadata, failure = null } = {}) {
+function fixture({ folder = {}, pages = [{ files: [metadata] }], media = contents, after = metadata, failure = null, fileIds = null } = {}) {
     const calls = [];
     let listCount = 0;
-    const reader = createGovernedDriveReader({ fetchImpl: async (target, options) => {
+    const reader = createGovernedDriveReader({ fileIds, fetchImpl: async (target, options) => {
         const u = new URL(target);
         calls.push(u);
         assert.equal(u.origin, "https://www.googleapis.com");
@@ -213,4 +213,20 @@ test("Firestore reservation stores only allowlisted metadata with conditional wr
     assert.deepEqual(await store.read("corrections"), { version: "1", pending });
     assert.equal(await store.compareAndSet("corrections", "1", null), true);
     assert.deepEqual(await store.read("corrections"), { version: "2", pending: null });
+});
+
+
+test("pinned permanent reads reject absent or substituted records before media access", async () => {
+    const fileIds = { corrections: "record", manualWork: "library" };
+    const good = fixture({ fileIds });
+    assert.deepEqual(await good.read(), { contents });
+    const absent = fixture({ fileIds, pages: [{ files: [] }] });
+    await assert.rejects(absent.read(), { code: "DRIVE_ACCESS_REQUIRED" });
+    const wrong = fixture({ fileIds, pages: [{ files: [{ ...metadata, id: "substitute" }] }] });
+    await assert.rejects(wrong.read(), { code: "DRIVE_RECORD_INVALID" });
+    for (const f of [absent, wrong]) assert.ok(f.calls.every(u => !u.searchParams.has("alt")));
+    for (const ids of [{}, { corrections: "record", manualWork: "record" },
+        { corrections: WORKBOOK_FOLDER_ID, manualWork: "library" }, { corrections: "record/other", manualWork: "library" }]) {
+        assert.throws(() => createGovernedDriveReader({ fileIds: ids }), /file IDs/);
+    }
 });
