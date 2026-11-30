@@ -5,7 +5,7 @@ const { RouteContractError, buildBackendRequest, validateBackendResponse } = req
 const { WorkbookInboxError, MAX_INBOX_BYTES } = require("./workbook-inbox-reader.js");
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
-const { DriveRecordError, createGovernedDriveReader, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
+const { DriveRecordError, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
 const { validateMutation: validateBackupMutation, validateReceipt: validateBackupReceipt } = require("./fmr-rolling-backup.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
@@ -214,7 +214,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                 checkOrigin(request, origin, write);
                 if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact named Drive operation.");
                 const handlers = write ? businessWrites : businessReads;
-                // A read-only candidate never supplies a writer.
+                // Writes require a separately configured exclusive writer.
                 if (!handlers) {
                     if (write && businessReads) throw bad(405, "METHOD_NOT_ALLOWED", "Permanent record saves are not enabled.");
                     throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
@@ -343,6 +343,24 @@ function createConfiguredPermanentReads(env) {
     }) : null;
 }
 
+function createConfiguredPermanentWrites(env, { fetchImpl, createStore = createFirestoreDriveSaveStore } = {}) {
+    const mode = env.FMR_AUTH_PERMANENT_WRITES ?? "disabled";
+    if (mode === "disabled") return null;
+    if (mode !== "exclusive-writer") throw Error("Unknown permanent record write mode.");
+    if (env.FMR_AUTH_PERMANENT_READS !== "read-only") throw Error("Verified permanent record reads are required before writes.");
+    // This is an operator-attested release gate, not proof of quiescence.
+    // Cached legacy clients and other writers must actually be excluded first.
+    if (env.FMR_AUTH_LEGACY_WRITERS_QUIESCED !== "confirmed") throw Error("Exclusive legacy writer isolation must be confirmed.");
+    createConfiguredPermanentReads(env); // Validate identical, distinct pinned IDs before initializing storage.
+    const writer = createGovernedDriveWriter({
+        fetchImpl,
+        store: createStore({ environment: "candidate" }),
+        fileIds: { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID },
+    });
+    // Do not expose internal reconciliation as an HTTP handler.
+    return Object.freeze({ corrections: writer.corrections, manualWork: writer.manualWork });
+}
+
 function createConfiguredCandidateAuth(env = process.env) {
     const mode = env.FMR_AUTH_MODE ?? "legacy";
     if (mode === "legacy") return null;
@@ -355,12 +373,13 @@ function createConfiguredCandidateAuth(env = process.env) {
         throw Error("Candidate requires an explicitly configured replacement credential version.");
     }
     const businessReads = createConfiguredPermanentReads(env);
+    const businessWrites = createConfiguredPermanentWrites(env);
     const vault = createCredentialVault({ environment, clientSecretVersion });
     const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
     const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
     const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
-    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, limitStart: createLoginRateLimit({ environment }) });
+    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, businessWrites, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads, createConfiguredPermanentWrites };
