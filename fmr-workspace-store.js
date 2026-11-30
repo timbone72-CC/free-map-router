@@ -1,6 +1,6 @@
 "use strict";
 
-const { createHash, randomUUID } = require("node:crypto");
+const { createHash, randomUUID, randomBytes, timingSafeEqual } = require("node:crypto");
 const { createWorkspaceAccess, FILE_KINDS } = require("./fmr-workspace-access.js");
 const { createWorkspaceRolePolicy, GRANTS } = require("./fmr-workspace-role-policy.js");
 
@@ -8,6 +8,16 @@ const ROOT = "projects/free-map-router/databases/fmr-auth/documents";
 const BASE = "https://firestore.googleapis.com/v1/" + ROOT;
 const MAX_BYTES = 128 * 1024;
 const MAX_MEMBERS = 100; // Storage bound, not a licensed seat allowance.
+const MAX_DEVICE_RECORDS = 256; // Technical bound, not a licensed allowance.
+const MAX_PENDING_PER_SUBJECT = 5;
+const PENDING_MS = 24 * 60 * 60 * 1000;
+const deviceKey = value => typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+const deviceSecret = value => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+const deviceDigest = value => createHash("sha256").update(value, "utf8").digest("hex");
+const validLabel = value => typeof value === "string" && value.length >= 1 && value.length <= 80 &&
+    value === value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+const deviceDenied = () => Object.assign(Error("Device action is not authorized."), { code: "DEVICE_DENIED" });
+const deviceLimit = () => Object.assign(Error("Device allowance or registration capacity reached."), { code: "DEVICE_LIMIT" });
 const id = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const subject = value => typeof value === "string" && value.length > 0 && value.length <= 255 &&
     value.trim() === value && !/[\x00-\x20\x7f]/.test(value);
@@ -29,10 +39,11 @@ const denied = () => Object.assign(Error("Permission change is not authorized.")
 const stale = () => Object.assign(Error("Workspace permissions changed. Reload before editing."), { code: "WORKSPACE_POLICY_STALE" });
 
 function createFirestoreWorkspaceStore({ environment, request, allowProvisioning = false,
-    verifyPrivileged = null } = {}) {
+    verifyPrivileged = null, allowDeviceRegistration = false, clock = Date.now } = {}) {
     if (!["candidate", "production"].includes(environment) || typeof allowProvisioning !== "boolean" ||
         (request !== undefined && typeof request !== "function") ||
-        (verifyPrivileged !== null && typeof verifyPrivileged !== "function")) throw Error("Invalid workspace store configuration.");
+        (verifyPrivileged !== null && typeof verifyPrivileged !== "function") ||
+        typeof allowDeviceRegistration !== "boolean" || typeof clock !== "function") throw Error("Invalid workspace store configuration.");
     const send = request || defaultRequest();
 
     function path(workspaceId) {
@@ -57,8 +68,8 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     }
 
     async function validateState(state, workspaceId) {
-        if (!(exact(state, ["workspace", "memberships", "resources"]) ||
-            exact(state, ["workspace", "memberships", "resources", "permissions"])) ||
+        if (!exact(state, ["workspace", "memberships", "resources",
+            ...["permissions", "devices", "deviceAllowance"].filter(key => state && Object.hasOwn(state, key))]) ||
             !exact(state.workspace, ["schemaVersion", "environment", "workspaceId", "ownerSubject", "status"]) ||
             state.workspace.schemaVersion !== 1 || state.workspace.environment !== environment ||
             state.workspace.workspaceId !== workspaceId || !subject(state.workspace.ownerSubject) ||
@@ -83,6 +94,22 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
                 if (!exact(row, ["subject", "grants", "ceiling"]) || !seen.has(row.subject) ||
                     assigned.has(row.subject) || !validGrants(row.grants) || !validGrants(row.ceiling)) throw unavailable();
                 assigned.add(row.subject);
+            }
+        }
+        if (Object.hasOwn(state, "deviceAllowance") && (!Number.isSafeInteger(state.deviceAllowance) ||
+            state.deviceAllowance < 0 || state.deviceAllowance > MAX_DEVICE_RECORDS)) throw unavailable();
+        if (Object.hasOwn(state, "devices")) {
+            if (!Array.isArray(state.devices) || state.devices.length > MAX_DEVICE_RECORDS) throw unavailable();
+            const ids = new Set(), digests = new Set();
+            for (const device of state.devices) {
+                if (!exact(device, ["deviceId", "subject", "label", "status", "credentialHash", "createdAt", "changedAt"]) ||
+                    !deviceKey(device.deviceId) || ids.has(device.deviceId) || !seen.has(device.subject) ||
+                    !validLabel(device.label) || !["pending", "approved", "revoked"].includes(device.status) ||
+                    typeof device.credentialHash !== "string" || !/^[a-f0-9]{64}$/.test(device.credentialHash) ||
+                    digests.has(device.credentialHash) || !Number.isSafeInteger(device.createdAt) ||
+                    !Number.isSafeInteger(device.changedAt) || device.createdAt < 0 || device.changedAt < device.createdAt) throw unavailable();
+                ids.add(device.deviceId);
+                digests.add(device.credentialHash);
             }
         }
         // Use the same strict resource validator as the access resolver.
@@ -230,6 +257,139 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return { changed: true, version: result.data.writeResults[0].updateTime };
     }
 
+    const records = state => state.devices ?? [];
+    function now() {
+        const time = clock();
+        if (!Number.isSafeInteger(time) || time < 0 || time > 8640000000000000) throw unavailable();
+        return time;
+    }
+
+    function matchDevice(state, identity, credential) {
+        if (!exact(credential, ["deviceId", "secret"]) || !deviceKey(credential.deviceId) ||
+            !deviceSecret(credential.secret) || state.workspace.status !== "active" ||
+            !state.memberships.some(member => member.subject === identity.subject && member.status === "active")) return null;
+        const device = records(state).find(row => row.deviceId === credential.deviceId && row.subject === identity.subject);
+        if (!device || !timingSafeEqual(Buffer.from(device.credentialHash, "hex"),
+            Buffer.from(deviceDigest(credential.secret), "hex"))) return null;
+        return device;
+    }
+
+    function deviceView(device) {
+        const { deviceId, subject, label, status, createdAt, changedAt } = device;
+        return { deviceId, subject, label, status, createdAt, changedAt };
+    }
+
+    // Used by future session authentication. Credential and membership are
+    // checked again each time; never interpret a label or ID as proof.
+    async function authenticateDevice(identity, credential) {
+        if (!validIdentity(identity)) throw deviceDenied();
+        const row = await readState(identity.workspaceId);
+        if (!row) return null;
+        const device = matchDevice(row.state, identity, credential);
+        return device?.status === "approved" ? Object.freeze(deviceView(device)) : null;
+    }
+
+    async function commitDeviceChange(identity, row, nextDevices, event) {
+        const next = { ...row.state, devices: nextDevices };
+        await validateState(next, identity.workspaceId);
+        const write = createWrite(path(identity.workspaceId), "state", next);
+        write.currentDocument = { updateTime: row.version };
+        const audit = createWrite("fmr_workspace_device_audit/" + randomUUID(), "event", {
+            schemaVersion: 1, environment, workspaceId: identity.workspaceId, actor: identity.subject,
+            ...event, at: new Date(now()).toISOString(),
+        });
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, audit] } },
+            ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]);
+        if (!result) throw stale();
+        if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
+            result.data.writeResults.length !== 2 || result.data.writeResults.some(item => !stamp(item?.updateTime))) throw unavailable();
+        return result.data.writeResults[0].updateTime;
+    }
+
+    // Only a server-authenticated active member may request a pending
+    // installation. No approval, business access or slot reservation occurs.
+    // Return the random secret exactly once, over a future protected channel.
+    async function registerPendingDevice(identity, label) {
+        if (!allowDeviceRegistration || !validIdentity(identity) || !validLabel(label)) throw deviceDenied();
+        identity = Object.freeze({ ...identity });
+        const row = await readState(identity.workspaceId);
+        if (!row || row.state.workspace.status !== "active" ||
+            !row.state.memberships.some(member => member.subject === identity.subject && member.status === "active")) throw deviceDenied();
+        const time = now();
+        const all = records(row.state);
+        // Retain expired/revoked IDs; expiration is not a license release or reapproval.
+        if (all.length >= MAX_DEVICE_RECORDS || all.filter(device => device.subject === identity.subject &&
+            device.status === "pending" && time >= device.createdAt && time - device.createdAt < PENDING_MS).length >= MAX_PENDING_PER_SUBJECT) throw deviceLimit();
+        const secret = randomBytes(32).toString("base64url");
+        const device = { deviceId: randomUUID(), subject: identity.subject, label, status: "pending",
+            credentialHash: deviceDigest(secret), createdAt: time, changedAt: time };
+        const version = await commitDeviceChange(identity, row, [...all, device],
+            { action: "device.register", target: identity.subject, deviceId: device.deviceId, reason: "registration" });
+        return { device: deviceView(device), secret, version };
+    }
+
+    async function listDevices(identity, credential) {
+        if (!validIdentity(identity)) throw deviceDenied();
+        const row = await readState(identity.workspaceId);
+        if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw deviceDenied();
+        const actor = await policyFor(row.state).authorize(identity, { action: "device.list" });
+        const allowedSubjects = new Set(row.state.memberships.filter(member => actor.role === "owner" ||
+            member.role === "user" || member.subject === identity.subject).map(member => member.subject));
+        return { version: row.version, devices: records(row.state).filter(device => allowedSubjects.has(device.subject))
+            .map(device => ({ ...deviceView(device), current: device.deviceId === credential.deviceId })) };
+    }
+
+    // Fresh independent proof must be bound to the authenticated approving
+    // device, exact action/target/replacement/reason and observed version.
+    // A pending device cannot approve itself, including under the same subject.
+    async function updateDevice(identity, credential, intent, expectedVersion) {
+        if (!allowDeviceRegistration || !verifyPrivileged || !validIdentity(identity) || !stamp(expectedVersion) ||
+            !intent || !["device.approve", "device.revoke", "device.replace"].includes(intent.action) ||
+            !exact(intent, ["action", "deviceId", "reason", ...(intent.action === "device.replace" ? ["replacementId"] : [])]) ||
+            !deviceKey(intent.deviceId) || (intent.action === "device.replace" && !deviceKey(intent.replacementId)) ||
+            !["new", "lost", "stolen", "broken", "reset", "retired", "other"].includes(intent.reason)) throw deviceDenied();
+        identity = Object.freeze({ ...identity });
+        credential = Object.freeze({ ...credential });
+        intent = Object.freeze({ ...intent });
+        const row = await readState(identity.workspaceId);
+        if (!row) throw deviceDenied();
+        if (row.version !== expectedVersion) throw stale();
+        const { state } = row;
+        const actorDevice = matchDevice(state, identity, credential);
+        if (actorDevice?.status !== "approved") throw deviceDenied();
+        const all = records(state);
+        const target = all.find(device => device.deviceId === intent.deviceId);
+        const replacement = intent.action === "device.replace" ? all.find(device => device.deviceId === intent.replacementId) : null;
+        if (!target || target.deviceId === actorDevice.deviceId || target.status === "revoked" ||
+            (intent.action === "device.approve" && target.status !== "pending") ||
+            (intent.action === "device.replace" && (target.status !== "approved" || !replacement ||
+                replacement.deviceId === actorDevice.deviceId || replacement.subject !== target.subject ||
+                replacement.status !== "pending"))) throw deviceDenied();
+        await policyFor(state).authorize(identity, { action: intent.action, targetSubject: target.subject });
+        const time = now();
+        const pending = intent.action === "device.approve" ? target : replacement;
+        if (pending && (time < pending.createdAt || time - pending.createdAt >= PENDING_MS)) throw deviceDenied();
+        if (intent.action !== "device.revoke") {
+            // No implicit allowance. Future trusted entitlement configuration
+            // is stored in this same document so capacity and change are atomic.
+            const count = all.filter(device => device.status === "approved").length;
+            const nextCount = count + (intent.action === "device.approve" ? 1 : 0);
+            if (!Number.isSafeInteger(state.deviceAllowance) || nextCount > state.deviceAllowance) throw deviceLimit();
+        }
+        let verified;
+        try { verified = await verifyPrivileged({ identity, actorDeviceId: actorDevice.deviceId, intent, version: expectedVersion }); }
+        catch { throw deviceDenied(); }
+        if (verified !== true) throw deviceDenied();
+        const next = all.map(device => device.deviceId === target.deviceId ?
+            { ...device, status: intent.action === "device.approve" ? "approved" : "revoked", changedAt: time } :
+            replacement && device.deviceId === replacement.deviceId ? { ...device, status: "approved", changedAt: time } : device);
+        const version = await commitDeviceChange(identity, row, next, {
+            action: intent.action, actorDeviceId: actorDevice.deviceId, target: target.subject,
+            deviceId: target.deviceId, ...(replacement ? { replacementId: replacement.deviceId } : {}), reason: intent.reason,
+        });
+        return { changed: true, version };
+    }
+
     // Trusted operator enrollment only, after independent owner proof and exact
     // Drive metadata/grant verification. Not an HTTP handler or automatic login action.
     // No overwrites, delete, claim release, or cross-environment adoption here.
@@ -263,7 +423,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     }
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
-        readPermissionSettings, updatePermissionSettings });
+        readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice });
 }
 
 module.exports = { createFirestoreWorkspaceStore };
