@@ -749,3 +749,98 @@ test("configured route providers independently gate billable optimization and pi
     assert.equal(optimized, 1);
     assert.equal((await optimizer.post("/api/drive/route-order", {}, optimizeHeaders)).body.code, "CANDIDATE_DATA_DISABLED");
 });
+
+test("configured workbook writer sends gigs first, verifies both files and blocks ambiguous retries", async t => {
+    const { createConfiguredHandoffOperations } = require("../fmr-auth-http.js");
+    const { buildGigHandoff } = require("../gig-handoff.js");
+    const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_ROUTE_ORDER_NAME } = require("../google-drive.js");
+    const { DRIVE_GIG_HANDOFF_NAME } = require("../gig-handoff.js");
+    const prior = "2026-11-29T12:00:00.000Z", now = "2026-11-30T12:00:00.000Z";
+    const route = updatedAt => ({ app: "free-map-router", routeOrderVersion: 2, routeScope: "active_day",
+        target: "InspectorADE Repeat Job Predictor - LIVE", updatedAt, routeSlot: "google",
+        optimizationStatus: "not_optimized", sourceUpdatedAt: null,
+        routePlan: { planId: "plan-a", planRevision: 1, dayId: "day-a", dayRevision: 1, dayNumber: 1, dayCount: 1, routeDate: "2026-11-30" },
+        stops: [{ stopNumber: 1, address: "100 Main St", orderIds: [], gigIds: ["GIG-A"] }] });
+    const gig = updatedAt => buildGigHandoff([{ id: "GIG-A", stopId: "a", source: "HNP", updatedAt }], [{ id: "a", address: "100 Main St" }], updatedAt);
+    const config = { FMR_AUTH_WORKBOOK_HANDOFF: "exclusive-writer", FMR_AUTH_LEGACY_WRITERS_QUIESCED: "confirmed",
+        FMR_AUTH_WORKBOOK_INBOX: "read-only", FMR_AUTH_PERMANENT_READS: "read-only",
+        FMR_AUTH_CORRECTIONS_FILE_ID: "corrections", FMR_AUTH_MANUAL_WORK_FILE_ID: "library",
+        FMR_AUTH_WORKBOOK_INBOX_FILE_ID: "inbox", FMR_AUTH_ROUTE_ORDER_FILE_ID: "route-file", FMR_AUTH_GIG_HANDOFF_FILE_ID: "gig-file" };
+    const records = [
+        { id: "route-file", name: DRIVE_ROUTE_ORDER_NAME, contents: JSON.stringify(route(prior)), version: 1 },
+        { id: "gig-file", name: DRIVE_GIG_HANDOFF_NAME, contents: JSON.stringify(gig(prior)), version: 1 },
+    ];
+    let row = null, version = 0, storeCalls = 0, loseRoute = false;
+    const writes = [];
+    const store = {
+        async read(key) { assert.equal(key, "handoff"); return structuredClone(row); },
+        async compareAndSet(key, expected, pending) {
+            assert.equal(key, "handoff");
+            if ((row?.version ?? null) !== expected) return false;
+            row = { version: String(++version), pending: structuredClone(pending) };
+            return true;
+        },
+    };
+    const meta = file => ({ id: file.id, name: file.name, mimeType: "application/json",
+        parents: [WORKBOOK_FOLDER_ID], trashed: false, version: String(file.version), size: String(Buffer.byteLength(file.contents)) });
+    const deps = { createStore: options => {
+        assert.deepEqual(options, { environment: "candidate" });
+        storeCalls++;
+        return store;
+    }, fetchImpl: async (target, options) => {
+        const url = new URL(target);
+        assert.equal(url.origin, "https://www.googleapis.com");
+        assert.equal(options.headers.authorization, "Bearer not-browser-access");
+        assert.equal(options.redirect, "error");
+        if (url.pathname === "/drive/v3/files/" + WORKBOOK_FOLDER_ID) return Response.json({
+            id: WORKBOOK_FOLDER_ID, name: DRIVE_FOLDER_NAME, mimeType: "application/vnd.google-apps.folder", trashed: false,
+        });
+        if (url.pathname === "/drive/v3/files") return Response.json({ files: records.filter(file =>
+            url.searchParams.get("q") === "name = '" + file.name + "' and '" + WORKBOOK_FOLDER_ID + "' in parents and trashed = false").map(meta) });
+        const file = records.find(r => url.pathname.endsWith("/" + r.id));
+        assert.ok(file);
+        if (options.method === "PATCH") {
+            assert.equal(url.pathname, "/upload/drive/v3/files/" + file.id);
+            assert.equal(row.pending.fileId, file.id);
+            writes.push(file.id);
+            file.contents = options.body;
+            file.version++;
+            if (loseRoute && file.id === "route-file") throw Error("fixture lost route response");
+            return Response.json(meta(file));
+        }
+        assert.equal(options.method, "GET");
+        return url.searchParams.get("alt") === "media" ? new Response(file.contents) : Response.json(meta(file));
+    } };
+    assert.equal(createConfiguredHandoffOperations({}, deps), null);
+    assert.throws(() => createConfiguredHandoffOperations({ ...config, FMR_AUTH_WORKBOOK_HANDOFF: "enabled" }, deps), /mode/);
+    assert.throws(() => createConfiguredHandoffOperations({ ...config, FMR_AUTH_LEGACY_WRITERS_QUIESCED: "false" }, deps), /isolation/);
+    assert.throws(() => createConfiguredHandoffOperations({ ...config, FMR_AUTH_WORKBOOK_INBOX: "disabled" }, deps), /read configuration/);
+    assert.throws(() => createConfiguredHandoffOperations({ ...config, FMR_AUTH_ROUTE_ORDER_FILE_ID: "inbox" }, deps), /distinct/);
+    assert.equal(storeCalls, 0);
+    const writer = createConfiguredHandoffOperations(config, deps);
+    assert.deepEqual(Object.keys(writer), ["routeOrder", "gigHandoff"]);
+    const f = await fixture(t, null, null, null, writer);
+    const cookie = (await f.finish(await f.start())).headers["set-cookie"][1].split(";")[0];
+    const status = await f.request("/auth/status", { headers: { cookie } });
+    const headers = { cookie, "x-fmr-csrf": status.body.csrfToken };
+    const path = "/api/drive/route-order", gigPath = "/api/drive/gig-handoff";
+    const payload = { routeOrder: route(now), gigHandoff: gig(now) };
+    assert.equal((await f.post(path, payload, { cookie })).body.code, "CSRF_REQUIRED");
+    assert.equal((await f.post(path, { ...payload, gigHandoff: null }, headers)).body.code, "HANDOFF_INVALID");
+    assert.deepEqual(writes, []);
+    const sent = await f.post(path, payload, headers);
+    assert.deepEqual(sent.body, { ok: true, updatedAt: now, routeOrderSaved: true, gigHandoffSaved: true });
+    assert.deepEqual(writes, ["gig-file", "route-file"]);
+    assert.deepEqual(JSON.parse(records[0].contents), payload.routeOrder);
+    assert.deepEqual(JSON.parse(records[1].contents), payload.gigHandoff);
+    assert.equal(row.pending, null);
+    const later = "2026-11-30T13:00:00.000Z";
+    loseRoute = true;
+    const next = { routeOrder: route(later), gigHandoff: gig(later) };
+    assert.equal((await f.post(path, next, headers)).body.code, "HANDOFF_PARTIAL");
+    assert.equal(row.pending.fileId, "route-file");
+    assert.equal((await f.post(gigPath, next.gigHandoff, headers)).body.code, "DRIVE_SAVE_RECOVERY_REQUIRED");
+    assert.deepEqual(writes, ["gig-file", "route-file", "gig-file", "route-file"]);
+    assert.equal((await f.post("/api/drive/reconcile", {}, headers)).status, 404);
+    assert.equal((await f.post("/api/drive/backup", {}, headers)).body.code, "CANDIDATE_DATA_DISABLED");
+});
