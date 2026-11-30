@@ -435,8 +435,8 @@ test("configured candidate denies live handoff sends", async t => {
 });
 
 
-test("rolling backup HTTP operations use verified session and actual revision coordinator, including exact route clear", async t => {
-    const { createRollingBackupCoordinator } = require("../fmr-rolling-backup.js");
+test("configured rolling backup HTTP operations use verified session and actual revision coordinator, including exact route clear", async t => {
+    const { createConfiguredBackupCoordinator, createConfiguredBackupOperations } = require("../fmr-auth-http.js");
     const { createBackup } = require("../backup.js");
     const { normalizeStopList, normalizeHome } = require("../contract.js");
     const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_BACKUP_NAME } = require("../google-drive.js");
@@ -458,7 +458,16 @@ test("rolling backup HTTP operations use verified session and actual revision co
     };
     const meta = () => ({ id: "backup-file", name: DRIVE_BACKUP_NAME, mimeType: "application/json",
         parents: [WORKBOOK_FOLDER_ID], trashed: false, version: String(fileVersion), size: String(Buffer.byteLength(contents)) });
-    const coordinator = createRollingBackupCoordinator({ fileId: "backup-file", store,
+    const config = { FMR_AUTH_ROLLING_BACKUP: "exclusive-writer", FMR_AUTH_LEGACY_WRITERS_QUIESCED: "confirmed",
+        FMR_AUTH_BACKUP_FILE_ID: "backup-file", FMR_AUTH_CORRECTIONS_FILE_ID: "corrections",
+        FMR_AUTH_MANUAL_WORK_FILE_ID: "library", FMR_AUTH_WORKBOOK_INBOX_FILE_ID: "inbox",
+        FMR_AUTH_ROUTE_ORDER_FILE_ID: "route-file", FMR_AUTH_GIG_HANDOFF_FILE_ID: "gig-file" };
+    let storeCalls = 0;
+    const deps = { createStore: options => {
+            assert.deepEqual(options, { environment: "candidate" });
+            storeCalls++;
+            return store;
+        },
         fetchImpl: async (url, options) => {
             reads++;
             assert.equal(options.headers.authorization, "Bearer not-browser-access");
@@ -478,9 +487,20 @@ test("rolling backup HTTP operations use verified session and actual revision co
             }
             return u.searchParams.get("alt") === "media" ? new Response(contents) : Response.json(meta());
         },
-    });
-    await coordinator.initialize("not-browser-access", { confirmedQuiescent: true });
-    const f = await fixture(t, null, null, null, null, coordinator);
+    };
+    assert.equal(createConfiguredBackupOperations({}, deps), null);
+    assert.throws(() => createConfiguredBackupOperations({ ...config, FMR_AUTH_ROLLING_BACKUP: "enabled" }, deps), /mode/);
+    assert.throws(() => createConfiguredBackupOperations({ ...config, FMR_AUTH_LEGACY_WRITERS_QUIESCED: "false" }, deps), /isolation/);
+    for (const fileId of [undefined, WORKBOOK_FOLDER_ID, "corrections", "library", "inbox", "route-file", "gig-file", "bad/id"]) {
+        assert.throws(() => createConfiguredBackupOperations({ ...config, FMR_AUTH_BACKUP_FILE_ID: fileId }, deps), /file ID/);
+    }
+    assert.equal(storeCalls, 0);
+    const operations = createConfiguredBackupOperations(config, deps);
+    assert.deepEqual(Object.keys(operations), ["read", "save", "clear"]);
+    assert.equal(storeCalls, 1);
+    assert.equal(reads, 0);
+    assert.equal(row, null);
+    const f = await fixture(t, null, null, null, null, operations);
     const path = "/api/drive/backup", clearPath = path + "/clear";
     const input = { expectedRevision: 1, operationId: op(1), deviceLabel: "Laptop", backup };
     const before = reads;
@@ -501,6 +521,14 @@ test("rolling backup HTTP operations use verified session and actual revision co
     assert.equal((await f.post(path + "/reconcile", {}, headers)).status, 404);
     assert.equal(reads, before);
     assert.equal(writes, 0);
+    const uninitialized = await f.request(path, { headers });
+    assert.equal(uninitialized.status, 409);
+    assert.equal((await f.post(path, input, headers)).status, 409);
+    assert.equal(reads, before);
+    assert.equal(writes, 0);
+    const coordinator = createConfiguredBackupCoordinator(config, deps);
+    await coordinator.initialize("not-browser-access", { confirmedQuiescent: true });
+    assert.equal(storeCalls, 2);
     const first = await f.request(path, { headers });
     assert.equal(first.body.revision, 1);
     assert.equal(first.headers["cache-control"], "no-store");
