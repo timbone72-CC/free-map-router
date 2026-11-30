@@ -56,7 +56,7 @@ function metadataValid(file, type) {
 
 // The caller supplies the server-owned user grant. No caller-selected folder,
 // file ID, URL, arbitrary query or write method is accepted.
-function createTransport({ fetchImpl = globalThis.fetch, types = TYPES } = {}) {
+function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds = null } = {}) {
     if (typeof fetchImpl !== "function") throw Error("Drive transport unavailable.");
     async function read(kind, token) {
         if (!Object.hasOwn(types, kind)) throw Error("Unknown governed Drive record.");
@@ -106,7 +106,11 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES } = {}) {
             seen.add(pageToken);
         }
         if (!finished) throw incomplete();
-        if (!selected) return { contents: null, file: null };
+        if (!selected) {
+            if (fileIds) throw accessRequired();
+            return { contents: null, file: null };
+        }
+        if (fileIds && selected.id !== fileIds[kind]) throw invalid();
         if (Number(selected.size) > MAX_BYTES) throw tooLarge();
         const contents = await get(urlFor(selected.id, { alt: "media" }), MAX_BYTES, false);
         const after = await get(urlFor(selected.id, { fields: FIELDS }));
@@ -134,8 +138,19 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES } = {}) {
     return Object.freeze({ read, update });
 }
 
-function createGovernedDriveReader(options) {
-    const transport = createTransport(options);
+function createGovernedDriveReader({ fetchImpl, fileIds = null } = {}) {
+    // Live connections pin both existing identities. Fixture and legacy callers
+    // that omit pins retain the original unique-name read behavior.
+    if (fileIds !== null) {
+        if (!fileIds || Object.keys(fileIds).length !== 2 ||
+            !Object.keys(TYPES).every(kind => typeof fileIds[kind] === "string" &&
+                /^[A-Za-z0-9_-]{1,256}$/.test(fileIds[kind]) && fileIds[kind] !== WORKBOOK_FOLDER_ID) ||
+            fileIds.corrections === fileIds.manualWork) {
+            throw Error("Verified distinct permanent record file IDs are required.");
+        }
+        fileIds = Object.freeze({ ...fileIds });
+    }
+    const transport = createTransport({ fetchImpl, fileIds });
     const read = async (kind, token) => ({ contents: (await transport.read(kind, token)).contents });
     return Object.freeze({ corrections: token => read("corrections", token), manualWork: token => read("manualWork", token) });
 }

@@ -5,7 +5,7 @@ const { RouteContractError, buildBackendRequest, validateBackendResponse } = req
 const { WorkbookInboxError, MAX_INBOX_BYTES } = require("./workbook-inbox-reader.js");
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
 const { parseAddressInbox } = require("./inbox.js");
-const { DriveRecordError, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
+const { DriveRecordError, createGovernedDriveReader, validateHandoff, MAX_BYTES: DRIVE_MAX_BYTES } = require("./fmr-drive-records.js");
 const { validateMutation: validateBackupMutation, validateReceipt: validateBackupReceipt } = require("./fmr-rolling-backup.js");
 const { ORIGINS, OAuthError, createGoogleAuthorization, createCredentialVault } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
@@ -138,8 +138,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
     if (handoffOperations && (typeof handoffOperations.routeOrder !== "function" || typeof handoffOperations.gigHandoff !== "function")) throw Error("Handoff operations are incomplete.");
     if (backupOperations && ["read","save","clear"].some(name => typeof backupOperations[name] !== "function")) throw Error("Rolling backup operations are incomplete.");
     return async function handle(request, response, url) {
-        // Candidate business reads require an explicitly supplied isolated provider.
-        // Configured Cloud Run candidates do not receive one yet; no live fallback.
+        // Providers are supplied by trusted server configuration only; no live fallback.
         const callback = url.pathname === "/auth/callback";
         const browserCallback = callback && request.method === "GET" && String(request.headers.accept ?? "").includes("text/html");
         let consumed = false;
@@ -215,7 +214,7 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
                 checkOrigin(request, origin, write);
                 if (request.url !== url.pathname) throw bad(400, "INVALID_REQUEST", "Use the exact named Drive operation.");
                 const handlers = write ? businessWrites : businessReads;
-                // The configured candidate supplies neither live reader nor writer.
+                // A read-only candidate never supplies a writer.
                 if (!handlers) {
                     if (write && businessReads) throw bad(405, "METHOD_NOT_ALLOWED", "Permanent record saves are not enabled.");
                     throw bad(403, "CANDIDATE_DATA_DISABLED", "Business operations are not enabled on this candidate.");
@@ -335,6 +334,15 @@ function createAuthHttpHandler({ origin, login, sessions, grants, limitStart, bu
     };
 }
 
+function createConfiguredPermanentReads(env) {
+    // Default remains data-disabled. Only trusted configuration can enable reads.
+    const permanentReads = env.FMR_AUTH_PERMANENT_READS ?? "disabled";
+    if (!["disabled", "read-only"].includes(permanentReads)) throw Error("Unknown permanent record read mode.");
+    return permanentReads === "read-only" ? createGovernedDriveReader({
+        fileIds: { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID },
+    }) : null;
+}
+
 function createConfiguredCandidateAuth(env = process.env) {
     const mode = env.FMR_AUTH_MODE ?? "legacy";
     if (mode === "legacy") return null;
@@ -346,12 +354,13 @@ function createConfiguredCandidateAuth(env = process.env) {
     if (!allowedEmail || typeof clientSecretVersion !== "string" || !/^[1-9][0-9]{0,19}$/.test(clientSecretVersion) || clientSecretVersion === "1") {
         throw Error("Candidate requires an explicitly configured replacement credential version.");
     }
+    const businessReads = createConfiguredPermanentReads(env);
     const vault = createCredentialVault({ environment, clientSecretVersion });
     const authorization = createGoogleAuthorization({ environment, allowedEmail, readClientSecret: () => vault.readClientSecret() });
     const grants = createGrantCoordinator({ store: createFirestoreGrantStore({ environment }), vault, authorization, allowedEmail });
     const login = createLoginTransactions({ store: createFirestoreLoginStore({ environment }), authorization });
     const sessions = createSessionService({ store: createFirestoreSessionStore({ environment }), allowedEmail });
-    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, limitStart: createLoginRateLimit({ environment }) });
+    return createAuthHttpHandler({ origin: ORIGINS.candidate, login, sessions, grants, businessReads, limitStart: createLoginRateLimit({ environment }) });
 }
 
-module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth };
+module.exports = { AUTH_MAX_BYTES, AUTH_WINDOW_MS, AUTH_START_LIMIT, createLoginRateLimit, createAuthHttpHandler, createConfiguredCandidateAuth, createConfiguredPermanentReads };
