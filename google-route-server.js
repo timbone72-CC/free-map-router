@@ -440,7 +440,26 @@ function createRequestHandler({
 }
 
 function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
-    const candidateAuth = createConfiguredCandidateAuth();
+    const candidateAuth = createConfiguredCandidateAuth(process.env, {
+        optimize: async input => {
+            try { return await callGoogleOptimizeTours(input); }
+            catch (error) {
+                // Retain the existing error code/status without returning raw
+                // upstream provider error detail through the session endpoint.
+                if (error instanceof HttpError) {
+                    const messages = {
+                        GOOGLE_GEOCODE_FAILED: "Google address lookup failed.",
+                        ADDRESS_NOT_FOUND: "Google could not locate an address in this route.",
+                        INVALID_GEOCODE_RESULT: "Google returned an invalid address location.",
+                        GOOGLE_ROUTE_FAILED: "Google Route Optimization could not complete the route.",
+                    };
+                    if (Object.hasOwn(messages, error.code)) throw new GoogleRouteProviderError(error.code, messages[error.code], error.statusCode);
+                }
+                throw error;
+            }
+        },
+        readInbox: readWorkbookInbox,
+    });
     const allowedOrigin = String(process.env.FMR_ALLOWED_ORIGIN ?? "").trim();
     if (!candidateAuth && !allowedOrigin) {
         throw new Error("FMR_ALLOWED_ORIGIN is required.");
