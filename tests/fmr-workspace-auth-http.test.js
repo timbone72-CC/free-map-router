@@ -11,10 +11,10 @@ const device = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "a".r
 const login = "A".repeat(43), proof = "B".repeat(42) + "A", session = "C".repeat(43);
 const csrf = "c".repeat(64), expiresAt = 1800000000000;
 const proofCookie = "__Host-fmr-workspace-proof=" + proof, sessionCookie = "__Host-fmr-workspace-session=" + session;
-function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null } = {}) {
+function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null, enrollment = null } = {}) {
     const calls = [];
     const handler = createWorkspaceAuthHttpHandler({
-        environment: "candidate", sourceKey: source, management,
+        environment: "candidate", sourceKey: source, management, enrollment,
         rateLimiter: {
             async consumeSource(lane, key) { calls.push(["source", lane, key]); await consumeSource?.(lane, key); },
             async consumeActor(lane, actor) { calls.push(["actor", lane, actor]); await consumeActor?.(lane, actor); },
@@ -153,4 +153,35 @@ test("admin enrollment finish takes identity proof only from protected cookie an
     assert.equal(calls[0].context.loginProof, proof);
     assert.deepEqual(calls[0].context.actor, who);
     assert.deepEqual(f.calls.filter(c => ["source", "actor"].includes(c[0])).map(c => c[1]), Array(4).fill("enrollment"));
+});
+
+test("enrollment HTTP is disabled by default; valid identity cookie required without business session", async () => {
+    const path = "/workspace-auth/device/register";
+    const absent = fixture();
+    assert.equal((await absent.send(path)).status, 404);
+    const calls = [];
+    const f = fixture({ enrollment: { async handle(path, context) { calls.push({ path, context }); return { device: { status: "pending" }, secret: "fixture" }; } } });
+    assert.equal((await f.send(path, { body: '{"label":"Phone"}' })).status, 401);
+    assert.equal(calls.length, 0);
+    const result = await f.send(path, { headers: { cookie: proofCookie }, body: '{"label":"Phone"}' });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers["cache-control"], "no-store");
+    assert.equal(result.headers["set-cookie"], undefined);
+    assert.deepEqual(calls[0].context, { actor: who, credential: null, loginProof: proof, input: { label: "Phone" } });
+    assert.ok(!f.calls.some(c => ["authenticate", "issue"].includes(c[0])));
+});
+test("restricted recovery and code delivery require verified identity, device headers and separate rate lanes", async () => {
+    const calls = [];
+    const f = fixture({ enrollment: { async handle(path, context) { calls.push({ path, context }); return { acknowledgmentRequired: true }; } } });
+    for (const [path, lane] of [["/workspace-auth/owner/recovery/finish", "recovery"], ["/workspace-auth/owner/codes/finish", "delivery"]]) {
+        const result = await f.send(path, { headers: { cookie: proofCookie }, body: '{"version":"fixture"}' });
+        assert.equal(result.status, 200);
+        assert.equal(result.headers["cache-control"], "no-store");
+        assert.deepEqual(calls.at(-1).context.credential, device);
+        assert.equal(f.calls.filter(c => c[0] === "actor").at(-1)[1], lane);
+        assert.equal((await f.send(path, { headers: { cookie: proofCookie, "x-fmr-device-secret": "invalid" } })).status, 401);
+    }
+    assert.equal(calls.length, 2);
+    assert.equal((await f.send("/workspace-auth/owner/recovery/finish", { headers: { cookie: proofCookie, origin: "https://wrong.example" } })).status, 403);
+    assert.equal(calls.length, 2);
 });

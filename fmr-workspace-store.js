@@ -314,6 +314,28 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return { deviceId, subject, label, status, createdAt, changedAt };
     }
 
+    // Challenge issuance must use the actual pending owner installation,
+    // not just a claimed device ID. Final mutations independently recheck.
+    async function ownerPendingContext(identity, credential, expectedVersion, action) {
+        if (!allowDeviceRegistration || !validIdentity(identity) || !stamp(expectedVersion) ||
+            !["bootstrap", "recover"].includes(action)) throw deviceDenied();
+        const row = await readState(identity.workspaceId);
+        if (!row || row.version !== expectedVersion) throw stale();
+        const state = row.state, all = records(state), time = now();
+        const target = matchDevice(state, identity, credential);
+        if (state.workspace.ownerSubject !== identity.subject || target?.status !== "pending" ||
+            time < target.createdAt || time - target.createdAt >= PENDING_MS) throw deviceDenied();
+        if (action === "bootstrap") {
+            if (state.memberships.length !== 1 || all.some(d => d.status !== "pending")) throw deviceDenied();
+            requireCapacity(state, time, { addedDevices: 1 });
+        } else {
+            if (!all.some(d => d.subject === identity.subject && d.status !== "pending")) throw deviceDenied();
+            requireCapacity({ ...state, devices: all.map(d => d.subject !== identity.subject || d.status === "revoked" ?
+                d : { ...d, status: d.deviceId === target.deviceId ? "approved" : "revoked" }) }, time);
+        }
+        return Object.freeze({ identity: Object.freeze({ ...identity }), deviceId: target.deviceId, version: row.version });
+    }
+
     // First installation only. Trusted private proof must consume the pinned
     // owner enrollment challenge, verify current Google identity and verify
     // both WebAuthn registration and fresh possession of the new key.
@@ -1007,7 +1029,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
         authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
-        beginAdminEnrollment, finishAdminEnrollment });
+        beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext });
 }
 
 module.exports = { createFirestoreWorkspaceStore };
