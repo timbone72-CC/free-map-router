@@ -45,3 +45,18 @@ test("offline or expired routing connection keeps saved work and stops later dis
         assert.equal(f.calls.length, 2); assert.equal(f.unavailable(), 1);
     }
 });
+
+test("valid offline lease allows local work, never dispatches cloud write, expires without clearing saved work", async () => {
+    let time = 1000, online = true, calls = [], invalidated = 0;
+    const bridge = createBridge({ online: () => online, clock: () => time,
+        leaseStore: { async save() { return 3000; }, async read() { return time < 3000 ? 3000 : null; }, clear() { invalidated++; } },
+        controller: { async status() { return { connected: true, expiresAt: 5000 }; }, async businessOperation(name) {
+            calls.push(name); return { authorized: true, offlineLease: {} }; }, dispose() {} } });
+    assert.equal(await bridge.verify(), true);
+    online = false; assert.equal(await bridge.offline(), true);
+    assert.equal(bridge.canUseLocal(), true); assert.equal(bridge.isConnected(), false);
+    await assert.rejects(bridge.request("routeOrder", {}), { code: "OFFLINE" });
+    assert.deepEqual(calls, ["appEntry"]);
+    time = 3000; assert.equal(await bridge.offline(), false); assert.equal(bridge.canUseLocal(), false);
+    assert.ok(invalidated);
+});

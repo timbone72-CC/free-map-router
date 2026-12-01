@@ -53,7 +53,7 @@
         const workspaceRouting = root.FMRWorkspaceRouting;
         const loaded = new Set();
         const readyCallbacks = [];
-        let failedScript = false;
+        let failedScript = false, workspaceBlocked = false;
         const recovery = root.location.hash === RECOVERY_HASH;
         const sharedRestore = root.location.hash === SHARED_RESTORE_HASH;
         function reloadNormal() {
@@ -127,6 +127,7 @@
             if (root.location.search && /^\?update=\d{1,16}$/.test(root.location.search)) {
                 root.history.replaceState(null, "", root.location.pathname + root.location.hash);
             }
+            if (workspaceBlocked) return;
             panel.hidden = true; panel.style.display = "none";
             for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
         }
@@ -227,7 +228,11 @@
         root.addEventListener("pagehide", event => { if (event.persisted) conceal(); });
         root.addEventListener("pageshow", event => { if (event.persisted) { conceal(); root.location.reload(); } });
         async function gated(action) {
+            if (root.location.pathname === "/app" && !workspaceRouting) {
+                conceal(); blocked("Workspace startup is unavailable. Saved work was not changed."); return;
+            }
             if (workspaceRouting && !await workspaceRouting.prepare(root, () => {
+                workspaceBlocked = true;
                 conceal(); blocked("Workspace connection is no longer verified. Saved work is kept. Open the account page to reconnect.");
                 retry.textContent = "Open workspace account"; retry.onclick = () => root.location.assign("/");
             })) {
@@ -240,7 +245,12 @@
         try {
             void coordinate({
                 locks: root.navigator.locks, storage: root.localStorage, recovery: recovery || sharedRestore, start: () => gated(start),
-                recover: manual => gated(() => sharedRestore ? recoverShared() : recover(manual)),
+                recover: manual => gated(() => {
+                    if (workspaceRouting && root.navigator.onLine === false) {
+                        blocked("Connect online to restore a backup. Saved work is unchanged."); return;
+                    }
+                    return sharedRestore ? recoverShared() : recover(manual);
+                }),
                 unavailable: blocked,
                 failed() { blocked("Startup or recovery could not finish. Saved data was not cleared. Retry; if the problem remains, keep the original recovery file and contact the administrator."); },
             });

@@ -771,7 +771,8 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         const resources = row.state.resources;
         return Object.freeze({ environment, workspaceId: identity.workspaceId, subject: identity.subject, role: actor.role,
             version: row.version, deviceId: credential.deviceId, grantSubject: resources.grantSubject,
-            folderId: resources.folderId, fileIds: Object.freeze({ ...resources.fileIds }) });
+            folderId: resources.folderId, fileIds: Object.freeze({ ...resources.fileIds }),
+            entitlementExpiresAt: row.state.entitlements.expiresAt });
     }
 
     // Capacity planning only, not an invitation or reservation. Future

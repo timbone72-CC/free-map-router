@@ -16,6 +16,7 @@ const { createWorkspaceEnrollment } = require("./fmr-workspace-enrollment.js");
 const { createWorkspaceAuthHttpHandler } = require("./fmr-workspace-auth-http.js");
 const { createConfiguredWorkspaceBusiness } = require("./fmr-workspace-business.js");
 const { serveWorkspaceRoutingAsset } = require("./fmr-public-assets.js");
+const { createOfflineLeaseSigner } = require("./fmr-workspace-offline-signing.js");
 
 // The permanent account-entry surface, not a second business app. All
 // files are exact, public source assets. No repository path resolution.
@@ -36,7 +37,7 @@ function respond(response, status, value, type = "application/json; charset=utf-
     response.writeHead(status, { ...headers, "content-type": type, "content-length": body.length });
     response.end(head ? undefined : body);
 }
-function createWorkspaceApplication({ auth, environment = "candidate", routing = false, readAsset = file => readFile(path.join(__dirname, file)) } = {}) {
+function createWorkspaceApplication({ auth, environment = "candidate", routing = false, offlinePublicKey = null, readAsset = file => readFile(path.join(__dirname, file)) } = {}) {
     if (environment !== "candidate" || typeof auth !== "function" || typeof readAsset !== "function")
         throw Error("Candidate workspace application configuration required.");
     const host = new URL(ORIGINS[environment]).host;
@@ -46,7 +47,7 @@ function createWorkspaceApplication({ auth, environment = "candidate", routing =
         if (typeof target !== "string" || target.length > 16384)
             return respond(response, 400, { ok: false, code: "INVALID_REQUEST" });
         if (target.startsWith("/workspace-auth/")) return auth(request, response);
-        if (routing && await serveWorkspaceRoutingAsset(request, response, ORIGINS[environment])) return;
+        if (routing && await serveWorkspaceRoutingAsset(request, response, ORIGINS[environment], offlinePublicKey)) return;
         const asset = Object.hasOwn(assets, target) ? assets[target] : null;
         if (!asset) return respond(response, 404, { ok: false, code: "NOT_FOUND" });
         if (!["GET", "HEAD"].includes(request.method)) return respond(response, 405, { ok: false, code: "METHOD_NOT_ALLOWED" });
@@ -103,13 +104,16 @@ function createConfiguredWorkspaceApplication(env = process.env, { request, cred
     const rateLimiter = createAuthRateLimiter({ environment, clock, store: createFirestoreAuthRateStore({ environment, request }) });
     // Candidate-only conservative shared source bucket. No untrusted header
     // or client IP controls admission. Not a per-source production solution.
-    const business = createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers, clock });
+    const routing = env.FMR_WORKSPACE_ROUTING_UI ?? "disabled";
+    const offlineSigner = routing === "owner-offline" ? createOfflineLeaseSigner({
+        privateKey: env.FMR_WORKSPACE_OFFLINE_PRIVATE_KEY,
+        durationMs: Number(env.FMR_WORKSPACE_OFFLINE_MINUTES) * 60000, clock }) : null;
+    const business = createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers, clock, offlineSigner });
     const auth = createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter,
         sourceKey: async () => sourceBucket, management, enrollment, invitations: delivery, business });
-    const routing = env.FMR_WORKSPACE_ROUTING_UI ?? "disabled";
-    if (!["disabled", "owner-online"].includes(routing) || (routing === "owner-online" &&
+    if (!["disabled", "owner-online", "owner-offline"].includes(routing) || (routing !== "disabled" &&
         (!business || env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED !== "confirmed")))
         throw Error("Owner routing UI requires configured business operations and verified local owner data.");
-    return createWorkspaceApplication({ environment, auth, routing: routing === "owner-online" });
+    return createWorkspaceApplication({ environment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null });
 }
 module.exports = { createConfiguredWorkspaceApplication, createWorkspaceApplication, configuredWorkspaceSettings };

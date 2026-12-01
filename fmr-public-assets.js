@@ -111,7 +111,7 @@ function respond(response, status, content, headers, head) {
     response.end(head ? undefined : content);
 }
 
-function renderIndex(html, workspace = false) {
+function renderIndex(html, workspace = false, offlinePublicKey = null) {
     if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
     const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
@@ -129,7 +129,30 @@ function renderIndex(html, workspace = false) {
             '<script src="fmr-connection-ui.js?v=1.5.0"></script>\n' +
             '<script src="fmr-workspace-routing.js?v=1.0.0"></script>\n' : "") +
             '<script src="fmr-startup.js?v=' + (workspace ? "1.2.0" : "1.1.0") + '"></script>\n    </body>');
+    if (workspace && offlinePublicKey !== null) {
+        if (!/^[A-Za-z0-9_-]{100,180}$/.test(offlinePublicKey)) throw Error("Invalid public lease key.");
+        html = html.replace("</head>", '<meta name="fmr-offline-public-key" content="' + offlinePublicKey + '">\n</head>')
+            .replace('<script src="fmr-workspace-routing.js?v=1.0.0"></script>',
+                '<script src="fmr-workspace-offline.js?v=1.0.0"></script>\n<script src="fmr-workspace-routing.js?v=1.1.0"></script>');
+    }
     return html;
+}
+
+async function renderWorkspaceOfflineWorker(publicKey) {
+    const html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), true, publicKey);
+    const refs = [...html.matchAll(/(?:data-fmr-src|src|href)="([^"]+)"/g)].map(m => m[1])
+        .filter(ref => !/^(?:https?:|mailto:|#|\/)/.test(ref))
+        .filter(ref => /\.(?:js|css|svg|webmanifest)(?:\?|$)/.test(ref));
+    const entries = [{ path: "/app", digest: sha256(html) }];
+    for (const ref of new Set(refs)) {
+        const [file, query] = ref.split("?");
+        if (!([...PUBLIC_FILES, "fmr-workspace-browser.js", "fmr-workspace-routing.js", "fmr-workspace-offline.js"].includes(file)) ||
+            !allowedQuery(file, query === undefined ? "" : "?" + query)) throw Error("Unlisted workspace offline asset.");
+        entries.push({ path: "/" + ref, digest: sha256(await readFile(path.join(__dirname, file))) });
+    }
+    const source = await readFile(path.join(__dirname, "fmr-offline-worker.js"), "utf8");
+    const version = sha256(JSON.stringify({ entries, policy: documentPolicy(html), source }));
+    return Buffer.from('"use strict";\nconst FMR_OFFLINE_MANIFEST = ' + JSON.stringify({ version, entryPath: "/app", entries }) + ";\n" + source);
 }
 
 // Returns false for non-asset paths so the existing candidate auth handler owns them.
@@ -184,11 +207,19 @@ async function serveCandidateAsset(request, response, origin = ORIGINS.candidate
 
 // Workspace routing uses the same app assets and CSP but never serves the
 // legacy index or service worker. /app is an online-only owner entry.
-async function serveWorkspaceRoutingAsset(request, response, origin) {
+async function serveWorkspaceRoutingAsset(request, response, origin, offlinePublicKey = null) {
     const target = request.url;
     if (typeof target !== "string") return false;
     const split = target.indexOf("?"), raw = split < 0 ? target : target.slice(0, split), query = split < 0 ? "" : target.slice(split);
     const head = request.method === "HEAD";
+    if (raw === "/fmr-workspace-offline-worker.js" && offlinePublicKey !== null) {
+        if (query || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
+        try { respond(response, 200, await renderWorkspaceOfflineWorker(offlinePublicKey), {
+            "content-type": TYPES[".js"], "service-worker-allowed": "/app",
+            "content-security-policy": "default-src 'none'; connect-src 'self'",
+        }, head); } catch { respond(response, 503, Buffer.from("Offline shell unavailable"), { "content-type": "text/plain" }, head); }
+        return true;
+    }
     if (raw === "/app") {
         if (request.headers.host !== new URL(origin).host || !Object.values(ORIGINS).includes(origin)) {
             respond(response, 403, Buffer.from("Forbidden"), { "content-type": "text/plain" }, head); return true;
@@ -200,14 +231,14 @@ async function serveWorkspaceRoutingAsset(request, response, origin) {
             respond(response, 400, Buffer.from("Invalid query"), { "content-type": "text/plain" }, head); return true;
         }
         try {
-            const html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), true);
+            const html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), true, offlinePublicKey);
             respond(response, 200, Buffer.from(html), { "content-type": TYPES[".html"], "content-security-policy": documentPolicy(html) }, head);
         } catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }
         return true;
     }
     if (raw === "/" || raw === "/index.html" || raw === OFFLINE_WORKER_PATH) return false;
-    if (raw === "/fmr-workspace-browser.js" || raw === "/fmr-workspace-routing.js") {
-        const version = raw.endsWith("browser.js") ? "?v=1.1.0" : "?v=1.0.0";
+    if (["/fmr-workspace-browser.js","/fmr-workspace-routing.js","/fmr-workspace-offline.js"].includes(raw)) {
+        const version = raw.endsWith("browser.js") || raw.endsWith("routing.js") && offlinePublicKey !== null ? "?v=1.1.0" : "?v=1.0.0";
         if (query !== version || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
         try { respond(response, 200, await readFile(path.join(__dirname, raw.slice(1))), { "content-type": TYPES[".js"] }, head); }
         catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }
