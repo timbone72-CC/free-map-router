@@ -6,7 +6,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function buildWorkspaceControls() {
     "use strict";
     const messages = Object.freeze({
-        IDENTITY_REQUIRED: "Sign in with Google to continue.",
+        IDENTITY_REQUIRED: "Google verification expired. Refresh Google verification to resume; do not register again.",
         SESSION_REQUIRED: "Sign in with Google to reconnect this device.",
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
         WORKSPACE_POLICY_STALE: "The device status changed. Check status before continuing.",
@@ -14,7 +14,9 @@
         ENROLLMENT_DENIED: "This action is not authorized for this device.",
         PASSKEY_NOT_COMPLETED: "Passkey verification was not completed.",
         PASSKEY_BROWSER_UNSUPPORTED: "This browser does not support the required passkey verification.",
-        SAVE_CONFIRMATION_REQUIRED: "Save all eight codes, confirm, and enter one of them.",
+        SAVE_CONFIRMATION_REQUIRED: "Save all eight codes, check the saved-codes box, and paste one complete code.",
+        ENROLLMENT_EXPIRED: "The verification window expired. Check status and resume this step.",
+        RECOVERY_RECEIPT_UNCONFIRMED: "Code confirmation could not be verified. Check status before retrying.",
         INSTALLATION_STORAGE_UNAVAILABLE: "Device storage is unavailable. Do not register again until this is checked.",
         AUTH_UNAVAILABLE: "Connection could not be confirmed. Check status before trying again.",
     });
@@ -54,6 +56,7 @@
             wrapper.textContent = label + " ";
             input.type = type; input.autocomplete = "off"; input.spellcheck = false;
             if (type === "password") input.maxLength = 128;
+            if (type === "checkbox") { wrapper.style && (wrapper.style.display = "block"); input.style && (input.style.width = "auto"); }
             wrapper.append(input); parent.append(wrapper); return input;
         }
         async function run(fn) {
@@ -61,7 +64,12 @@
             busy = true;
             for (const b of panel.querySelectorAll("button")) b.disabled = true;
             try { await fn(); }
-            catch (e) { say(Object.hasOwn(messages, e?.code) ? messages[e.code] : "Action could not be confirmed. Check status before trying again."); }
+            catch (e) {
+                if (e?.code === "IDENTITY_REQUIRED") say(stage === "codes"
+                    ? "Google verification expired. Save your codes first, then use Refresh Google verification. Your device and passkey are retained."
+                    : "Google verification expired. Use Sign in with Google to resume this device; do not register again.");
+                else say(Object.hasOwn(messages, e?.code) ? messages[e.code] : "Action could not be confirmed. Check status before trying again.");
+            }
             finally {
                 busy = false;
                 if (active) for (const b of panel.querySelectorAll("button")) b.disabled = false;
@@ -89,7 +97,7 @@
             const stateText = { pending: "Waiting for approval on an authorized administrator device.",
                 bootstrap: "First owner device. Enter the private enrollment approval.",
                 recovery: "Waiting for owner device approval. Use recovery only if access to the other owner devices is lost.",
-                codes: "Save and acknowledge the new recovery codes before normal access.",
+                codes: "Passkey created. Enter one of your saved recovery codes to finish setup. If you lost them, request a replacement set.",
                 approved: "Device approved. Connect this device to continue.",
                 expired: "Device registration expired. Contact the owner for replacement.",
                 revoked: "Device access revoked. Contact the owner for replacement." };
@@ -121,7 +129,7 @@
                 codes.append(warning, list);
                 codesVisible = true;
             });
-            say("Save your recovery codes, then confirm below.");
+            say("Passkey created. Save all eight recovery codes, check the box, paste one code, then confirm. This is the final setup step.");
         }
         function render() {
             if (!active) return;
@@ -175,9 +183,20 @@
                 const code = field(details, "Enter one saved code", "password");
                 button(details, "Confirm saved codes", async () => {
                     const value = code.value.trim(); code.value = "";
-                    await controller.acknowledgeCodes(value, saved.checked);
+                    if (!saved.checked || !value) { say(messages.SAVE_CONFIRMATION_REQUIRED); return; }
+                    say("Confirming saved codes and verifying your passkey…");
+                    await controller.acknowledgeCodes(value, true);
                     if (!active) return;
-                    clearSecrets(); stage = "approved"; render(); say("Codes saved. Connect this device to continue.");
+                    clearSecrets(); stage = "approved"; render();
+                    say("Recovery codes confirmed. Connecting this device…");
+                    try {
+                        const result = await controller.connectSession();
+                        if (active && result.connected) connected(result);
+                        else if (active) say("Recovery codes confirmed. Select Connect device to finish.");
+                    } catch (e) {
+                        if (active) say(e?.code === "IDENTITY_REQUIRED" ? "Recovery codes confirmed. Sign in with Google once to connect; no need to enter codes again."
+                            : "Recovery codes confirmed. Select Connect device or Check status to finish; no need to enter codes again.");
+                    }
                 });
                 const lost = field(details, "I lost the displayed codes and need a replacement set", "checkbox");
                 button(details, "Replace lost codes", async () => {
