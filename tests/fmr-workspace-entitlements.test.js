@@ -174,3 +174,16 @@ test("malformed persisted entitlement fails closed without falling back to old l
     await assert.rejects(f.store().authorizeLicensedAction(identity("owner"), owner, op("route.build")), /metadata unavailable/);
     assert.equal(f.writes.length, 0);
 });
+
+test("business dispatch requires every category and approved device in one snapshot; owner-only files deny regular users", async () => {
+    const f = fixture(), store = f.store();
+    const route = await store.authorizeBusiness(identity("user"), user, [{ action: "route.optimize" }]);
+    assert.equal(route.role, "user");
+    assert.equal(route.version, f.version());
+    await assert.rejects(store.authorizeBusiness(identity("user"), user, [{ action: "route.optimize" }], true));
+    await assert.rejects(store.authorizeBusiness(identity("owner"), owner, [{ action: "shared.read", category: "addresses" },
+        { action: "shared.read", category: "expectedPay" }], true));
+    await assert.rejects(store.authorizeBusiness(identity("owner"), user, [{ action: "route.optimize" }]));
+    f.state.devices[0].status = "revoked";
+    await assert.rejects(store.authorizeBusiness(identity("owner"), owner, [{ action: "route.optimize" }]));
+});

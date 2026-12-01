@@ -11,10 +11,10 @@ const device = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "a".r
 const login = "A".repeat(43), proof = "B".repeat(42) + "A", session = "C".repeat(43);
 const csrf = "c".repeat(64), expiresAt = 1800000000000;
 const proofCookie = "__Host-fmr-workspace-proof=" + proof, sessionCookie = "__Host-fmr-workspace-session=" + session;
-function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null, enrollment = null } = {}) {
+function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null, enrollment = null, business = null } = {}) {
     const calls = [];
     const handler = createWorkspaceAuthHttpHandler({
-        environment: "candidate", sourceKey: source, management, enrollment,
+        environment: "candidate", sourceKey: source, management, enrollment, business,
         rateLimiter: {
             async consumeSource(lane, key) { calls.push(["source", lane, key]); await consumeSource?.(lane, key); },
             async consumeActor(lane, actor) { calls.push(["actor", lane, actor]); await consumeActor?.(lane, actor); },
@@ -203,4 +203,17 @@ test("workspace HTTP never trusts injected error status or code properties", asy
     const result = await f.send("/workspace-auth/start");
     assert.equal(result.status, 503);
     assert.deepEqual(result.body, { ok: false, code: "AUTH_UNAVAILABLE" });
+});
+
+test("business HTTP uses exact approved session, device and CSRF before dispatch, no legacy fallback", async () => {
+    const path = "/workspace-auth/business/optimize", calls = [];
+    assert.equal((await fixture().send(path)).status, 404);
+    const f = fixture({ business: { async handle(path, method, context) { calls.push({ path, method, context }); return { ok: true }; } } });
+    assert.equal((await f.send(path)).status, 401);
+    assert.equal((await f.send(path, { headers: { cookie: sessionCookie }, body: "invalid" })).status, 403);
+    assert.equal((await f.send(path + "?workspaceId=other", { headers: { cookie: sessionCookie, "x-fmr-csrf": csrf } })).status, 400);
+    assert.equal(calls.length, 0);
+    const result = await f.send(path, { headers: { cookie: sessionCookie, "x-fmr-csrf": csrf }, body: '{"requestId":"fixture"}' });
+    assert.equal(result.status, 200);
+    assert.deepEqual(calls, [{ path, method: "POST", context: { actor: who, credential: device, input: { requestId: "fixture" } } }]);
 });

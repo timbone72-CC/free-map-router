@@ -5,6 +5,7 @@ const { ORIGINS } = require("./fmr-google-authorization.js");
 const { WORKSPACE_COOKIE_NAME, readLoginCookie } = require("./fmr-login-transaction.js");
 const { readWorkspaceProofCookie } = require("./fmr-workspace-identity.js");
 const { readWorkspaceSessionCookie } = require("./fmr-workspace-session.js");
+const { businessSpec, BusinessError } = require("./fmr-workspace-business.js");
 const MAX_BYTES = 16384;
 const MANAGEMENT_MAX_BYTES = 65536;
 const enrollmentPaths = Object.freeze({
@@ -97,19 +98,21 @@ const errors = Object.freeze({
     WORKSPACE_POLICY_STALE: [409, "WORKSPACE_POLICY_STALE"],
     ENTITLEMENT_LIMIT: [403, "ENTITLEMENT_LIMIT"],
     ENTITLEMENT_INACTIVE: [403, "ENTITLEMENT_INACTIVE"],
+    ENTITLEMENT_FEATURE: [403, "ENTITLEMENT_FEATURE"],
 });
 
 // This is a private composition boundary, not mounted by the live server.
 // sourceKey MUST come from a trusted ingress adapter with keyed canonical
 // source derivation. No IP, forwarding header or caller selector fallback.
-function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null, invitations = null } = {}) {
+function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null, invitations = null, business = null } = {}) {
     if (!Object.hasOwn(ORIGINS, environment) ||
         ["begin", "finish", "verifyIdentity", "clearProofCookie"].some(k => typeof identity?.[k] !== "function") ||
         ["issue", "authenticate", "revoke"].some(k => typeof sessions?.[k] !== "function") ||
         ["consumeSource", "consumeActor"].some(k => typeof rateLimiter?.[k] !== "function") ||
         typeof sourceKey !== "function" || (management !== null && typeof management.handle !== "function") ||
         (enrollment !== null && typeof enrollment.handle !== "function") ||
-        (invitations !== null && (typeof invitations.accept !== "function" || typeof identity.verifyInvitation !== "function")))
+        (invitations !== null && (typeof invitations.accept !== "function" || typeof identity.verifyInvitation !== "function")) ||
+        (business !== null && typeof business.handle !== "function"))
         throw Error("Workspace HTTP configuration incomplete.");
     const origin = ORIGINS[environment], host = new URL(origin).host;
     async function chargeActor(lane, who) {
@@ -132,7 +135,8 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             const managed = Object.hasOwn(managementPaths, url.pathname);
             const enrolling = Object.hasOwn(enrollmentPaths, url.pathname);
             const accepting = url.pathname === "/workspace-auth/invite/accept" && invitations !== null;
-            const spec = accepting ? ["POST", "enrollment"] : enrolling && enrollment ? enrollmentPaths[url.pathname] :
+            const operation = business && businessSpec(url.pathname, request.method);
+            const spec = operation ? [request.method, "session"] : accepting ? ["POST", "enrollment"] : enrolling && enrollment ? enrollmentPaths[url.pathname] :
                 managed && management ? managementPaths[url.pathname] :
                 Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
             if (!spec) throw fail(404, "NOT_FOUND");
@@ -150,7 +154,9 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             const source = await sourceKey(request);
             if (!digest(source)) throw fail(503, "AUTH_UNAVAILABLE");
             await rateLimiter.consumeSource(lane, source);
-            const input = method === "POST" ? await jsonBody(request, managed || enrolling ? MANAGEMENT_MAX_BYTES : MAX_BYTES) : null;
+            // Large business writes are not parsed until session and CSRF
+            // checks succeed. Authentication bodies keep their smaller caps.
+            const input = method === "POST" && !operation ? await jsonBody(request, managed || enrolling ? MANAGEMENT_MAX_BYTES : MAX_BYTES) : null;
             if (!managed && !enrolling && input && Object.keys(input).length) throw fail(400, "INVALID_REQUEST");
             const cookies = request.headers.cookie;
             if (url.pathname === "/workspace-auth/start") {
@@ -212,6 +218,13 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             await chargeActor(lane, session);
             if (url.pathname === "/workspace-auth/status") return json(response, 200,
                 { connected: true, expiresAt: session.expiresAt, csrfToken: session.csrfToken });
+            if (operation) {
+                if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))
+                    throw fail(403, "CSRF_REQUIRED");
+                const body = method === "POST" ? await jsonBody(request, operation.maxBytes) : null;
+                const actor = Object.freeze({ environment, workspaceId: session.workspaceId, subject: session.subject });
+                return json(response, 200, await business.handle(url.pathname, method, { actor, credential, input: body }));
+            }
             if (managed) {
                 if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))
                     throw fail(403, "CSRF_REQUIRED");
@@ -230,6 +243,7 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             if (e?.code === "AUTH_RATE_LIMITED" && Number.isSafeInteger(e.retryAfterSeconds) &&
                 e.retryAfterSeconds > 0 && e.retryAfterSeconds <= 900)
                 return json(response, 429, { ok: false, code: "AUTH_RATE_LIMITED" }, { "retry-after": String(e.retryAfterSeconds) });
+            if (e instanceof BusinessError) return json(response, e.status, { ok: false, code: e.code, message: e.message });
             const known = Object.hasOwn(errors, e?.code) ? errors[e.code] : null;
             const status = known?.[0] ?? (e instanceof HttpBoundaryError ? e.httpStatus : 503);
             const code = known?.[1] ?? (e instanceof HttpBoundaryError ? e.httpCode : "AUTH_UNAVAILABLE");

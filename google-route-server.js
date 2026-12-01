@@ -451,8 +451,7 @@ function createRequestHandler({
 }
 
 function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
-    const workspaceApplication = createConfiguredWorkspaceApplication(process.env);
-    const candidateAuth = workspaceApplication ? null : createConfiguredCandidateAuth(process.env, {
+    const providers = {
         optimize: async input => {
             try { return await callGoogleOptimizeTours(input); }
             catch (error) {
@@ -471,7 +470,9 @@ function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
             }
         },
         readInbox: readWorkbookInbox,
-    });
+    };
+    const workspaceApplication = createConfiguredWorkspaceApplication(process.env, { providers });
+    const candidateAuth = workspaceApplication ? null : createConfiguredCandidateAuth(process.env, providers);
     const allowedOrigin = String(process.env.FMR_ALLOWED_ORIGIN ?? "").trim();
     if (!workspaceApplication && !candidateAuth && !allowedOrigin) {
         throw new Error("FMR_ALLOWED_ORIGIN is required.");

@@ -753,6 +753,27 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return Object.freeze({ ...actor, deviceId: credential.deviceId, version: row.version });
     }
 
+    // Internal business dispatch decision from ONE validated state revision.
+    // Resource pins are server-only, never serialized to the browser.
+    async function authorizeBusiness(identity, credential, intents, ownerOnly = false) {
+        if (!validIdentity(identity) || !Array.isArray(intents) || !intents.length || intents.length > 24 ||
+            typeof ownerOnly !== "boolean") throw denied();
+        const row = await readState(identity.workspaceId);
+        if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw deviceDenied();
+        const policy = policyFor(row.state);
+        let actor;
+        for (const intent of intents) {
+            requireFeature(row.state, now(), intent.action);
+            actor = await policy.authorize(identity, intent);
+            if (ownerOnly && actor.role !== "owner") throw denied();
+        }
+        for (const intent of intents) requireFeature(row.state, now(), intent.action);
+        const resources = row.state.resources;
+        return Object.freeze({ environment, workspaceId: identity.workspaceId, subject: identity.subject, role: actor.role,
+            version: row.version, deviceId: credential.deviceId, grantSubject: resources.grantSubject,
+            folderId: resources.folderId, fileIds: Object.freeze({ ...resources.fileIds }) });
+    }
+
     // Capacity planning only, not an invitation or reservation. Future
     // membership activation must check the prospective count inside its own
     // CAS operation on this same workspace document.
@@ -1064,7 +1085,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
-        authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
+        authorizeLicensedAction, authorizeBusiness, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
         beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation, prepareMemberInvitation });
 }
 
