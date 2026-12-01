@@ -35,7 +35,7 @@
     };
     function createBridge({ controller, online, leaseStore = null, onUnavailable = () => {}, clock = Date.now } = {}) {
         let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
-            renewAt = 0, queue = Promise.resolve(), checking = null;
+            renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
         const listeners = new Set();
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
@@ -52,7 +52,7 @@
             // Connectivity may have returned while an offline event was
             // queued behind a business operation. Reverify, do not revoke.
             if (online()) return verify();
-            if (!leaseStore) { suspend(); return false; }
+            if (!leaseStore || offlineLeaseUnavailable) { suspend(); return false; }
             try { offlineExpiresAt = await leaseStore.read() ?? 0; } catch { offlineExpiresAt = 0; }
             if (!active || blocked) return false;
             if (online()) return verify();
@@ -67,16 +67,31 @@
                 if (!status.connected || !Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend(); return false; }
                 const entry = await controller.businessOperation("appEntry");
                 if (entry.authorized !== true || !active || blocked) { suspend(); return false; }
-                if (leaseStore) offlineExpiresAt = await leaseStore.save(entry.offlineLease);
+                if (leaseStore) {
+                    try {
+                        offlineExpiresAt = await leaseStore.save(entry.offlineLease);
+                        if (!Number.isSafeInteger(offlineExpiresAt) || offlineExpiresAt <= clock())
+                            throw Error("Offline lease expired.");
+                        offlineLeaseUnavailable = false;
+                    } catch {
+                        // A verified online owner session is not an offline lease.
+                        // Discard any previous lease before permitting online-only work.
+                        // If removal fails, the outer failure path still blocks entry.
+                        offlineExpiresAt = 0;
+                        offlineLeaseUnavailable = true;
+                        leaseStore.clear();
+                    }
+                }
                 if (!active || blocked) { try { leaseStore?.clear(); } catch {} return false; }
                 if (!online()) return offline();
                 const time = clock();
                 expiresAt = status.expiresAt;
-                const deadline = leaseStore ? Math.min(expiresAt, offlineExpiresAt) : expiresAt;
+                const deadline = leaseStore && !offlineLeaseUnavailable ? Math.min(expiresAt, offlineExpiresAt) : expiresAt;
                 if (!Number.isSafeInteger(deadline) || deadline <= time) { suspend(); return false; }
                 // Renew halfway through short leases, at most five minutes
                 // before long ones expire. No OAuth interaction is involved.
                 renewAt = deadline - Math.min(300000, Math.floor((deadline - time) / 2));
+                if (offlineLeaseUnavailable) renewAt = Math.min(renewAt, time + 300000);
                 verified = true; publish(); return true;
             } catch (e) {
                 // Explicit server denial never falls back to offline. Only an
@@ -126,7 +141,8 @@
         }
         function dispose() { active = false; verified = false; listeners.clear(); controller.dispose(); }
         return Object.freeze({ request, isConnected, subscribe(fn) { listeners.add(fn); fn(isConnected()); return () => listeners.delete(fn); },
-            verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal, suspend, dispose });
+            verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal,
+            offlineLeaseUnavailable: () => offlineLeaseUnavailable, suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
         const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
@@ -154,9 +170,10 @@
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });
             const status = root.document.getElementById("fmrWorkspaceRouteStatus");
             const display = () => { if (status) status.textContent = bridge.isConnected() ?
-                "Connected — routine work uses this approved device." : "Offline — local work only."; };
+                (bridge.offlineLeaseUnavailable() ? "Connected — online work only; offline authorization unavailable." :
+                    "Connected — routine work uses this approved device.") : "Offline — local work only."; };
             bridge.subscribe(display);
-            if (leaseStore && bridge.isConnected() && root.navigator.serviceWorker) {
+            if (leaseStore && bridge.isConnected() && !bridge.offlineLeaseUnavailable() && root.navigator.serviceWorker) {
                 void root.navigator.serviceWorker.register("/fmr-workspace-offline-worker.js", {
                     scope: "/app", updateViaCache: "none" }).catch(() => {});
             }
