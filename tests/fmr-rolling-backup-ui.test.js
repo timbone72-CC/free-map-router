@@ -16,9 +16,9 @@ function localRecord(address="100 Main St, Elk City, OK"){
     const history=routes.normalizeRouteHistory({version:6,google:{routeIds:["a"],sourceUpdatedAt:now,orderIdsByStopId:{a:["ORDER-A"]}},basic:{routeIds:["a"]}});
     return copy({...backup.createBackup({home:contract.normalizeHome({address:"200 Main St, Cordell, OK"}),stops,gigs:[],planning:[],routes:history}),createdAt:now});
 }
-function fixture(){
+function fixture(remoteRecord=localRecord()){
     const storage=memory(),sessionStorage=memory();
-    let local=localRecord(),remote=localRecord(),revision=1,deviceLabel="Laptop",online=true,confirmed=true,fail="",status="",staged=false,failLocal=false;
+    let local=localRecord(),remote=remoteRecord,revision=1,deviceLabel="Laptop",online=true,confirmed=true,fail="",status="",staged=false,failLocal=false;
     const calls=[],messages=[];
     const snapshot=()=>{const contents=JSON.stringify(remote,null,2);return {contents,digest:hash(contents),revision,deviceLabel,updatedAt:now};};
     const connection={
@@ -149,4 +149,40 @@ test("shared restore rejects local edits after review and journal failure rolls 
     await assert.rejects(apply(),/prior local data was restored/);
     assert.equal(recovery.restoreBasis(f.storage),basis);
     assert.equal(f.storage.getItem(recovery.MARKER),null);
+});
+
+function initialBackup(){
+    return copy({...backup.createBackup({home:null,stops:[],gigs:[],planning:[],routeIds:[]}),createdAt:now});
+}
+test("first save replaces only verified empty initial backup with explicit confirmation; restore remains blocked",async()=>{
+    const f=fixture(initialBackup()),c=f.create(),before=copy(f.local());
+    assert.equal(await c.restore(),false);
+    assert.match(f.status(),/no Home address/);
+    assert.equal(f.staged(),false);
+    f.confirm(false);
+    assert.equal(await c.save(),false);
+    assert.match(f.messages.at(-1),/Create the first shared backup/);
+    assert.equal(f.calls.filter(x=>x[0]==="save").length,0);
+    f.confirm(true);
+    assert.equal(await c.save(),true);
+    assert.equal(c.state().baseline.revision,2);
+    assert.deepEqual(f.local(),before);
+    assert.deepEqual(JSON.parse(f.snapshot().contents),before);
+    assert.equal(await c.restore(),true);
+});
+test("initial backup exception rejects populated, later revision or missing local Home",async()=>{
+    const populated=localRecord();populated.home=null;
+    const f=fixture(populated),c=f.create();
+    assert.equal(await c.save(),false);
+    assert.match(f.status(),/no Home address/);
+    assert.equal(f.calls.filter(x=>x[0]==="save").length,0);
+    const g=fixture(initialBackup()),d=g.create();
+    g.replaceRemote(initialBackup());
+    assert.equal(await d.save(),false);
+    assert.equal(g.calls.filter(x=>x[0]==="save").length,0);
+    const h=fixture(initialBackup()),e=h.create();
+    h.replaceLocal(initialBackup());
+    assert.equal(await e.save(),false);
+    assert.match(h.status(),/Set a Home address/);
+    assert.equal(h.calls.filter(x=>x[0]==="save").length,0);
 });

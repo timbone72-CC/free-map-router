@@ -86,7 +86,20 @@
         return refs(d[slot]).every(ref=>allowed.has(ref))?t.target:null;
     }
     function describe(m) {return m.deviceLabel+" — "+new Date(m.updatedAt).toLocaleString()+" (revision "+m.revision+")";}
-    async function inspectSnapshot(snapshot,crypto) {
+    // A newly provisioned rolling backup is an exact empty v5 record.
+    // Recognize only the verified first revision, not a populated or damaged
+    // backup that merely normalizes to an empty route or lacks Home.
+    function emptyInitialBackup(snapshot) {
+        if(snapshot.revision!==1)return false;
+        const raw=JSON.parse(snapshot.contents);
+        return keysValid(raw,["app","backupVersion","createdAt","home","stops","gigs","planning","routeIds","routes"]) &&
+            raw.app==="free-map-router" && raw.backupVersion===backup.BACKUP_VERSION && raw.home===null &&
+            ["stops","gigs","planning","routeIds"].every(key=>Array.isArray(raw[key])&&raw[key].length===0) &&
+            keysValid(raw.routes,["version","activePlan","pending"]) &&
+            raw.routes.version===routes.normalizeRouteHistory(null).version &&
+            raw.routes.activePlan===null && raw.routes.pending===null;
+    }
+    async function inspectSnapshot(snapshot,crypto,{allowInitialSave=false}={}) {
         if(!metadataValid(snapshot)||typeof snapshot.contents!=="string"||
             new TextEncoder().encode(snapshot.contents).length>recovery.MAX_BYTES||
             await digest(crypto,snapshot.contents)!==snapshot.digest)throw Error("Shared backup could not be verified.");
@@ -98,7 +111,8 @@
             backup.takeParsedPlanningForRestore();
             backup.takeParsedGoogleScheduleForRestore();
         }
-        if(!parsed.home)throw Error("The shared backup has no Home address. Local work was kept.");
+        if(!parsed.home&&!(allowInitialSave&&emptyInitialBackup(snapshot)))
+            throw Error("The shared backup has no Home address. Local work was kept.");
         return parsed;
     }
     function createController({storage,sessionStorage,connection,capture,clearLocal,confirm,prompt,crypto,online,
@@ -167,10 +181,15 @@
                 busy=true;owned=true;
                 let s=device(get());if(!s)return false;
                 const current=await api().read();
-                const parsed=await inspectSnapshot(current,crypto);
+                const parsed=await inspectSnapshot(current,crypto,{allowInitialSave:true});
+                const initial=!parsed.home;
                 const warning=s.baseline?.revision===current.revision&&s.baseline.digest===current.digest?"":"\nThis device has not applied that revision. Restore from Drive to review it, or explicitly replace it here. Replacing may bring back locally retained older routes.";
-                if(!confirm("Replace the shared backup from "+describe(current)+"?\n"+parsed.stops.length+" saved addresses. "+warning+"\nYour current local work will become the shared backup."))return false;
+                const question=initial
+                    ?"Create the first shared backup from this device? The existing backup is empty. Your current local work will become the shared backup."
+                    :"Replace the shared backup from "+describe(current)+"?\n"+parsed.stops.length+" saved addresses. "+warning+"\nYour current local work will become the shared backup.";
+                if(!confirm(question))return false;
                 const record=capture();
+                if(initial&&!record.home)throw Error("Set a Home address on this device before creating the first shared backup. Local work was kept.");
                 const input={expectedRevision:current.revision,operationId:crypto.randomUUID(),deviceLabel:s.deviceLabel,backup:record};
                 const result=await api().save(input);
                 if(!metadataValid(result)||result.operationId!==input.operationId||result.revision!==input.expectedRevision+1||
