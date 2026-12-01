@@ -112,3 +112,59 @@ test("connection loss during due lease renewal cannot authorize a queued cloud w
     assert.equal(bridge.canUseLocal(), true);
     assert.equal(bridge.isConnected(), false);
 });
+
+test("verified owner can work online when the offline lease fails validation", async () => {
+    let online = true, clears = 0, reads = 0, unavailable = 0;
+    const calls = [];
+    const bridge = createBridge({ online: () => online, clock: () => 1000, onUnavailable: () => unavailable++,
+        leaseStore: { async save() { throw Error("Offline lease invalid"); },
+            async read() { reads++; return 9000; }, clear() { clears++; } },
+        controller: { async status() { return { connected: true, expiresAt: 10000 }; },
+            async businessOperation(name) { calls.push(name); return name === "appEntry" ?
+                { authorized: true, offlineLease: {} } : { ok: true }; }, dispose() {} } });
+    assert.equal(await bridge.verify(), true);
+    assert.equal(bridge.isConnected(), true);
+    assert.equal(bridge.canUseLocal(), true);
+    assert.equal(bridge.offlineLeaseUnavailable(), true);
+    assert.equal(clears, 1);
+    assert.equal(unavailable, 0);
+    assert.deepEqual(await bridge.request("workbookInbox"), { ok: true });
+    online = false;
+    assert.equal(await bridge.offline(), false);
+    assert.equal(bridge.canUseLocal(), false);
+    assert.equal(reads, 0);
+    await assert.rejects(bridge.request("backupClear", {}), { code: "SESSION_REQUIRED" });
+    assert.deepEqual(calls, ["appEntry", "inbox"]);
+});
+
+test("offline lease failure never overrides server denial or failed lease removal", async () => {
+    for (const authorized of [false, true]) {
+        let saves = 0, clears = 0;
+        const bridge = createBridge({ online: () => true, clock: () => 1000,
+            leaseStore: { async save() { saves++; throw Error("Invalid lease"); },
+                async read() { return 9000; }, clear() { clears++; throw Error("Storage unavailable"); } },
+            controller: { async status() { return { connected: true, expiresAt: 10000 }; },
+                async businessOperation() { return { authorized }; }, dispose() {} } });
+        assert.equal(await bridge.verify(), false);
+        assert.equal(bridge.canUseLocal(), false);
+        assert.equal(saves, authorized ? 1 : 0);
+        assert.ok(clears);
+    }
+});
+
+test("fresh valid lease restores offline capability after an online-only entry", async () => {
+    let online = true, valid = false;
+    const bridge = createBridge({ online: () => online, clock: () => 1000,
+        leaseStore: { async save() { if (!valid) throw Error("Invalid lease"); return 9000; },
+            async read() { return 9000; }, clear() {} },
+        controller: { async status() { return { connected: true, expiresAt: 10000 }; },
+            async businessOperation() { return { authorized: true, offlineLease: {} }; }, dispose() {} } });
+    assert.equal(await bridge.verify(), true);
+    assert.equal(bridge.offlineLeaseUnavailable(), true);
+    valid = true;
+    assert.equal(await bridge.verify(), true);
+    assert.equal(bridge.offlineLeaseUnavailable(), false);
+    online = false;
+    assert.equal(await bridge.offline(), true);
+    assert.equal(bridge.canUseLocal(), true);
+});
