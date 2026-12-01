@@ -1,0 +1,104 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createWorkspaceBrowserAuth, createNativePasskeys } = require("../fmr-workspace-browser.js");
+const origin = "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app";
+const deviceId = "00000000-0000-4000-8000-000000000001", secret = "a".repeat(43);
+const version = "2026-11-30T12:00:00Z", now = Date.parse(version);
+const codes = Array.from({ length: 8 }, (_, i) => String(i).repeat(43));
+const challenge = "b".repeat(43), possession = "c".repeat(43);
+function fixture({ installed = true, handler = null } = {}) {
+    let saved = installed ? { deviceId, secret } : null;
+    const calls = [], navigated = [];
+    const api = createWorkspaceBrowserAuth({ origin, clock: () => now,
+        vault: { async read() { return saved; }, async add(value) { assert.equal(saved, null); saved = value; } },
+        locks: { async request(name, opts, work) { return work(); } },
+        navigate: url => navigated.push(url),
+        passkeys: { async enroll() { return { registrationChallenge: challenge, possessionChallenge: possession, registration: {}, assertion: {} }; },
+            async assertion() { return { signed: true }; } },
+        fetchImpl: async (url, options) => {
+            const path = url.slice(origin.length + "/workspace-auth/".length), body = options.body && JSON.parse(options.body);
+            calls.push({ path, options, body });
+            let result = handler?.(path, body);
+            if (!result) {
+                if (path === "start") result = { url: "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=" + encodeURIComponent(origin + "/workspace-auth/callback") };
+                else if (path === "device/register") result = { device: { deviceId, status: "pending" }, secret, version };
+                else if (path === "status") result = { connected: true, csrfToken: "d".repeat(64), expiresAt: now + 300000 };
+                else if (path === "session") result = { connected: true };
+                else if (path === "sign-out") result = { connected: false };
+                else if (path.endsWith("/begin")) result = { expiresAt: now + 300000, version, options: { challenge } };
+                else if (body.action === "acknowledge") result = { version, acknowledgmentRequired: false };
+                else result = { version, acknowledgmentRequired: true, recoveryCodes: codes };
+            }
+            return { ok: !result.error, status: result.error ? 403 : 200, json: async () => result };
+        },
+    });
+    return { api, calls, navigated, saved: () => saved };
+}
+test("browser persists only installation credential and returns non-secret registration metadata", async () => {
+    const f = fixture({ installed: false });
+    assert.deepEqual(await f.api.status(), { connected: false, installationRegistered: false });
+    assert.deepEqual(await f.api.registerDevice("Phone"), { deviceId, status: "pending", version });
+    assert.deepEqual(f.saved(), { deviceId, secret });
+    await assert.rejects(f.api.registerDevice("Again"), { code: "INSTALLATION_ALREADY_REGISTERED" });
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].options.headers["x-fmr-device-secret"], undefined);
+});
+test("browser session uses same-origin no-store requests, keeps CSRF private and signs out without deleting installation", async () => {
+    const f = fixture();
+    const result = await f.api.connectSession();
+    assert.deepEqual(result, { connected: true, installationRegistered: true, expiresAt: now + 300000 });
+    assert.deepEqual(await f.api.signOut(), { connected: false });
+    assert.deepEqual(f.saved(), { deviceId, secret });
+    for (const call of f.calls) {
+        assert.equal(call.options.credentials, "same-origin");
+        assert.equal(call.options.cache, "no-store");
+        assert.equal(call.options.redirect, "error");
+        assert.equal(call.options.headers["x-fmr-device-secret"], secret);
+    }
+    assert.equal(f.calls.at(-1).options.headers["x-fmr-csrf"], "d".repeat(64));
+});
+test("browser starts only pinned Google OAuth redirect, never arbitrary provider redirect", async () => {
+    const f = fixture();
+    await f.api.startSignIn();
+    assert.equal(f.navigated.length, 1);
+    const g = fixture({ handler: () => ({ url: "https://evil.example/" }) });
+    await assert.rejects(g.api.startSignIn(), { code: "AUTH_UNAVAILABLE" });
+    assert.equal(g.navigated.length, 0);
+});
+test("owner recovery codes revealed once, explicit saved confirmation required, no secret in returned metadata", async () => {
+    const f = fixture();
+    assert.deepEqual(await f.api.recoverOwner(version, secret), { acknowledgmentRequired: true, version });
+    let rendered;
+    f.api.revealCodes(value => { rendered = value; });
+    assert.deepEqual(rendered, codes);
+    assert.throws(() => f.api.revealCodes(() => {}), { code: "RECOVERY_CODES_UNAVAILABLE" });
+    await assert.rejects(f.api.acknowledgeCodes(codes[0], false), { code: "SAVE_CONFIRMATION_REQUIRED" });
+    await assert.rejects(f.api.acknowledgeCodes(secret, true), { code: "SAVE_CONFIRMATION_REQUIRED" });
+    assert.deepEqual(await f.api.acknowledgeCodes(codes[0], true), { acknowledgmentRequired: false, version });
+    assert.throws(() => f.api.revealCodes(() => {}), { code: "RECOVERY_CODES_UNAVAILABLE" });
+    assert.equal(f.calls[0].body.recoveryCode, undefined);
+    assert.equal(f.calls[1].body.recoveryCode, secret);
+    assert.deepEqual(f.saved(), { deviceId, secret });
+});
+test("lost code receipt needs explicit restricted replacement; failure never retries or reveals codes", async () => {
+    const f = fixture({ handler: path => path.endsWith("/finish") ? { error: true, code: "AUTH_UNAVAILABLE" } : null });
+    await assert.rejects(f.api.replaceLostCodes(false), { code: "REPLACEMENT_CONFIRMATION_REQUIRED" });
+    await assert.rejects(f.api.replaceLostCodes(true), { code: "AUTH_UNAVAILABLE" });
+    assert.equal(f.calls.length, 2);
+    assert.throws(() => f.api.revealCodes(() => {}), { code: "RECOVERY_CODES_UNAVAILABLE" });
+});
+test("native passkey registration uses exact RP and signed possession; unsupported browser fails closed", async () => {
+    const hostname = new URL(origin).hostname, calls = [];
+    const credentials = { async create(options) { calls.push(options); return { toJSON: () => ({ id: "AQ", type: "public-key" }) }; },
+        async get(options) { calls.push(options); return { toJSON: () => ({ id: "AQ", type: "public-key" }) }; } };
+    const PublicKeyCredential = { parseCreationOptionsFromJSON: x => x, parseRequestOptionsFromJSON: x => x };
+    const p = createNativePasskeys({ credentials, PublicKeyCredential, hostname });
+    const issued = { registrationOptions: { challenge, rp: { id: hostname }, authenticatorSelection: { userVerification: "required" } },
+        possessionChallenge: possession, rpID: hostname };
+    const result = await p.enroll(issued);
+    assert.equal(result.possessionChallenge, possession);
+    assert.deepEqual(calls[1].publicKey.allowCredentials, [{ id: "AQ", type: "public-key" }]);
+    await assert.rejects(p.enroll({ ...issued, rpID: "foreign.example" }), { code: "PASSKEY_OPTIONS_INVALID" });
+    await assert.rejects(createNativePasskeys({ hostname }).enroll(issued), { code: "PASSKEY_BROWSER_UNSUPPORTED" });
+});
