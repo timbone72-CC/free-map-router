@@ -10,6 +10,7 @@ test("automatic build verifies before publishing the commit image", () => {
   assert.deepEqual(steps, ["verify-contract-and-app", "build-commit-image"]);
   assert.match(config, /set -euo pipefail/);
   assert.match(config, /npm test/);
+  assert.match(config, /set -euo pipefail\n        npm ci --ignore-scripts --engine-strict\n        npm test\n/);
   assert.match(config, /node --check/);
   assert.doesNotMatch(config, /\bwaitFor\b/);
 });
