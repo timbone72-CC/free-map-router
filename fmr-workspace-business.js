@@ -3,8 +3,9 @@ const { buildBackendRequest, validateBackendResponse, RouteContractError } = req
 const { parseAddressInbox } = require("./inbox.js");
 const { MAX_INBOX_BYTES, WORKBOOK_FOLDER_ID, WorkbookInboxError } = require("./workbook-inbox-reader.js");
 const { GoogleRouteProviderError } = require("./google-route-provider.js");
-const { DriveRecordError, MAX_BYTES, validateHandoff, createFirestoreDriveSaveStore } = require("./fmr-drive-records.js");
-const { validateMutation, validateReceipt, createFirestoreRollingBackupStore } = require("./fmr-rolling-backup.js");
+const { DriveRecordError, MAX_BYTES, validateHandoff, createFirestoreDriveSaveStore, createGovernedDriveReader,
+    createGovernedDriveWriter, createGovernedHandoffWriter, createIsolatedWorkbookInboxReader } = require("./fmr-drive-records.js");
+const { validateMutation, validateReceipt, createFirestoreRollingBackupStore, createRollingBackupCoordinator } = require("./fmr-rolling-backup.js");
 const { FILE_KINDS } = require("./fmr-workspace-access.js");
 const { CATEGORIES } = require("./fmr-workspace-role-policy.js");
 const { createGoogleAuthorization } = require("./fmr-google-authorization.js");
@@ -41,13 +42,13 @@ function businessSpec(path, method) {
     const key = method + " " + path.slice("/workspace-auth/business/".length);
     return Object.hasOwn(specs, key) ? specs[key] : null;
 }
-function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, grant = null, offlineSigner = null } = {}) {
+function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null } = {}) {
     if (typeof workspaceId !== "string" || typeof workspaceStore?.authorizeBusiness !== "function" ||
         !operations || typeof operations !== "object" || Object.keys(operations).some(k =>
             !Object.values(specs).some(s => s.kind === k) || typeof operations[k] !== "function"))
         throw Error("Business configuration incomplete.");
     if (Object.keys(operations).some(k => Object.values(specs).some(s => s.kind === k && s.files)) &&
-        (!exact(pins, FILE_KINDS) || !FILE_KINDS.every(k => fileId(pins[k])) || new Set(Object.values(pins)).size !== FILE_KINDS.length ||
+        (!fileId(folderId) || !exact(pins, FILE_KINDS) || !FILE_KINDS.every(k => fileId(pins[k]) && pins[k] !== folderId) || new Set(Object.values(pins)).size !== FILE_KINDS.length ||
             typeof grant?.currentBinding !== "function" || typeof grant?.access !== "function")) throw Error("Business resource configuration incomplete.");
     const fixedPins = pins ? Object.freeze({ ...pins }) : null;
     async function handle(path, method, { actor, credential, input, sessionExpiresAt } = {}) {
@@ -58,7 +59,7 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             const decision = await workspaceStore.authorizeBusiness(actor, credential, spec.intents, !!spec.ownerOnly);
             if (decision.environment !== actor.environment || decision.workspaceId !== workspaceId || decision.subject !== actor.subject ||
                 decision.deviceId !== credential.deviceId || (spec.ownerOnly && decision.role !== "owner")) throw deny();
-            if (spec.files && (decision.folderId !== WORKBOOK_FOLDER_ID || !exact(decision.fileIds, FILE_KINDS) ||
+            if (spec.files && (decision.folderId !== folderId || !exact(decision.fileIds, FILE_KINDS) ||
                 FILE_KINDS.some(k => fixedPins[k] !== decision.fileIds[k]))) throw deny();
             return decision;
         };
@@ -90,7 +91,7 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             } else if (spec.kind === "optimize") {
                 result = await operation(validated); validateBackendResponse(validated, result);
             } else if (spec.kind === "inbox") {
-                result = await operation();
+                result = await operation(token);
                 const raw = JSON.stringify(result);
                 if (typeof raw !== "string" || Buffer.byteLength(raw) > MAX_INBOX_BYTES) throw fail(413, "WORKBOOK_INBOX_TOO_LARGE");
                 try { parseAddressInbox(raw); } catch { throw fail(502, "WORKBOOK_INBOX_INVALID"); }
@@ -132,39 +133,63 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
     if (mode === "disabled") return null;
     if (mode !== "owner-migration" || env.FMR_WORKSPACE_AUTH_MODE !== "candidate" || env.FMR_AUTH_MODE !== "candidate")
         throw Error("Candidate owner migration mode required.");
-    // Reuse existing guarded provider factories. Lazy import avoids coupling
-    // the legacy handler's initialization to this optional composition.
-    const { createConfiguredPermanentReads, createConfiguredPermanentWrites, createConfiguredRouteOperations,
-        createConfiguredHandoffOperations, createConfiguredBackupOperations } = require("./fmr-auth-http.js");
-    const createStore = ({ environment }) => createFirestoreDriveSaveStore({ environment, request });
-    const reads = createConfiguredPermanentReads(env);
-    const writes = createConfiguredPermanentWrites(env, { fetchImpl, createStore });
-    const route = createConfiguredRouteOperations(env, providers);
-    const handoff = createConfiguredHandoffOperations(env, { fetchImpl, createStore });
-    const backup = createConfiguredBackupOperations(env, { fetchImpl,
-        createStore: ({ environment }) => createFirestoreRollingBackupStore({ environment, request }) });
     const operations = {};
-    if (route?.optimize) operations.optimize = route.optimize;
-    if (route?.readInbox) operations.inbox = route.readInbox;
-    if (reads) { operations.corrections = reads.corrections; operations.manualWork = reads.manualWork; }
-    if (writes) { operations.saveCorrections = writes.corrections; operations.saveManualWork = writes.manualWork; }
-    if (handoff) { operations.routeOrder = handoff.routeOrder; operations.gigHandoff = handoff.gigHandoff; }
-    if (backup) { operations.readBackup = backup.read; operations.saveBackup = backup.save; operations.clearBackup = backup.clear; }
-    if (!Object.keys(operations).length) throw Error("At least one explicitly configured business operation required.");
-    if (["owner-online","owner-offline"].includes(env.FMR_WORKSPACE_ROUTING_UI) && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
-        operations.appEntry = () => ({ authorized: true });
-    let pins = null, grant = null;
-    if (Object.keys(operations).some(k => Object.values(specs).some(s => s.kind === k && s.files))) {
+    const modes = [
+        ["FMR_AUTH_PERMANENT_READS","read-only"], ["FMR_AUTH_PERMANENT_WRITES","exclusive-writer"],
+        ["FMR_AUTH_WORKBOOK_INBOX","read-only"], ["FMR_AUTH_WORKBOOK_HANDOFF","exclusive-writer"],
+        ["FMR_AUTH_ROLLING_BACKUP","exclusive-writer"], ["FMR_AUTH_ROUTE_OPTIMIZE","enabled"],
+    ];
+    for (const [key, enabled] of modes) if (!["disabled",enabled].includes(env[key] ?? "disabled"))
+        throw Error("Unknown candidate provider mode.");
+    const on = key => (env[key] ?? "disabled") !== "disabled";
+    if (on("FMR_AUTH_ROUTE_OPTIMIZE")) {
+        if (env.GOOGLE_CLOUD_PROJECT !== "free-map-router" || typeof providers.optimize !== "function") throw Error("Approved optimizer required.");
+        operations.optimize = providers.optimize;
+    }
+    let pins = null, folderId = null, grant = null;
+    if (modes.slice(0,5).some(([key]) => on(key))) {
         if (env.FMR_WORKSPACE_LEGACY_RESOURCE_ISOLATION !== "confirmed") throw Error("Single-workspace resource isolation must be verified.");
+        folderId = env.FMR_WORKSPACE_DRIVE_FOLDER_ID;
         pins = { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID,
             workbookInbox: env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID, routeOrder: env.FMR_AUTH_ROUTE_ORDER_FILE_ID,
             gigHandoff: env.FMR_AUTH_GIG_HANDOFF_FILE_ID, backup: env.FMR_AUTH_BACKUP_FILE_ID };
+        if (!fileId(folderId) || !FILE_KINDS.every(k => fileId(pins[k]) && pins[k] !== folderId) ||
+            new Set(Object.values(pins)).size !== FILE_KINDS.length) throw Error("Distinct isolated candidate pins required.");
+        if ((on("FMR_AUTH_PERMANENT_WRITES") || on("FMR_AUTH_WORKBOOK_INBOX") || on("FMR_AUTH_WORKBOOK_HANDOFF")) &&
+            !on("FMR_AUTH_PERMANENT_READS")) throw Error("Verified permanent reads required.");
+        if (on("FMR_AUTH_WORKBOOK_HANDOFF") && !on("FMR_AUTH_WORKBOOK_INBOX")) throw Error("Verified inbox required.");
+        if (["FMR_AUTH_PERMANENT_WRITES","FMR_AUTH_WORKBOOK_HANDOFF","FMR_AUTH_ROLLING_BACKUP"].some(on) &&
+            env.FMR_AUTH_LEGACY_WRITERS_QUIESCED !== "confirmed") throw Error("Exclusive writer isolation required.");
+        const common = { fetchImpl, folderId };
+        const records = { corrections: pins.corrections, manualWork: pins.manualWork };
+        const createStore = () => createFirestoreDriveSaveStore({ environment: "candidate", workspaceId, request });
+        if (on("FMR_AUTH_PERMANENT_READS")) {
+            const reads = createGovernedDriveReader({ ...common, fileIds: records });
+            operations.corrections = reads.corrections; operations.manualWork = reads.manualWork;
+        }
+        if (on("FMR_AUTH_PERMANENT_WRITES")) {
+            const writes = createGovernedDriveWriter({ ...common, fileIds: records, store: createStore(), clock });
+            operations.saveCorrections = writes.corrections; operations.saveManualWork = writes.manualWork;
+        }
+        if (on("FMR_AUTH_WORKBOOK_INBOX")) operations.inbox = createIsolatedWorkbookInboxReader({ ...common, fileId: pins.workbookInbox });
+        if (on("FMR_AUTH_WORKBOOK_HANDOFF")) {
+            const handoff = createGovernedHandoffWriter({ ...common, fileIds: { routeOrder: pins.routeOrder, gigHandoff: pins.gigHandoff }, store: createStore(), clock });
+            operations.routeOrder = handoff.routeOrder; operations.gigHandoff = handoff.gigHandoff;
+        }
+        if (on("FMR_AUTH_ROLLING_BACKUP")) {
+            const backup = createRollingBackupCoordinator({ ...common, fileId: pins.backup, clock,
+                store: createFirestoreRollingBackupStore({ environment: "candidate", workspaceId, request }) });
+            operations.readBackup = backup.read; operations.saveBackup = backup.save; operations.clearBackup = backup.clear;
+        }
         const allowedEmail = String(env.FMR_ALLOWED_EMAIL ?? "").trim().toLowerCase();
         const authorization = createGoogleAuthorization({ environment: "candidate", allowedEmail, fetchImpl,
             readClientSecret: () => vault.readClientSecret() });
         grant = createGrantCoordinator({ environment: "candidate", allowedEmail, vault, authorization, clock,
             store: createFirestoreGrantStore({ environment: "candidate", request }) });
     }
-    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, grant, offlineSigner });
+    if (!Object.keys(operations).length) throw Error("At least one explicitly configured business operation required.");
+    if (["owner-online","owner-offline"].includes(env.FMR_WORKSPACE_ROUTING_UI) && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
+        operations.appEntry = () => ({ authorized: true });
+    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, folderId, grant, offlineSigner });
 }
 module.exports = { businessSpec, BusinessError, createWorkspaceBusiness, createConfiguredWorkspaceBusiness };

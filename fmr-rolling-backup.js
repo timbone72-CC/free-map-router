@@ -129,9 +129,9 @@ function publicMeta(state) {
 // Only one current revision and one pending operation are stored. The Drive
 // file itself remains ordinary backup v5 (older backups may be read/adopted).
 // All writers must cooperate with this reservation; no external writer CAS.
-function createRollingBackupCoordinator({ fileId, store, fetchImpl, clock=Date.now }={}) {
+function createRollingBackupCoordinator({ fileId, store, fetchImpl, folderId=WORKBOOK_FOLDER_ID, clock=Date.now }={}) {
     if (!id(fileId) || fileId===WORKBOOK_FOLDER_ID || !store) throw Error("Verified existing backup file and metadata store required.");
-    const drive=createRollingBackupTransport({fetchImpl,parse:parseReadable});
+    const drive=createRollingBackupTransport({fetchImpl,parse:parseReadable,folderId,fileId});
     async function current() {
         const row=await store.read();
         if (row!==null && (!row || typeof row.version!=="string" || !row.version || !validState(row.state) || row.state.fileId!==fileId)) throw blocked();
@@ -236,14 +236,17 @@ function createRollingBackupCoordinator({ fileId, store, fetchImpl, clock=Date.n
     }
     return Object.freeze({initialize,read,save:(token,input)=>mutate(token,input,"save"),clear:(token,input)=>mutate(token,input,"clear"),reconcile});
 }
-function createFirestoreRollingBackupStore({environment,request}={}) {
+function createFirestoreRollingBackupStore({environment,request,workspaceId=null}={}) {
+    if (workspaceId!==null && (environment!=="candidate" || typeof workspaceId!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(workspaceId)))
+        throw Error("Candidate workspace backup scope required.");
+    const scope=workspaceId===null?environment:"candidate-workspace-"+require("node:crypto").createHash("sha256").update(workspaceId).digest("hex");
     if (!["candidate","production"].includes(environment)) throw Error("Backup environment required.");
     if (!request) {
         const {GoogleAuth}=require("google-auth-library");
         const auth=new GoogleAuth({scopes:["https://www.googleapis.com/auth/datastore"]});
         request=async options=>(await auth.request({...options,timeout:10000,retry:false})).data;
     }
-    const url="https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_rolling_backup/"+environment;
+    const url="https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_rolling_backup/"+scope;
     async function call(options,conflicts) {
         try {return {data:await request(options)};}
         catch(e) {if(conflicts.includes(e?.response?.data?.error?.status))return null;throw blocked();}

@@ -230,3 +230,43 @@ test("pinned permanent reads reject absent or substituted records before media a
         assert.throws(() => createGovernedDriveReader({ fileIds: ids }), /file IDs/);
     }
 });
+
+test("isolated inbox verifies folder and exact file before media, rejects moved/live parent and never uses ambient credentials", async () => {
+    const { createIsolatedWorkbookInboxReader } = require("../fmr-drive-records.js");
+    const { WORKBOOK_INBOX_NAME } = require("../workbook-inbox-reader.js");
+    const folderId = "isolated-folder", fileId = "isolated-inbox";
+    const payload = { app: "free-map-router", inboxVersion: 1, source: "fixture",
+        updatedAt: "2026-11-30T12:00:00Z", addresses: [{ address: "300 Third St, Elk City, OK 73644", source: "GIS" }] };
+    const raw = JSON.stringify(payload);
+    let calls = [], wrong = false;
+    const meta = { id: fileId, name: WORKBOOK_INBOX_NAME, mimeType: "application/json", parents: [folderId],
+        trashed: false, version: "1", size: String(Buffer.byteLength(raw)) };
+    const read = createIsolatedWorkbookInboxReader({ folderId, fileId, fetchImpl: async (url, options) => {
+        const u = new URL(url); calls.push(u);
+        assert.equal(options.headers.authorization, "Bearer owner-token");
+        assert.equal(options.method, "GET");
+        assert.ok(!url.includes(WORKBOOK_FOLDER_ID));
+        if (u.pathname.endsWith("/" + folderId)) return Response.json({ id: folderId, name: "Free Map Router", mimeType: "application/vnd.google-apps.folder", trashed: false });
+        if (u.pathname === "/drive/v3/files") { assert.match(u.searchParams.get("q"), /isolated-folder/);
+            return Response.json({ files: [{ ...meta, ...(wrong ? { parents: [WORKBOOK_FOLDER_ID] } : {}) }] }); }
+        assert.ok(u.pathname.endsWith("/" + fileId));
+        return u.searchParams.has("alt") ? new Response(raw) : Response.json(meta);
+    } });
+    assert.deepEqual(await read("owner-token"), payload); assert.equal(calls.length, 4);
+    calls = []; wrong = true;
+    await assert.rejects(read("owner-token"), { code: "DRIVE_RECORD_INVALID" });
+    assert.equal(calls.length, 2);
+    assert.throws(() => createIsolatedWorkbookInboxReader({ folderId: WORKBOOK_FOLDER_ID, fileId }));
+});
+test("candidate reservation scopes are separate from existing candidate and production records", async () => {
+    const { createFirestoreDriveSaveStore } = require("../fmr-drive-records.js");
+    const { createFirestoreRollingBackupStore } = require("../fmr-rolling-backup.js");
+    const calls = [], request = async o => { calls.push(o.url); throw Object.assign(Error(), { response: { data: { error: { status: "NOT_FOUND" } } } }); };
+    for (const workspaceId of [null,"first","second"]) {
+        await createFirestoreDriveSaveStore({ environment: "candidate", workspaceId, request }).read("corrections");
+        await createFirestoreRollingBackupStore({ environment: "candidate", workspaceId, request }).read();
+    }
+    assert.equal(new Set(calls).size, 6);
+    assert.throws(() => createFirestoreDriveSaveStore({ environment: "production", workspaceId: "first", request }));
+    assert.throws(() => createFirestoreRollingBackupStore({ environment: "production", workspaceId: "first", request }));
+});
