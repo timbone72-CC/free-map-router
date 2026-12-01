@@ -142,6 +142,7 @@
                 if (!hash(csrf)) throw failure("SESSION_REQUIRED");
                 headers["x-fmr-csrf"] = csrf;
             }
+            if (disposed) throw failure("AUTH_CONTROLLER_CLOSED");
             let response, result;
             try {
                 response = await fetchImpl(origin + "/workspace-auth/" + path, { method, headers, credentials: "same-origin",

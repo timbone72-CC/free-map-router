@@ -105,3 +105,20 @@ test("worker lifecycle uses waitUntil and leaves auth and data network-only", as
     events.fetch({ request: request("/", { mode: "navigate" }), respondWith(promise) { pending = promise; } });
     assert.equal(await (await pending).text(), f.assets["/"]);
 });
+
+test("workspace shell has separate cache, serves /app only, never intercepts account or authentication", async () => {
+    const f = fixture();
+    f.assets["/app"] = f.assets["/"]; delete f.assets["/"];
+    const manifest = { ...f.manifest, entryPath: "/app", entries: f.manifest.entries.map(e => e.path === "/" ? { ...e, path: "/app" } : e) };
+    const shell = createShell({ ...f.dependencies, manifest });
+    assert.match(shell.name, /^fmr-workspace-offline-shell-/);
+    await shell.install();
+    const legacy = PREFIX + hash("legacy");
+    f.rows.set(legacy, new Map()); await shell.activate();
+    assert.ok(f.rows.has(legacy));
+    f.setOffline(true);
+    const req = request("/app", { mode: "navigate" });
+    assert.equal(await (await shell.serve(req, shell.match(req))).text(), f.assets["/app"]);
+    for (const path of ["/", "/index.html", "/app?update=123", "/workspace-auth/status", "/workspace-auth/business/app-entry"])
+        assert.equal(shell.match(request(path, { mode: "navigate" })), null);
+});

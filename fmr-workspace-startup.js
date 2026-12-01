@@ -34,7 +34,10 @@
                     PublicKeyCredential: root.PublicKeyCredential, hostname: root.location.hostname }),
             });
             panel = root.FMRWorkspaceControls.mountWorkspaceControls({ document: doc, container: connection, controller,
-                window: root, resumeVerifiedIdentity: verified, onDisconnected: disconnected,
+                window: root, resumeVerifiedIdentity: verified, onDisconnected: () => {
+                    try { root.localStorage.removeItem("fmr_workspace_offline_lease_v1"); } catch {}
+                    disconnected();
+                },
                 onConnected: () => {
                     disconnected();
                     const ticket = generation;

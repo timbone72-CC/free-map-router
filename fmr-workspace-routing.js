@@ -33,25 +33,42 @@
         HOME_BY_CONFLICT: "The route cannot meet the selected Home by time.",
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
     };
-    function createBridge({ controller, online, onUnavailable = () => {}, clock = Date.now } = {}) {
-        let active = true, verified = false, expiresAt = 0, queue = Promise.resolve();
+    function createBridge({ controller, online, leaseStore = null, onUnavailable = () => {}, clock = Date.now } = {}) {
+        let active = true, verified = false, expiresAt = 0, offlineExpiresAt = 0, queue = Promise.resolve();
         const listeners = new Set();
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
         function suspend() {
             if (!active) return;
-            verified = false; publish(); onUnavailable();
+            verified = false; offlineExpiresAt = 0;
+            try { leaseStore?.clear(); } catch {}
+            publish(); onUnavailable();
+        }
+        const canUseLocal = () => active && (isConnected() || !online() && clock() < offlineExpiresAt);
+        async function offline() {
+            verified = false; publish();
+            if (!active || !leaseStore || online()) { suspend(); return false; }
+            try { offlineExpiresAt = await leaseStore.read() ?? 0; } catch { offlineExpiresAt = 0; }
+            if (!canUseLocal()) { suspend(); return false; }
+            return true;
         }
         async function verify() {
-            if (!active || !online()) return false;
+            if (!active) return false;
+            if (!online()) return offline();
             try {
                 const status = await controller.status();
-                if (!status.connected || !Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock() ||
-                    (await controller.businessOperation("appEntry")).authorized !== true || !active || !online()) {
-                    suspend(); return false;
-                }
+                if (!status.connected || !Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend(); return false; }
+                const entry = await controller.businessOperation("appEntry");
+                if (entry.authorized !== true || !active) { suspend(); return false; }
+                if (leaseStore) offlineExpiresAt = await leaseStore.save(entry.offlineLease);
+                if (!online()) return offline();
                 verified = true; expiresAt = status.expiresAt; publish(); return true;
-            } catch { suspend(); return false; }
+            } catch (e) {
+                // Explicit server denial never falls back to offline. Only an
+                // actually offline network failure can use an existing lease.
+                if (!online() && !e?.statusCode && leaseStore) return offline();
+                suspend(); return false;
+            }
         }
         function enqueue(fn) {
             const next = queue.catch(() => {}).then(fn); queue = next; return next;
@@ -60,7 +77,10 @@
             const name = operation(kind, payload);
             const input = payload === undefined ? undefined : JSON.parse(JSON.stringify(payload));
             return enqueue(async () => {
-                if (!isConnected()) { suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" }); }
+                if (!isConnected()) {
+                    if (!online() && await offline()) throw Object.assign(Error("Offline. Saved work stays on this device."), { code: "OFFLINE" });
+                    suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
+                }
                 try { return await controller.businessOperation(name, input); }
                 catch (e) {
                     if (["SESSION_REQUIRED","IDENTITY_REQUIRED","DEVICE_REQUIRED","ENTITLEMENT_INACTIVE"].includes(e?.code)) suspend();
@@ -71,34 +91,52 @@
         }
         function dispose() { active = false; verified = false; listeners.clear(); controller.dispose(); }
         return Object.freeze({ request, isConnected, subscribe(fn) { listeners.add(fn); fn(isConnected()); return () => listeners.delete(fn); },
-            verify: () => enqueue(verify), suspend, dispose });
+            verify: () => enqueue(verify), offline: () => enqueue(offline), canUseLocal, suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
-        if (root.location.origin !== origin || root.location.pathname !== "/app" || root.navigator.onLine === false ||
-            root.navigator.serviceWorker?.controller || !root.FMRConnectionUI || !root.FMRWorkspaceBrowser) return false;
+        const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
+        const worker = root.navigator.serviceWorker?.controller;
+        const workerUrl = origin + "/fmr-workspace-offline-worker.js";
+        if (root.location.origin !== origin || root.location.pathname !== "/app" ||
+            (worker && (!publicKey || worker.scriptURL !== workerUrl)) ||
+            (!publicKey && root.navigator.onLine === false) || !root.FMRConnectionUI || !root.FMRWorkspaceBrowser) return false;
         let controller, bridge;
         try {
             const api = root.FMRWorkspaceBrowser, adapters = root.FMRConnectionUI;
+            const vault = api.createInstallationVault(root.indexedDB);
+            const leaseStore = publicKey ? root.FMRWorkspaceOffline.createLeaseStore({ storage: root.localStorage,
+                vault, crypto: root.crypto, origin, publicKey }) : null;
             controller = api.createWorkspaceBrowserAuth({ origin, fetchImpl: root.fetch.bind(root),
-                vault: api.createInstallationVault(root.indexedDB), locks: root.navigator.locks,
+                vault, locks: root.navigator.locks,
                 navigate: url => root.location.assign(url),
                 passkeys: api.createNativePasskeys({ credentials: root.navigator.credentials,
                     PublicKeyCredential: root.PublicKeyCredential, hostname: root.location.hostname }) });
-            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, onUnavailable });
+            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, onUnavailable });
             if (!await bridge.verify()) { bridge.dispose(); return false; }
             root.FMRRouteConnection = Object.freeze({ request: bridge.request, isConnected: bridge.isConnected, subscribe: bridge.subscribe });
             root.FMRPermanentRecords = adapters.createPermanentRecords({ request: bridge.request, crypto: root.crypto });
             root.FMRWorkbookHandoff = adapters.createWorkbookHandoff({ request: bridge.request });
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });
             const status = root.document.getElementById("fmrWorkspaceRouteStatus");
-            if (status) status.textContent = "Connected — routine work uses this approved device.";
-            // No offline lease is issued in this stage. A lost connection
-            // conceals the app without deleting any local work.
-            root.addEventListener("offline", bridge.suspend);
-            root.addEventListener("pagehide", bridge.dispose, { once: true });
+            const display = () => { if (status) status.textContent = bridge.isConnected() ?
+                "Connected — routine work uses this approved device." : "Offline — local work only."; };
+            bridge.subscribe(display);
+            if (leaseStore && bridge.isConnected() && root.navigator.serviceWorker) {
+                void root.navigator.serviceWorker.register("/fmr-workspace-offline-worker.js", {
+                    scope: "/app", updateViaCache: "none" }).catch(() => {});
+            }
+            root.addEventListener("offline", () => void bridge.offline());
+            root.addEventListener("online", () => void bridge.verify());
+            root.addEventListener("storage", event => {
+                if (event.key === root.FMRWorkspaceOffline?.KEY && event.newValue === null) bridge.suspend();
+            });
+            const timer = root.setInterval(() => {
+                if (root.navigator.onLine === false) void bridge.offline();
+                else if (!bridge.canUseLocal()) void bridge.verify();
+            }, 60000);
+            root.addEventListener("pagehide", () => { root.clearInterval(timer); bridge.dispose(); }, { once: true });
             root.document.addEventListener("visibilitychange", () => {
-                if (root.document.visibilityState === "visible" && bridge.isConnected()) void bridge.verify();
-                else if (root.document.visibilityState === "visible") bridge.suspend();
+                if (root.document.visibilityState === "visible") void bridge.verify();
             });
             return true;
         } catch { if (bridge) bridge.dispose(); else controller?.dispose(); return false; }

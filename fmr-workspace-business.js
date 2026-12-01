@@ -41,7 +41,7 @@ function businessSpec(path, method) {
     const key = method + " " + path.slice("/workspace-auth/business/".length);
     return Object.hasOwn(specs, key) ? specs[key] : null;
 }
-function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, grant = null } = {}) {
+function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, grant = null, offlineSigner = null } = {}) {
     if (typeof workspaceId !== "string" || typeof workspaceStore?.authorizeBusiness !== "function" ||
         !operations || typeof operations !== "object" || Object.keys(operations).some(k =>
             !Object.values(specs).some(s => s.kind === k) || typeof operations[k] !== "function"))
@@ -50,7 +50,7 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
         (!exact(pins, FILE_KINDS) || !FILE_KINDS.every(k => fileId(pins[k])) || new Set(Object.values(pins)).size !== FILE_KINDS.length ||
             typeof grant?.currentBinding !== "function" || typeof grant?.access !== "function")) throw Error("Business resource configuration incomplete.");
     const fixedPins = pins ? Object.freeze({ ...pins }) : null;
-    async function handle(path, method, { actor, credential, input } = {}) {
+    async function handle(path, method, { actor, credential, input, sessionExpiresAt } = {}) {
         const spec = businessSpec(path, method);
         if (!spec || !Object.hasOwn(operations, spec.kind)) throw disabled();
         if (!exact(actor, ["environment", "workspaceId", "subject"]) || actor.environment !== "candidate" || actor.workspaceId !== workspaceId) throw deny();
@@ -86,6 +86,7 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             let result;
             if (spec.kind === "appEntry") {
                 result = { authorized: true };
+                if (offlineSigner) result.offlineLease = offlineSigner.issue({ actor, credential, decision: dispatch, sessionExpiresAt });
             } else if (spec.kind === "optimize") {
                 result = await operation(validated); validateBackendResponse(validated, result);
             } else if (spec.kind === "inbox") {
@@ -126,7 +127,7 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
     }
     return Object.freeze({ handle });
 }
-function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers = {}, clock = Date.now } = {}) {
+function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers = {}, clock = Date.now, offlineSigner = null } = {}) {
     const mode = env.FMR_WORKSPACE_BUSINESS_MODE ?? "disabled";
     if (mode === "disabled") return null;
     if (mode !== "owner-migration" || env.FMR_WORKSPACE_AUTH_MODE !== "candidate" || env.FMR_AUTH_MODE !== "candidate")
@@ -150,7 +151,7 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
     if (handoff) { operations.routeOrder = handoff.routeOrder; operations.gigHandoff = handoff.gigHandoff; }
     if (backup) { operations.readBackup = backup.read; operations.saveBackup = backup.save; operations.clearBackup = backup.clear; }
     if (!Object.keys(operations).length) throw Error("At least one explicitly configured business operation required.");
-    if (env.FMR_WORKSPACE_ROUTING_UI === "owner-online" && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
+    if (["owner-online","owner-offline"].includes(env.FMR_WORKSPACE_ROUTING_UI) && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
         operations.appEntry = () => ({ authorized: true });
     let pins = null, grant = null;
     if (Object.keys(operations).some(k => Object.values(specs).some(s => s.kind === k && s.files))) {
@@ -164,6 +165,6 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
         grant = createGrantCoordinator({ environment: "candidate", allowedEmail, vault, authorization, clock,
             store: createFirestoreGrantStore({ environment: "candidate", request }) });
     }
-    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, grant });
+    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, grant, offlineSigner });
 }
 module.exports = { businessSpec, BusinessError, createWorkspaceBusiness, createConfiguredWorkspaceBusiness };

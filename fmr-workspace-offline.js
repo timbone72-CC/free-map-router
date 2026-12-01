@@ -1,0 +1,55 @@
+(function attach(root, factory) {
+    "use strict";
+    const api = factory();
+    if (typeof module === "object" && module.exports) module.exports = api;
+    else root.FMRWorkspaceOffline = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function build() {
+    "use strict";
+    const KEY = "fmr_workspace_offline_lease_v1", MAX_MS = 86400000;
+    const exact = (v, keys) => v && typeof v === "object" && !Array.isArray(v) &&
+        Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+    const decode = value => {
+        if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value) || value.length > 8192) throw Error("Invalid offline lease.");
+        return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    };
+    function clear(storage) { storage.removeItem(KEY); }
+    function createLeaseStore({ storage, vault, crypto, origin, publicKey, clock = Date.now } = {}) {
+        async function validate(lease) {
+            const time = clock();
+            if (!exact(lease, ["payload","signature"]) || !Number.isSafeInteger(time)) throw Error("Invalid offline lease.");
+            const key = await crypto.subtle.importKey("spki", decode(publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+            if (!await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, decode(lease.signature),
+                new TextEncoder().encode(lease.payload))) throw Error("Invalid offline signature.");
+            const c = JSON.parse(new TextDecoder().decode(decode(lease.payload))), device = await vault.read();
+            if (!exact(c, ["schema","origin","workspaceId","subject","deviceId","deviceDigest","issuedAt","expiresAt"]) ||
+                c.schema !== 1 || c.origin !== origin || typeof c.workspaceId !== "string" || !c.workspaceId ||
+                typeof c.subject !== "string" || !c.subject || !device || c.deviceId !== device.deviceId ||
+                !Number.isSafeInteger(c.issuedAt) || !Number.isSafeInteger(c.expiresAt) ||
+                c.expiresAt <= c.issuedAt || c.expiresAt - c.issuedAt > MAX_MS || time < c.issuedAt || time >= c.expiresAt)
+                throw Error("Offline authorization expired or belongs to another device.");
+            const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(device.secret))),
+                x => x.toString(16).padStart(2, "0")).join("");
+            if (c.deviceDigest !== digest) throw Error("Offline device mismatch.");
+            return { expiresAt: c.expiresAt, time };
+        }
+        async function save(lease) {
+            const result = await validate(lease);
+            storage.setItem(KEY, JSON.stringify({ lease, lastSeen: result.time }));
+            return result.expiresAt;
+        }
+        async function read() {
+            const raw = storage.getItem(KEY);
+            if (!raw || raw.length > 16384) return null;
+            try {
+                const row = JSON.parse(raw);
+                if (!exact(row, ["lease","lastSeen"]) || !Number.isSafeInteger(row.lastSeen)) throw Error();
+                const result = await validate(row.lease);
+                if (result.time < row.lastSeen || storage.getItem(KEY) !== raw) throw Error();
+                storage.setItem(KEY, JSON.stringify({ lease: row.lease, lastSeen: result.time }));
+                return result.expiresAt;
+            } catch { clear(storage); return null; }
+        }
+        return Object.freeze({ save, read, clear: () => clear(storage) });
+    }
+    return Object.freeze({ KEY, clear, createLeaseStore });
+});

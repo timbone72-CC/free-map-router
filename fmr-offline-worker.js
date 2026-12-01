@@ -10,21 +10,23 @@
     const PREFIX = "fmr-offline-shell-";
     const HEX = /^[a-f0-9]{64}$/;
     function cacheKey(manifest) {
-        if (!HEX.test(manifest?.version) || !Array.isArray(manifest.entries) ||
+        const entryPath = manifest?.entryPath ?? "/";
+        if (!["/","/app"].includes(entryPath) || !HEX.test(manifest?.version) || !Array.isArray(manifest.entries) ||
             manifest.entries.length < 1 || manifest.entries.length > 100 ||
             manifest.entries.some(entry => !HEX.test(entry.digest) ||
-                !(entry.path === "/" || /^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.(?:js|css|svg|webmanifest)(?:\?v=[A-Za-z0-9._-]+)?$/.test(entry.path)) ||
+                !(entry.path === entryPath || /^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.(?:js|css|svg|webmanifest)(?:\?v=[A-Za-z0-9._-]+)?$/.test(entry.path)) ||
                 entry.path.includes("..")) ||
             new Set(manifest.entries.map(entry => entry.path)).size !== manifest.entries.length ||
-            !manifest.entries.some(entry => entry.path === "/")) throw Error("Invalid offline shell manifest.");
-        return PREFIX + manifest.version;
+            !manifest.entries.some(entry => entry.path === entryPath)) throw Error("Invalid offline shell manifest.");
+        return (entryPath === "/app" ? "fmr-workspace-offline-shell-" : PREFIX) + manifest.version;
     }
     async function digest(response, crypto) {
         const bytes = await response.clone().arrayBuffer();
         return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
     }
     function createShell({ manifest, origin, caches, fetch, crypto }) {
-        const name = cacheKey(manifest);
+        const name = cacheKey(manifest), entryPath = manifest.entryPath ?? "/";
+        const prefix = entryPath === "/app" ? "fmr-workspace-offline-shell-" : PREFIX;
         const urls = new Map(manifest.entries.map(entry => [new URL(entry.path, origin).href, entry.digest]));
         function match(request) {
             if (request.method !== "GET") return null;
@@ -33,10 +35,10 @@
             if (request.mode === "navigate") {
                 // Explicit Update App stays network-only. Never cache OAuth
                 // callback URLs, query strings, or other navigation targets.
-                return (url.pathname === "/" || url.pathname === "/index.html") && !url.search
-                    ? new URL("/", origin).href : null;
+                return (url.pathname === entryPath || entryPath === "/" && url.pathname === "/index.html") && !url.search
+                    ? new URL(entryPath, origin).href : null;
             }
-            return urls.has(url.href) && url.pathname !== "/" ? url.href : null;
+            return urls.has(url.href) && url.pathname !== entryPath ? url.href : null;
         }
         async function install() {
             // Verify the complete release before publishing it to CacheStorage.
@@ -61,7 +63,7 @@
         async function activate() {
             // Never skip waiting or force control of an open writing tab.
             for (const key of await caches.keys()) {
-                if (key.startsWith(PREFIX) && key !== name) await caches.delete(key);
+                if (key.startsWith(prefix) && key !== name) await caches.delete(key);
             }
         }
         async function serve(request, key) {
