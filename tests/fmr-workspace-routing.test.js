@@ -60,3 +60,33 @@ test("valid offline lease allows local work, never dispatches cloud write, expir
     time = 3000; assert.equal(await bridge.offline(), false); assert.equal(bridge.canUseLocal(), false);
     assert.ok(invalidated);
 });
+
+test("continuous online work renews short offline lease before expiry, coalesces maintenance, never prompts sign-in", async () => {
+    let time = 1000, online = true, calls = [], leaseExpiry = 0;
+    const bridge = createBridge({ online: () => online, clock: () => time,
+        leaseStore: { async save(lease) { leaseExpiry = lease.expiresAt; return leaseExpiry; },
+            async read() { return time < leaseExpiry ? leaseExpiry : null; }, clear() { leaseExpiry = 0; } },
+        controller: { async status() { calls.push("status"); return { connected: true, expiresAt: time + 1000000 }; },
+            async businessOperation(name) { calls.push(name); return { authorized: true, offlineLease: { expiresAt: time + 60000 } }; }, dispose() {} } });
+    assert.equal(await bridge.verify(), true);
+    time = 20000; await bridge.maintain();
+    assert.deepEqual(calls, ["status", "appEntry"]);
+    time = 31000; await Promise.all([bridge.maintain(), bridge.maintain(), bridge.verify()]);
+    assert.deepEqual(calls, ["status", "appEntry", "status", "appEntry"]);
+    assert.equal(leaseExpiry, 91000);
+    time = 62000; online = false;
+    assert.equal(await bridge.offline(), true);
+    assert.equal(bridge.canUseLocal(), true);
+});
+test("queued offline notification after connection returns rechecks without invalidating saved lease", async () => {
+    let time = 1000, online = true, invalidated = 0;
+    const calls = [];
+    const bridge = createBridge({ online: () => online, clock: () => time,
+        leaseStore: { async save() { return time + 60000; }, async read() { return time + 60000; }, clear() { invalidated++; } },
+        controller: { async status() { calls.push("status"); return { connected: true, expiresAt: time + 120000 }; },
+            async businessOperation(name) { calls.push(name); return { authorized: true, offlineLease: {} }; }, dispose() {} } });
+    await bridge.verify();
+    online = false; const pending = bridge.offline(); online = true;
+    assert.equal(await pending, true); assert.equal(bridge.isConnected(), true);
+    assert.equal(invalidated, 0); assert.deepEqual(calls, ["status","appEntry","status","appEntry"]);
+});

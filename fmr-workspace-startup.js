@@ -24,7 +24,8 @@
         function disconnected() { generation++; admin?.dispose(); admin = null; management.replaceChildren(); }
         try {
             const verified = root.location.hash === callback;
-            if (verified) root.history.replaceState(null, "", root.location.pathname + root.location.search);
+            const update = /^\?update=[0-9]{1,16}$/.test(root.location.search);
+            if (verified || update) root.history.replaceState(null, "", root.location.pathname + (update ? "" : root.location.search) + (verified ? "" : root.location.hash));
             const api = root.FMRWorkspaceBrowser;
             controller = api.createWorkspaceBrowserAuth({
                 origin: root.location.origin, fetchImpl: root.fetch.bind(root),
