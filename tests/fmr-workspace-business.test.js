@@ -72,7 +72,7 @@ test("candidate inbox uses the exact authorized owner token; live folder cannot 
             folderId, fileIds: pins, grantSubject: "owner", version }; } },
         grant: { async currentBinding() { return { subject: "owner", generation: "g" }; },
             async access() { return { subject: "owner", generation: "g", accessToken: "owner-token" }; } },
-        operations: { async inbox(t) { token = t; return { app: "free-map-router", inboxVersion: 1, source: "fixture",
+        operations: { async inbox(t) { token = t; return { app: "free-map-router", inboxVersion: 1, source: "InspectorADE Repeat Job Predictor - LIVE",
             updatedAt: "2026-11-30T12:00:00Z", addresses: [{ address: "300 Third St, Elk City, OK 73644", source: "GIS" }] }; } } });
     await svc.handle("/workspace-auth/business/workbook-inbox", "GET", { actor, credential });
     assert.equal(token, "owner-token");

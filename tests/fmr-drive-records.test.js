@@ -235,7 +235,7 @@ test("isolated inbox verifies folder and exact file before media, rejects moved/
     const { createIsolatedWorkbookInboxReader } = require("../fmr-drive-records.js");
     const { WORKBOOK_INBOX_NAME } = require("../workbook-inbox-reader.js");
     const folderId = "isolated-folder", fileId = "isolated-inbox";
-    const payload = { app: "free-map-router", inboxVersion: 1, source: "fixture",
+    const payload = { app: "free-map-router", inboxVersion: 1, source: "InspectorADE Repeat Job Predictor - LIVE",
         updatedAt: "2026-11-30T12:00:00Z", addresses: [{ address: "300 Third St, Elk City, OK 73644", source: "GIS" }] };
     const raw = JSON.stringify(payload);
     let calls = [], wrong = false;

@@ -32,6 +32,11 @@ back to isolated files; isolated workbook imports, verifies Order/Gig IDs.
 No live artifact inspected or mutated. Cross-system reality gate remains
 pending; source changes remain disabled by default.
 
+Initial CI run 46564316952: 971/973 passed. Both new inbox fixtures used an
+invalid source marker; the existing inbox parser correctly rejected them.
+Correct fixtures to the established workbook source marker; no runtime
+parser or provider changes.
+
 Three focused new tests plus existing fixture for wrong folder, expected
 973 tests (prior 970). Exact-head CI pending; no independent local run.
 No cloud deployment, credentials, file creation or live configuration.
