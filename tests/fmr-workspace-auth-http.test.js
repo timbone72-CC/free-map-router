@@ -140,3 +140,17 @@ test("management HTTP uses verified actor and device only and charges privileged
     assert.deepEqual(f.calls.filter(c => ["source", "actor"].includes(c[0])).map(c => c[1]), ["privileged", "privileged"]);
     assert.deepEqual(result.body, { changed: true });
 });
+
+test("admin enrollment finish takes identity proof only from protected cookie and applies enrollment admission", async () => {
+    const calls = [];
+    const f = fixture({ management: { async handle(path, context) { calls.push({ path, context }); return { enrolled: true }; } } });
+    const path = "/workspace-auth/manage/admin-enrollment/finish";
+    const h = { cookie: sessionCookie, "x-fmr-csrf": csrf };
+    assert.equal((await f.send(path, { headers: h })).status, 401);
+    assert.equal(calls.length, 0);
+    const result = await f.send(path, { headers: { ...h, cookie: sessionCookie + "; " + proofCookie } });
+    assert.equal(result.status, 200);
+    assert.equal(calls[0].context.loginProof, proof);
+    assert.deepEqual(calls[0].context.actor, who);
+    assert.deepEqual(f.calls.filter(c => ["source", "actor"].includes(c[0])).map(c => c[1]), Array(4).fill("enrollment"));
+});

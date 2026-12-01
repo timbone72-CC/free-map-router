@@ -13,6 +13,7 @@ const managementPaths = Object.freeze({
     "/workspace-auth/manage/permissions": ["POST", "privileged"],
     "/workspace-auth/manage/challenge": ["POST", "privileged"],
     "/workspace-auth/manage/change": ["POST", "privileged"],
+    "/workspace-auth/manage/admin-enrollment/finish": ["POST", "enrollment"],
 });
 const paths = Object.freeze({
     "/workspace-auth/start": ["POST", "login"],
@@ -66,6 +67,7 @@ const errors = Object.freeze({
     LOGIN_EXPIRED: [401, "IDENTITY_REQUIRED"],
     AUTH_RATE_DENIED: [403, "AUTH_DENIED"],
     MANAGEMENT_DENIED: [403, "MANAGEMENT_DENIED"],
+    ADMIN_ENROLLMENT_DENIED: [403, "MANAGEMENT_DENIED"],
     PRIVILEGED_PROOF_DENIED: [403, "MANAGEMENT_DENIED"],
     PASSKEY_DENIED: [403, "MANAGEMENT_DENIED"],
     WORKSPACE_ACTION_DENIED: [403, "MANAGEMENT_DENIED"],
@@ -169,7 +171,11 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))
                     throw fail(403, "CSRF_REQUIRED");
                 const actor = Object.freeze({ environment, workspaceId: session.workspaceId, subject: session.subject });
-                const result = await management.handle(url.pathname, { actor, credential, sessionToken, input });
+                const finishEnrollment = url.pathname === "/workspace-auth/manage/admin-enrollment/finish";
+                const loginProof = finishEnrollment ? readWorkspaceProofCookie(cookies) : null;
+                if (finishEnrollment && !loginProof) throw fail(401, "IDENTITY_REQUIRED");
+                const result = await management.handle(url.pathname, { actor, credential, sessionToken, input,
+                    ...(finishEnrollment ? { loginProof } : {}) });
                 return json(response, 200, result);
             }
             if (!same(request.headers["x-fmr-csrf"], session.csrfToken)) throw fail(403, "CSRF_REQUIRED");

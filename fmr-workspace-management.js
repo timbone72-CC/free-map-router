@@ -2,6 +2,7 @@
 
 const { createPrivilegedProofService } = require("./fmr-privileged-proof.js");
 const { createFirestoreWorkspaceStore } = require("./fmr-workspace-store.js");
+const { createAdminEnrollmentProof } = require("./fmr-admin-enrollment.js");
 const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v) &&
     (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null) &&
     Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
@@ -18,17 +19,27 @@ const mutations = Object.freeze({
 // go through the existing policy-owning store, with a request-local proof
 // callback invoked inside the mutation. No mutable global request state.
 function createWorkspaceManagement({ environment, sessions, passkeys, challengeStore,
-    workspaceOptions = {}, clock = Date.now } = {}) {
+    workspaceOptions = {}, clock = Date.now, consumeMemberAcceptance = null, adminEnrollment = null } = {}) {
     if (!["candidate", "production"].includes(environment) ||
         ["authenticationOptions", "verifyAssertion"].some(k => typeof passkeys?.[k] !== "function") ||
         !workspaceOptions || typeof workspaceOptions !== "object" || Array.isArray(workspaceOptions) ||
-        Object.keys(workspaceOptions).some(k => !["request", "allowDeviceRegistration", "allowMembershipChanges"].includes(k)))
+        Object.keys(workspaceOptions).some(k => !["request", "allowDeviceRegistration", "allowMembershipChanges"].includes(k)) ||
+        (consumeMemberAcceptance !== null && typeof consumeMemberAcceptance !== "function") ||
+        (adminEnrollment !== null && (!exact(adminEnrollment, ["verifyIdentity", "deliver"]) ||
+            typeof adminEnrollment.verifyIdentity !== "function" || typeof adminEnrollment.deliver !== "function")))
         throw Error("Management configuration incomplete.");
-    const options = Object.freeze({ ...workspaceOptions, environment, clock });
+    const ceremony = adminEnrollment ? createAdminEnrollmentProof({
+        environment, clock, passkeys, store: challengeStore, verifyIdentity: adminEnrollment.verifyIdentity,
+    }) : null;
+    const options = Object.freeze({ ...workspaceOptions, environment, clock, adminEnrollment: ceremony });
+    const allowed = Object.freeze({ ...mutations,
+        ...(consumeMemberAcceptance ? { "member.invite": "updateMembership" } : {}),
+        ...(ceremony ? { "admin.enrollFactor": "beginAdminEnrollment" } : {}),
+    });
     const read = createFirestoreWorkspaceStore(options);
     const proofs = createPrivilegedProofService({ environment, sessions, workspaceStore: read, store: challengeStore,
         verifyAssertion: args => passkeys.verifyAssertion(args), clock });
-    async function handle(path, { actor, credential, sessionToken, input } = {}) {
+    async function handle(path, { actor, credential, sessionToken, input, loginProof } = {}) {
         if (!exact(actor, ["environment", "workspaceId", "subject"]) || actor.environment !== environment ||
             !subject(actor.subject)) throw denied();
         if (path === "/workspace-auth/manage/members") return read.listMembers(actor, credential);
@@ -37,10 +48,22 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             if (!exact(input, ["targetSubject"]) || !subject(input.targetSubject)) throw denied();
             return read.readPermissionSettings(actor, credential, input.targetSubject);
         }
+        if (path === "/workspace-auth/manage/admin-enrollment/finish") {
+            if (!ceremony || !exact(input, ["ownerDeviceId", "version", "registrationChallenge", "possessionChallenge", "registration", "assertion"]) ||
+                !stamp(input.version) || typeof loginProof !== "string") throw denied();
+            // The proof cookie is supplied by HTTP, never by request JSON.
+            const verified = await adminEnrollment.verifyIdentity(loginProof);
+            if (!exact(verified, ["environment", "workspaceId", "subject"]) ||
+                Object.keys(actor).some(k => actor[k] !== verified[k])) throw denied();
+            return read.finishAdminEnrollment(actor, credential, input.ownerDeviceId, input.version, {
+                loginProof, registrationChallenge: input.registrationChallenge,
+                possessionChallenge: input.possessionChallenge, registration: input.registration, assertion: input.assertion,
+            });
+        }
         const begin = path === "/workspace-auth/manage/challenge";
         if (!begin && path !== "/workspace-auth/manage/change") throw denied();
         if (!exact(input, ["intent", "version", ...(begin ? [] : ["proof"])]) || !stamp(input.version) ||
-            !input.intent || typeof input.intent.action !== "string" || !Object.hasOwn(mutations, input.intent.action))
+            !input.intent || typeof input.intent.action !== "string" || !Object.hasOwn(allowed, input.intent.action))
             throw denied();
         if (begin) {
             // Actual policy and target checks still run inside the mutation.
@@ -53,13 +76,26 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             !input.proof.assertion || typeof input.proof.assertion !== "object" || Array.isArray(input.proof.assertion))
             throw denied();
         let consumed = false;
-        const store = createFirestoreWorkspaceStore({ ...options, verifyPrivileged: async expected => {
+        const store = createFirestoreWorkspaceStore({ ...options,
+            // Trusted acceptance provider consumes independently verified
+            // consent bound to the exact administrator, target and revision.
+            verifyMemberIdentity: consumeMemberAcceptance, verifyPrivileged: async expected => {
             if (consumed) throw denied();
             consumed = true;
             return proofs.verify(sessionToken, credential, expected, input.proof);
         } });
-        const result = await store[mutations[input.intent.action]](actor, credential, input.intent, input.version);
+        const result = await store[allowed[input.intent.action]](actor, credential, input.intent, input.version);
         if (!consumed) throw denied();
+        if (input.intent.action === "admin.enrollFactor") {
+            // No registration material returned to the approving owner's
+            // browser. Trusted delivery must bind to the target installation.
+            const target = Object.freeze({ ...actor, subject: input.intent.targetSubject });
+            const delivered = await adminEnrollment.deliver(Object.freeze({
+                identity: target, deviceId: input.intent.deviceId, ceremony: result,
+            }));
+            if (delivered !== true) throw Object.assign(Error("Enrollment delivery unavailable."), { code: "ADMIN_ENROLLMENT_UNAVAILABLE" });
+            return { enrollmentPending: true, expiresAt: result.expiresAt };
+        }
         return result;
     }
     return Object.freeze({ handle });
