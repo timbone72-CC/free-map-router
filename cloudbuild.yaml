@@ -7,6 +7,7 @@ steps:
       - -c
       - |
         set -euo pipefail
+        npm ci --ignore-scripts --engine-strict
         npm test
         for file in *.js; do
           node --check "$$file"
