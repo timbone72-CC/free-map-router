@@ -35,6 +35,7 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
     const options = Object.freeze({ ...workspaceOptions, environment, clock, adminEnrollment: ceremony });
     const allowed = Object.freeze({ ...mutations,
         ...(consumeMemberAcceptance || delivery ? { "member.invite": "updateMembership" } : {}),
+        ...(delivery ? { "member.prepareInvite": "prepareMemberInvitation" } : {}),
         ...(ceremony ? { "admin.enrollFactor": "beginAdminEnrollment" } : {}),
     });
     const read = createFirestoreWorkspaceStore(options);
@@ -87,7 +88,8 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
         if (!exact(input, ["intent", "version", ...(begin ? [] : ["proof"])]) || !stamp(input.version) ||
             !input.intent || typeof input.intent.action !== "string" || !Object.hasOwn(allowed, input.intent.action))
             throw denied();
-        if (prepare && (!delivery || input.intent.action !== "member.invite")) throw denied();
+        if (prepare && (!delivery || input.intent.action !== "member.prepareInvite")) throw denied();
+        if (!begin && !prepare && input.intent.action === "member.prepareInvite") throw denied();
         if (begin) {
             // Actual policy and target checks still run inside the mutation.
             const issued = await proofs.begin(sessionToken, credential, input.intent, input.version);

@@ -243,6 +243,7 @@
                 // Snapshot exactly what the operator selected. Never change
                 // the intent or version after issuing the passkey challenge.
                 const body = { intent: JSON.parse(JSON.stringify(intent)), version: observedVersion };
+                if (prepare) body.intent.action = "member.prepareInvite";
                 if (!(await statusInternal()).connected) throw failure("SESSION_REQUIRED");
                 const issued = await request("manage/challenge", { protectedWrite: true, body });
                 if (!token(issued.authenticationOptions?.challenge) || !Number.isSafeInteger(issued.expiresAt) ||

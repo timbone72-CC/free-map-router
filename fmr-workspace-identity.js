@@ -143,7 +143,6 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         if (admitIdentity) await admitIdentity(identity);
         try { await membership(identity); }
         catch (e) { if (!invitations || await invitations.canAccept(identity) !== true) throw e; }
-        // Trusted HTTP caller charges the verified actor before creating a proof.
         const createdAt = now(clock, PROOF_MS), expiresAt = createdAt + PROOF_MS;
         const proof = random();
         if (await storage("create", hash(proof), { ...identity, createdAt, expiresAt }) !== true) throw unavailable();

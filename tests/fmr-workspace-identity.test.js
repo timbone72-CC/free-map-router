@@ -167,7 +167,7 @@ test("Firestore identity proof adapter isolates environments and consumes exact 
     assert.match(loginRequests[0].url, /\/fmr_workspace_candidate_logins\?/);
 });
 
-test("trusted callback admission runs after verified membership and before durable identity proof", async () => {
+test("trusted callback admission runs after verified Google identity and before durable identity proof", async () => {
     const f = fixture(), { input } = await f.begin();
     let observed;
     await assert.rejects(f.service().finish(input, async actor => {

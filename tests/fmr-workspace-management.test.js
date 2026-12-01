@@ -12,7 +12,7 @@ const credential = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "
 const targetDevice = "00000000-0000-4000-8000-000000000002";
 const sessionToken = "s".repeat(43), challengePath = "/workspace-auth/manage/challenge", changePath = "/workspace-auth/manage/change";
 const intent = { action: "device.revoke", deviceId: targetDevice, reason: "lost" };
-function fixture({ acceptance = null, enrollment = false, deliver = async () => true } = {}) {
+function fixture({ acceptance = null, enrollment = false, deliver = async () => true, delivery = null } = {}) {
     let version = new Date(start).toISOString(), serial = 0, active = true, time = start;
     const records = new Map(), audits = [], checks = [], deliveries = [], factors = new Map(), acceptances = [];
     const target = { ...actor, subject: "target" };
@@ -53,6 +53,7 @@ function fixture({ acceptance = null, enrollment = false, deliver = async () => 
     };
     const management = createWorkspaceManagement({ environment: "candidate", clock: () => time,
         workspaceOptions: { request, allowDeviceRegistration: true, allowMembershipChanges: true },
+        delivery,
         consumeMemberAcceptance: acceptance && (async expected => { acceptances.push(expected); return acceptance(expected); }),
         adminEnrollment: enrollment ? {
             verifyIdentity: async proof => proof === "fresh-target-proof" ? target : actor,
@@ -188,4 +189,26 @@ test("management overview returns trusted current actor and scoped devices, no c
     assert.equal(result.enrollmentAvailable, false);
     assert.ok(!JSON.stringify(result).includes("credentialHash"));
     await assert.rejects(f.call("/workspace-auth/manage/overview", undefined, { actor: { ...actor, subject: "target" }, credential: f.targetCredential }));
+});
+
+test("preparation and activation require distinct exact-action passkeys; preparation never writes membership", async () => {
+    let issuedContext;
+    const f = fixture({ delivery: {
+        async issue(context) { issuedContext = context; return { invitationPending: true, accepted: false }; },
+        async consume(expected) { return { subject: expected.intent.targetSubject }; },
+        async deliver() { return true; }, async take() { throw Error("not used"); },
+    } });
+    const prepare = { action: "member.prepareInvite", targetSubject: "new-member" };
+    const activate = { action: "member.invite", targetSubject: "new-member" };
+    const issued = await f.begin(prepare);
+    await assert.rejects(f.finish(issued, activate));
+    const result = await f.call("/workspace-auth/manage/invite/prepare", { intent: prepare, version: new Date(start).toISOString(),
+        proof: { challenge: issued.authenticationOptions.challenge, assertion: { valid: true } } });
+    assert.equal(result.invitationPending, true);
+    assert.deepEqual(issuedContext.intent, activate);
+    assert.equal(f.state.memberships.length, 2);
+    assert.equal(f.audits.length, 0);
+    const final = await f.begin(activate);
+    assert.equal((await f.finish(final, activate)).changed, true);
+    assert.equal(f.state.memberships.length, 3);
 });

@@ -35,7 +35,7 @@ function normalizeIntent(value) {
             !validId(value.deviceId)) throw denied();
         return { action, targetSubject: value.targetSubject, deviceId: value.deviceId };
     }
-    if (action === "member.invite" || action === "member.revoke" || action === "member.assignRole") {
+    if (action === "member.prepareInvite" || action === "member.invite" || action === "member.revoke" || action === "member.assignRole") {
         const extra = action === "member.revoke" ? ["reason"] : action === "member.assignRole" ? ["role"] : [];
         if (!exact(value, ["action", "targetSubject", ...extra]) || !validSubject(value.targetSubject) ||
             (action === "member.assignRole" && !["admin", "user"].includes(value.role)) ||
