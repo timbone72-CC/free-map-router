@@ -6,6 +6,14 @@ const { WORKSPACE_COOKIE_NAME, readLoginCookie } = require("./fmr-login-transact
 const { readWorkspaceProofCookie } = require("./fmr-workspace-identity.js");
 const { readWorkspaceSessionCookie } = require("./fmr-workspace-session.js");
 const MAX_BYTES = 16384;
+const MANAGEMENT_MAX_BYTES = 65536;
+const managementPaths = Object.freeze({
+    "/workspace-auth/manage/members": ["GET", "privileged"],
+    "/workspace-auth/manage/devices": ["GET", "privileged"],
+    "/workspace-auth/manage/permissions": ["POST", "privileged"],
+    "/workspace-auth/manage/challenge": ["POST", "privileged"],
+    "/workspace-auth/manage/change": ["POST", "privileged"],
+});
 const paths = Object.freeze({
     "/workspace-auth/start": ["POST", "login"],
     "/workspace-auth/callback": ["GET", "login"],
@@ -34,7 +42,7 @@ function device(request) {
     if (!uuid(deviceId) || !token(secret)) throw fail(401, "DEVICE_REQUIRED");
     return Object.freeze({ deviceId, secret });
 }
-async function emptyBody(request) {
+async function jsonBody(request, maxBytes = MAX_BYTES) {
     if (typeof request.headers["content-type"] !== "string" ||
         !/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"])) throw fail(415, "JSON_REQUIRED");
     const chunks = [];
@@ -42,14 +50,14 @@ async function emptyBody(request) {
     for await (const chunk of request) {
         const bytes = Buffer.from(chunk);
         size += bytes.length;
-        if (size > MAX_BYTES) throw fail(413, "REQUEST_TOO_LARGE");
+        if (size > maxBytes) throw fail(413, "REQUEST_TOO_LARGE");
         chunks.push(bytes);
     }
     let input;
     try { input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))); }
     catch { throw fail(400, "INVALID_REQUEST"); }
-    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length)
-        throw fail(400, "INVALID_REQUEST");
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw fail(400, "INVALID_REQUEST");
+    return input;
 }
 const clearLogin = () => WORKSPACE_COOKIE_NAME + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
 const errors = Object.freeze({
@@ -57,17 +65,27 @@ const errors = Object.freeze({
     WORKSPACE_SESSION_DENIED: [401, "SESSION_REQUIRED"],
     LOGIN_EXPIRED: [401, "IDENTITY_REQUIRED"],
     AUTH_RATE_DENIED: [403, "AUTH_DENIED"],
+    MANAGEMENT_DENIED: [403, "MANAGEMENT_DENIED"],
+    PRIVILEGED_PROOF_DENIED: [403, "MANAGEMENT_DENIED"],
+    PASSKEY_DENIED: [403, "MANAGEMENT_DENIED"],
+    WORKSPACE_ACTION_DENIED: [403, "MANAGEMENT_DENIED"],
+    WORKSPACE_DENIED: [403, "MANAGEMENT_DENIED"],
+    DEVICE_DENIED: [403, "MANAGEMENT_DENIED"],
+    WORKSPACE_POLICY_STALE: [409, "WORKSPACE_POLICY_STALE"],
+    ENTITLEMENT_LIMIT: [403, "ENTITLEMENT_LIMIT"],
+    ENTITLEMENT_INACTIVE: [403, "ENTITLEMENT_INACTIVE"],
 });
 
 // This is a private composition boundary, not mounted by the live server.
 // sourceKey MUST come from a trusted ingress adapter with keyed canonical
 // source derivation. No IP, forwarding header or caller selector fallback.
-function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey } = {}) {
+function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null } = {}) {
     if (!Object.hasOwn(ORIGINS, environment) ||
         ["begin", "finish", "verifyIdentity", "clearProofCookie"].some(k => typeof identity?.[k] !== "function") ||
         ["issue", "authenticate", "revoke"].some(k => typeof sessions?.[k] !== "function") ||
         ["consumeSource", "consumeActor"].some(k => typeof rateLimiter?.[k] !== "function") ||
-        typeof sourceKey !== "function") throw Error("Workspace HTTP configuration incomplete.");
+        typeof sourceKey !== "function" || (management !== null && typeof management.handle !== "function"))
+        throw Error("Workspace HTTP configuration incomplete.");
     const origin = ORIGINS[environment], host = new URL(origin).host;
     async function chargeActor(lane, who) {
         if (!who || who.environment !== environment ||
@@ -86,7 +104,9 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             const url = new URL(request.url, origin);
             if (url.origin !== origin || request.headers.host !== host)
                 throw fail(403, "ORIGIN_NOT_ALLOWED");
-            const spec = Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
+            const managed = Object.hasOwn(managementPaths, url.pathname);
+            const spec = managed && management ? managementPaths[url.pathname] :
+                Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
             if (!spec) throw fail(404, "NOT_FOUND");
             const [method, lane] = spec;
             if (request.method !== method) throw fail(405, "METHOD_NOT_ALLOWED");
@@ -102,7 +122,8 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             const source = await sourceKey(request);
             if (!digest(source)) throw fail(503, "AUTH_UNAVAILABLE");
             await rateLimiter.consumeSource(lane, source);
-            if (method === "POST") await emptyBody(request);
+            const input = method === "POST" ? await jsonBody(request, managed ? MANAGEMENT_MAX_BYTES : MAX_BYTES) : null;
+            if (!managed && input && Object.keys(input).length) throw fail(400, "INVALID_REQUEST");
             const cookies = request.headers.cookie;
             if (url.pathname === "/workspace-auth/start") {
                 const result = await identity.begin();
@@ -144,6 +165,13 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             await chargeActor(lane, session);
             if (url.pathname === "/workspace-auth/status") return json(response, 200,
                 { connected: true, expiresAt: session.expiresAt, csrfToken: session.csrfToken });
+            if (managed) {
+                if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))
+                    throw fail(403, "CSRF_REQUIRED");
+                const actor = Object.freeze({ environment, workspaceId: session.workspaceId, subject: session.subject });
+                const result = await management.handle(url.pathname, { actor, credential, sessionToken, input });
+                return json(response, 200, result);
+            }
             if (!same(request.headers["x-fmr-csrf"], session.csrfToken)) throw fail(403, "CSRF_REQUIRED");
             const cleared = await sessions.revoke(sessionToken, credential);
             return json(response, 200, { connected: false }, { "set-cookie": [cleared, identity.clearProofCookie()] });
