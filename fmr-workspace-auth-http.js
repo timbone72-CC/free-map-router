@@ -18,6 +18,7 @@ const enrollmentPaths = Object.freeze({
     "/workspace-auth/owner/codes/finish": ["POST", "delivery"],
 });
 const managementPaths = Object.freeze({
+    "/workspace-auth/manage/overview": ["GET", "privileged"],
     "/workspace-auth/manage/members": ["GET", "privileged"],
     "/workspace-auth/manage/devices": ["GET", "privileged"],
     "/workspace-auth/manage/permissions": ["POST", "privileged"],

@@ -118,3 +118,21 @@ test("disposed browser controller cannot expose recovery codes from a late opera
     assert.throws(() => f.api.revealCodes(() => {}), { code: "RECOVERY_CODES_UNAVAILABLE" });
     await assert.rejects(f.api.status(), { code: "AUTH_CONTROLLER_CLOSED" });
 });
+
+test("management browser binds exact action and version to fresh passkey and CSRF; no generic proof receipt", async () => {
+    const intent = { action: "device.approve", deviceId, reason: "new" };
+    const f = fixture({ handler: path => path === "manage/challenge" ? {
+        authenticationOptions: { challenge }, expiresAt: now + 300000 } : path === "manage/change" ? { changed: true, version } : null });
+    assert.deepEqual(await f.api.changeManagement(intent, version), { changed: true, version });
+    assert.deepEqual(f.calls.map(c => c.path), ["status", "manage/challenge", "manage/change"]);
+    assert.deepEqual(f.calls[1].body, { intent, version });
+    assert.deepEqual(f.calls[2].body, { intent, version, proof: { challenge, assertion: { signed: true } } });
+    for (const call of f.calls.slice(1)) assert.equal(call.options.headers["x-fmr-csrf"], "d".repeat(64));
+    await assert.rejects(f.api.changeManagement({ action: "shared.deleteAll" }, version), { code: "MANAGEMENT_DENIED" });
+    assert.equal(f.calls.length, 3);
+});
+test("management browser does not submit change when challenge is invalid", async () => {
+    const f = fixture({ handler: path => path === "manage/challenge" ? { authenticationOptions: { challenge: "bad" }, expiresAt: now + 300000 } : null });
+    await assert.rejects(f.api.changeManagement({ action: "device.approve", deviceId, reason: "new" }, version), { code: "AUTH_UNAVAILABLE" });
+    assert.deepEqual(f.calls.map(c => c.path), ["status", "manage/challenge"]);
+});

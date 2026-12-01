@@ -178,3 +178,14 @@ test("unconfirmed target delivery is not reported as successful enrollment", asy
     assert.equal(f.factors.size, 0);
     assert.equal(f.audits.length, 0);
 });
+
+test("management overview returns trusted current actor and scoped devices, no credential hash", async () => {
+    const f = fixture();
+    const result = await f.call("/workspace-auth/manage/overview");
+    assert.deepEqual(result.self, { subject: actor.subject, role: "owner" });
+    assert.equal(result.devices.find(d => d.current).deviceId, credential.deviceId);
+    assert.equal(result.deviceChangesAvailable, true);
+    assert.equal(result.enrollmentAvailable, false);
+    assert.ok(!JSON.stringify(result).includes("credentialHash"));
+    await assert.rejects(f.call("/workspace-auth/manage/overview", undefined, { actor: { ...actor, subject: "target" }, credential: f.targetCredential }));
+});
