@@ -67,8 +67,14 @@ worker activation or local data deletion.
    Production rollback must use previously verified revision/traffic, not
    blindly replay provider writes.
 
-Three new fixtures (renewal, reconnect race and launch/update manifest);
-prior 962/962 expected 965. Existing exact offline asset manifest test also
+Initial exact-head CI run 46562841020: 964/965 passed. The expired-session
+fixture expected no status recheck, but renewal deliberately performs one.
+Assert exact calls and no business dispatch instead. Review also identified
+a renewal-to-offline transition that could dispatch a cloud operation after
+local-only authorization; recheck connected state immediately before dispatch
+and add focused regression. Four new fixtures (renewal, reconnect race,
+launch/update manifest and renewal-to-offline write denial); prior 962/962
+expected 966. Existing exact offline asset manifest test also
 covers generated manifest. No route/workbook payload changes, live
 configuration, IAM/secret creation, provisioning or deployment. No
 independent local or real browser test performed. Exact-head CI and

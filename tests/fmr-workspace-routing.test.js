@@ -42,7 +42,9 @@ test("offline or expired routing connection keeps saved work and stops later dis
         const f = fixture(); await f.bridge.verify(); f[transition]();
         assert.equal(f.bridge.isConnected(), false);
         await assert.rejects(f.bridge.request("backupClear", { target: "fixture" }), { code: "SESSION_REQUIRED" });
-        assert.equal(f.calls.length, 2); assert.equal(f.unavailable(), 1);
+        const expected = ["status", ["appEntry", undefined]];
+        if (transition === "expire") expected.push("status");
+        assert.deepEqual(f.calls, expected); assert.equal(f.unavailable(), 1);
     }
 });
 
@@ -89,4 +91,24 @@ test("queued offline notification after connection returns rechecks without inva
     online = false; const pending = bridge.offline(); online = true;
     assert.equal(await pending, true); assert.equal(bridge.isConnected(), true);
     assert.equal(invalidated, 0); assert.deepEqual(calls, ["status","appEntry","status","appEntry"]);
+});
+
+test("connection loss during due lease renewal cannot authorize a queued cloud write", async () => {
+    let time = 1000, online = true, calls = [], leaseExpiry = 0;
+    const bridge = createBridge({ online: () => online, clock: () => time,
+        leaseStore: { async save(lease) { leaseExpiry = lease.expiresAt; return leaseExpiry; },
+            async read() { return time < leaseExpiry ? leaseExpiry : null; }, clear() { leaseExpiry = 0; } },
+        controller: { async status() {
+            calls.push("status");
+            if (time === 31000) { online = false; throw Error("network lost"); }
+            return { connected: true, expiresAt: time + 1000000 };
+        }, async businessOperation(name) {
+            calls.push(name); return { authorized: true, offlineLease: { expiresAt: time + 60000 } };
+        }, dispose() {} } });
+    assert.equal(await bridge.verify(), true);
+    time = 31000;
+    await assert.rejects(bridge.request("backupClear", { target: "fixture" }), { code: "OFFLINE" });
+    assert.deepEqual(calls, ["status", "appEntry", "status"]);
+    assert.equal(bridge.canUseLocal(), true);
+    assert.equal(bridge.isConnected(), false);
 });

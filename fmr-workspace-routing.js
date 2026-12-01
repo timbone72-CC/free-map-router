@@ -107,8 +107,14 @@
                     if (!isConnected()) {
                         suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
                     }
-                } else if (clock() >= renewAt && !await verify()) {
-                    throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
+                } else if (clock() >= renewAt) {
+                    await verify();
+                }
+                // A renewal may succeed with an offline lease after the
+                // network drops. That is local authority, never cloud authority.
+                if (!isConnected()) {
+                    if (!online() && canUseLocal()) throw Object.assign(Error("Offline. Saved work stays on this device."), { code: "OFFLINE" });
+                    suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
                 }
                 try { return await controller.businessOperation(name, input); }
                 catch (e) {
