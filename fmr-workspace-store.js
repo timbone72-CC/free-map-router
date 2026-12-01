@@ -314,6 +314,25 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return { deviceId, subject, label, status, createdAt, changedAt };
     }
 
+    // Read-only resume information for the exact verified installation.
+    // Never return other devices, account selectors or credential hashes.
+    async function inspectInstallation(identity, credential) {
+        if (!allowDeviceRegistration || !validIdentity(identity)) throw deviceDenied();
+        const row = await readState(identity.workspaceId);
+        if (!row) throw deviceDenied();
+        const state = row.state, target = matchDevice(state, identity, credential, true);
+        if (!target) throw deviceDenied();
+        const owner = state.workspace.ownerSubject === identity.subject;
+        const pending = target.status === "pending" && now() >= target.createdAt && now() - target.createdAt < PENDING_MS;
+        const all = records(state);
+        const stage = target.status === "revoked" ? "revoked" :
+            target.status === "pending" && !pending ? "expired" :
+            pending && owner && state.memberships.length === 1 && all.every(d => d.status === "pending") ? "bootstrap" :
+            pending && owner && all.some(d => d.subject === identity.subject && d.status !== "pending") ? "recovery" :
+            pending ? "pending" : owner && state.ownerDelivery?.deviceId === target.deviceId ? "codes" : "approved";
+        return { stage, version: row.version };
+    }
+
     // Challenge issuance must use the actual pending owner installation,
     // not just a claimed device ID. Final mutations independently recheck.
     async function ownerPendingContext(identity, credential, expectedVersion, action) {
@@ -1029,7 +1048,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
         authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
-        beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext });
+        beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation });
 }
 
 module.exports = { createFirestoreWorkspaceStore };

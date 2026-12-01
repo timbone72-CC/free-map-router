@@ -9,6 +9,7 @@ const MAX_BYTES = 16384;
 const MANAGEMENT_MAX_BYTES = 65536;
 const enrollmentPaths = Object.freeze({
     "/workspace-auth/device/register": ["POST", "enrollment"],
+    "/workspace-auth/device/inspect": ["POST", "enrollment"],
     "/workspace-auth/owner/bootstrap/begin": ["POST", "enrollment"],
     "/workspace-auth/owner/bootstrap/finish": ["POST", "enrollment"],
     "/workspace-auth/owner/recovery/begin": ["POST", "recovery"],

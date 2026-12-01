@@ -1,0 +1,187 @@
+(function attachWorkspaceControls(root, factory) {
+    "use strict";
+    const api = factory();
+    if (typeof module === "object" && module.exports) module.exports = api;
+    else root.FMRWorkspaceControls = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function buildWorkspaceControls() {
+    "use strict";
+    const messages = Object.freeze({
+        IDENTITY_REQUIRED: "Sign in with Google to continue.",
+        SESSION_REQUIRED: "Sign in with Google to reconnect this device.",
+        AUTH_RATE_LIMITED: "Too many requests. Try again later.",
+        WORKSPACE_POLICY_STALE: "The device status changed. Check status before continuing.",
+        DEVICE_REQUIRED: "Register this device first.",
+        ENROLLMENT_DENIED: "This action is not authorized for this device.",
+        PASSKEY_NOT_COMPLETED: "Passkey verification was not completed.",
+        PASSKEY_BROWSER_UNSUPPORTED: "This browser does not support the required passkey verification.",
+        SAVE_CONFIRMATION_REQUIRED: "Save all eight codes, confirm, and enter one of them.",
+        INSTALLATION_STORAGE_UNAVAILABLE: "Device storage is unavailable. Do not register again until this is checked.",
+        AUTH_UNAVAILABLE: "Connection could not be confirmed. Check status before trying again.",
+    });
+    // Explicit mount only. The trusted startup composition must select
+    // this panel, never enable it based on a URL flag or client role claim.
+    function mountWorkspaceControls({ document, container, controller, window, onConnected = () => {} } = {}) {
+        if (!document || !container || !controller || typeof window?.addEventListener !== "function")
+            throw Error("Workspace controls configuration incomplete.");
+        let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false;
+        const panel = document.createElement("section");
+        panel.className = "panel";
+        panel.setAttribute("aria-label", "Workspace connection");
+        const status = document.createElement("p");
+        status.setAttribute("role", "status");
+        status.setAttribute("aria-live", "polite");
+        const actions = document.createElement("div"), details = document.createElement("div"), codes = document.createElement("div");
+        actions.className = "btnRow";
+        const heading = document.createElement("h3");
+        heading.textContent = "Workspace connection";
+        panel.append(heading, status, actions, details, codes);
+        container.append(panel);
+        function clear(node) { node.replaceChildren(); }
+        function say(message) { if (active) status.textContent = message; }
+        function clearSecrets() {
+            clear(codes); clear(details); codesVisible = false;
+        }
+        function button(parent, text, fn) {
+            const b = document.createElement("button");
+            b.type = "button"; b.className = "btn btnSmall"; b.textContent = text; b.disabled = busy;
+            b.addEventListener("click", () => run(fn));
+            parent.append(b);
+            return b;
+        }
+        function field(parent, label, type = "text") {
+            const wrapper = document.createElement("label"), input = document.createElement("input");
+            wrapper.textContent = label + " ";
+            input.type = type; input.autocomplete = "off"; input.spellcheck = false;
+            if (type === "password") input.maxLength = 128;
+            wrapper.append(input); parent.append(wrapper); return input;
+        }
+        async function run(fn) {
+            if (!active || busy) return;
+            busy = true;
+            for (const b of panel.querySelectorAll("button")) b.disabled = true;
+            try { await fn(); }
+            catch (e) { say(Object.hasOwn(messages, e?.code) ? messages[e.code] : "Action could not be confirmed. Check status before trying again."); }
+            finally {
+                busy = false;
+                if (active) for (const b of panel.querySelectorAll("button")) b.disabled = false;
+            }
+        }
+        function connected(result) {
+            if (!active) return;
+            stage = "connected"; clearSecrets(); render();
+            say("Connected. Normal work does not need another sign-in.");
+            onConnected(result);
+        }
+        async function check() {
+            if (codesVisible) { say("Save and confirm your recovery codes before leaving this step."); return; }
+            const result = await controller.status();
+            if (!active) return;
+            if (result.connected) return connected(result);
+            if (!result.installationRegistered) {
+                stage = "unregistered"; render(); say("Sign in with Google, then register this device."); return;
+            }
+            stage = "unknown"; render();
+            const inspected = await controller.inspectInstallation();
+            if (!active) return;
+            stage = inspected.stage; observedVersion = inspected.version; render();
+            const stateText = { pending: "Waiting for approval on an authorized administrator device.",
+                bootstrap: "First owner device. Enter the private enrollment approval.",
+                recovery: "Owner replacement device. Use a saved recovery code.",
+                codes: "Save and acknowledge the new recovery codes before normal access.",
+                approved: "Device approved. Connect this device to continue.",
+                expired: "Device registration expired. Contact the owner for replacement.",
+                revoked: "Device access revoked. Contact the owner for replacement." };
+            say(stateText[stage]);
+        }
+        async function register(label) {
+            await controller.registerDevice(label);
+            if (active) await check();
+        }
+        function showCodes() {
+            if (!active) return;
+            stage = "codes"; render();
+            controller.revealCodes(values => {
+                if (!active) return;
+                clear(codes);
+                const warning = document.createElement("p");
+                warning.textContent = "Save all eight codes offline. They will not be shown again after you leave this page.";
+                const list = document.createElement("ol");
+                for (const value of values) {
+                    const li = document.createElement("li"); li.textContent = value; list.append(li);
+                }
+                codes.append(warning, list);
+                codesVisible = true;
+            });
+            say("Save your recovery codes, then confirm below.");
+        }
+        function render() {
+            if (!active) return;
+            clear(actions); clear(details);
+            if (stage === "connected") {
+                button(actions, "Sign out", async () => {
+                    await controller.signOut();
+                    if (!active) return;
+                    stage = "unknown"; render(); say("Signed out. Saved work stays on this device.");
+                });
+                return;
+            }
+            if (stage !== "codes") {
+                button(actions, "Sign in with Google", () => controller.startSignIn());
+                button(actions, "Check status", check);
+            }
+            if (stage === "unregistered") {
+                const label = field(details, "Device name"); label.maxLength = 80;
+                button(details, "Register device", () => register(label.value));
+            } else if (stage === "approved") {
+                button(actions, "Connect device", async () => {
+                    const result = await controller.connectSession();
+                    if (result.connected) connected(result); else await check();
+                });
+            } else if (stage === "bootstrap" || stage === "recovery") {
+                const first = stage === "bootstrap", input = field(details, first ? "Private approval secret" : "Saved recovery code", "password");
+                button(details, first ? "Enroll owner device" : "Recover owner access", async () => {
+                    const secret = input.value.trim(); input.value = "";
+                    if (first) await controller.bootstrapOwner(observedVersion, secret);
+                    else await controller.recoverOwner(observedVersion, secret);
+                    showCodes();
+                });
+            } else if (stage === "codes") {
+                const saved = field(details, "I saved all eight recovery codes", "checkbox");
+                const code = field(details, "Enter one saved code", "password");
+                button(details, "Confirm saved codes", async () => {
+                    const value = code.value.trim(); code.value = "";
+                    await controller.acknowledgeCodes(value, saved.checked);
+                    if (!active) return;
+                    clearSecrets(); stage = "approved"; render(); say("Codes saved. Connect this device to continue.");
+                });
+                const lost = field(details, "I lost the displayed codes and need a replacement set", "checkbox");
+                button(details, "Replace lost codes", async () => {
+                    if (!lost.checked) { say("Confirm that the codes are lost before replacing them."); return; }
+                    // Explicit replacement invalidates the old set. Clear
+                    // its display even if the new response is uncertain.
+                    clearSecrets();
+                    await controller.replaceLostCodes(true);
+                    showCodes();
+                });
+                button(actions, "Leave recovery", async () => {
+                    if (!window.confirm("Leave recovery? Codes will disappear. If you did not save them, use restricted replacement after signing in again.")) return;
+                    clearSecrets(); dispose();
+                });
+            }
+        }
+        function dispose() {
+            if (!active) return;
+            active = false;
+            clearSecrets(); clear(actions); controller.dispose();
+            window.removeEventListener("pagehide", dispose);
+            panel.remove();
+        }
+        window.addEventListener("pagehide", dispose);
+        render(); say("Checking device connection…");
+        // No polling, automatic registration, silent OAuth navigation or
+        // automatic recovery. Initial check only; subsequent work is explicit.
+        const ready = run(check);
+        return Object.freeze({ ready, dispose });
+    }
+    return Object.freeze({ mountWorkspaceControls });
+});

@@ -109,14 +109,20 @@
             typeof vault?.add !== "function" || typeof locks?.request !== "function" || typeof navigate !== "function" ||
             typeof passkeys?.enroll !== "function" || typeof passkeys?.assertion !== "function")
             throw failure("WORKSPACE_BROWSER_CONFIGURATION");
-        let csrf = null, busy = false, displayedCodes = null;
+        let csrf = null, busy = false, displayedCodes = null, disposed = false;
         function clearCodes() { if (displayedCodes) displayedCodes.fill(""); displayedCodes = null; }
         async function once(work) {
+            if (disposed) throw failure("AUTH_CONTROLLER_CLOSED");
             if (busy) throw failure("AUTH_OPERATION_BUSY");
             busy = true;
-            try { return await work(); } finally { busy = false; }
+            try {
+                const result = await work();
+                if (disposed) throw failure("AUTH_CONTROLLER_CLOSED");
+                return result;
+            } finally { busy = false; }
         }
         async function request(path, { method = "POST", body = {}, device = true, protectedWrite = false } = {}) {
+            if (disposed) throw failure("AUTH_CONTROLLER_CLOSED");
             const headers = { accept: "application/json" };
             if (method === "POST") headers["content-type"] = "application/json";
             if (device) {
@@ -136,6 +142,7 @@
                     signal: AbortSignal.timeout(30000), ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
                 result = await response.json();
             } catch { throw failure("AUTH_UNAVAILABLE"); }
+            if (disposed) throw failure("AUTH_CONTROLLER_CLOSED");
             if (!response.ok) {
                 if (response.status === 401) csrf = null;
                 throw failure(errorCodes.has(result?.code) ? result.code : "AUTH_UNAVAILABLE");
@@ -179,6 +186,15 @@
                 await vault.add(credential);
                 return { deviceId: credential.deviceId, status: "pending", version: result.version };
             }));
+        }
+        async function inspectInstallation() {
+            return once(async () => {
+                const result = await request("device/inspect");
+                if (!exact(result, ["stage", "version"]) || !version(result.version) ||
+                    !["pending", "bootstrap", "recovery", "codes", "approved", "expired", "revoked"].includes(result.stage))
+                    throw failure("AUTH_UNAVAILABLE");
+                return result;
+            });
         }
         async function connectSession() {
             return once(async () => {
@@ -249,14 +265,14 @@
         // memory. A lost receipt can use only the restricted replacement flow.
         let revealed = false;
         function revealCodes(render) {
-            if (!displayedCodes || revealed || typeof render !== "function") throw failure("RECOVERY_CODES_UNAVAILABLE");
+            if (disposed || !displayedCodes || revealed || typeof render !== "function") throw failure("RECOVERY_CODES_UNAVAILABLE");
             revealed = true;
             render(Object.freeze([...displayedCodes]));
         }
-        function dispose() { csrf = null; clearCodes(); }
+        function dispose() { disposed = true; csrf = null; clearCodes(); }
         // Reset reveal state only after a confirmed new generation.
         async function newCodes(work) { const result = await work(); revealed = false; return result; }
-        return Object.freeze({ startSignIn, registerDevice, connectSession, status: () => once(statusInternal), signOut,
+        return Object.freeze({ startSignIn, registerDevice, inspectInstallation, connectSession, status: () => once(statusInternal), signOut,
             bootstrapOwner: (v, s) => newCodes(() => ownerCeremony("bootstrap", v, s)),
             recoverOwner: (v, s) => newCodes(() => ownerCeremony("recovery", v, s)),
             acknowledgeCodes, replaceLostCodes: v => newCodes(() => replaceLostCodes(v)), revealCodes, dispose });

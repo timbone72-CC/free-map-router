@@ -185,3 +185,15 @@ test("restricted recovery and code delivery require verified identity, device he
     assert.equal((await f.send("/workspace-auth/owner/recovery/finish", { headers: { cookie: proofCookie, origin: "https://wrong.example" } })).status, 403);
     assert.equal(calls.length, 2);
 });
+
+test("installation resume endpoint requires identity and exact device headers, not a business session", async () => {
+    const calls = [];
+    const f = fixture({ enrollment: { async handle(path, context) { calls.push(context); return { stage: "recovery", version: "2026-11-30T12:00:00Z" }; } } });
+    const path = "/workspace-auth/device/inspect";
+    assert.equal((await f.send(path)).status, 401);
+    assert.equal((await f.send(path, { headers: { cookie: proofCookie, "x-fmr-device-secret": "invalid" } })).status, 401);
+    const result = await f.send(path, { headers: { cookie: proofCookie } });
+    assert.equal(result.body.stage, "recovery");
+    assert.deepEqual(calls[0].credential, device);
+    assert.ok(!f.calls.some(c => ["authenticate", "issue"].includes(c[0])));
+});

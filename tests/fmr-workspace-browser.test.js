@@ -102,3 +102,19 @@ test("native passkey registration uses exact RP and signed possession; unsupport
     await assert.rejects(p.enroll({ ...issued, rpID: "foreign.example" }), { code: "PASSKEY_OPTIONS_INVALID" });
     await assert.rejects(createNativePasskeys({ hostname }).enroll(issued), { code: "PASSKEY_BROWSER_UNSUPPORTED" });
 });
+
+test("browser checks exact installation resume stage without returning credentials or trusting invalid stages", async () => {
+    const f = fixture({ handler: path => path === "device/inspect" ? { stage: "recovery", version } : null });
+    assert.deepEqual(await f.api.inspectInstallation(), { stage: "recovery", version });
+    assert.equal(f.calls[0].options.headers["x-fmr-device-secret"], secret);
+    const g = fixture({ handler: () => ({ stage: "admin", version }) });
+    await assert.rejects(g.api.inspectInstallation(), { code: "AUTH_UNAVAILABLE" });
+});
+test("disposed browser controller cannot expose recovery codes from a late operation", async () => {
+    const f = fixture();
+    const work = f.api.recoverOwner(version, secret);
+    f.api.dispose();
+    await assert.rejects(work, { code: "AUTH_CONTROLLER_CLOSED" });
+    assert.throws(() => f.api.revealCodes(() => {}), { code: "RECOVERY_CODES_UNAVAILABLE" });
+    await assert.rejects(f.api.status(), { code: "AUTH_CONTROLLER_CLOSED" });
+});
