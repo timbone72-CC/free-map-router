@@ -215,6 +215,23 @@
                 return result;
             });
         }
+        // Fixed operation names only. Reuse current cookie/device and CSRF;
+        // no OAuth redirect, passkey prompt or automatic write retry.
+        async function businessOperation(name, input) {
+            return once(async () => {
+                const operations = {
+                    optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
+                    readCorrections: ["address-corrections", "GET"], saveCorrections: ["address-corrections", "POST"],
+                    readManualWork: ["manual-work", "GET"], saveManualWork: ["manual-work", "POST"],
+                    routeOrder: ["route-order", "POST"], gigHandoff: ["gig-handoff", "POST"],
+                    readBackup: ["backup", "GET"], saveBackup: ["backup", "POST"], clearBackup: ["backup/clear", "POST"],
+                };
+                if (!Object.hasOwn(operations, name)) throw failure("MANAGEMENT_DENIED");
+                const [path, method] = operations[name];
+                if (method === "POST" && !hash(csrf) && !(await statusInternal()).connected) throw failure("SESSION_REQUIRED");
+                return request("business/" + path, { method, protectedWrite: method === "POST", body: input });
+            });
+        }
         async function acceptInvitation() {
             return once(async () => {
                 const result = await request("invite/accept", { device: false });
@@ -343,7 +360,7 @@
         // Reset reveal state only after a confirmed new generation.
         async function newCodes(work) { const result = await work(); revealed = false; return result; }
         return Object.freeze({ startSignIn, registerDevice, inspectInstallation, connectSession, status: () => once(statusInternal), signOut,
-            managementOverview, permissionSettings, changeManagement, acceptInvitation, completeAdminEnrollment,
+            managementOverview, permissionSettings, changeManagement, acceptInvitation, completeAdminEnrollment, businessOperation,
             bootstrapOwner: (v, s) => newCodes(() => ownerCeremony("bootstrap", v, s)),
             recoverOwner: (v, s) => newCodes(() => ownerCeremony("recovery", v, s)),
             acknowledgeCodes, replaceLostCodes: v => newCodes(() => replaceLostCodes(v)), revealCodes, dispose });

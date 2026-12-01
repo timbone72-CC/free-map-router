@@ -14,6 +14,7 @@ const { createWorkspaceDelivery, createFirestoreWorkspaceDeliveryStore } = requi
 const { createWorkspaceManagement } = require("./fmr-workspace-management.js");
 const { createWorkspaceEnrollment } = require("./fmr-workspace-enrollment.js");
 const { createWorkspaceAuthHttpHandler } = require("./fmr-workspace-auth-http.js");
+const { createConfiguredWorkspaceBusiness } = require("./fmr-workspace-business.js");
 
 // The permanent account-entry surface, not a second business app. All
 // files are exact, public source assets. No repository path resolution.
@@ -71,7 +72,7 @@ function configuredWorkspaceSettings(env) {
     }
     return { environment: "candidate", workspaceId, clientSecretVersion, sourceBucket, approval };
 }
-function createConfiguredWorkspaceApplication(env = process.env, { request, credentialRequest, fetchImpl, verifyIdToken, clock = Date.now } = {}) {
+function createConfiguredWorkspaceApplication(env = process.env, { request, credentialRequest, fetchImpl, verifyIdToken, clock = Date.now, providers = {} } = {}) {
     const config = configuredWorkspaceSettings(env);
     if (!config) return null;
     const { environment, workspaceId, clientSecretVersion, sourceBucket, approval } = config;
@@ -94,8 +95,9 @@ function createConfiguredWorkspaceApplication(env = process.env, { request, cred
     const rateLimiter = createAuthRateLimiter({ environment, clock, store: createFirestoreAuthRateStore({ environment, request }) });
     // Candidate-only conservative shared source bucket. No untrusted header
     // or client IP controls admission. Not a per-source production solution.
+    const business = createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers, clock });
     const auth = createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter,
-        sourceKey: async () => sourceBucket, management, enrollment, invitations: delivery });
+        sourceKey: async () => sourceBucket, management, enrollment, invitations: delivery, business });
     return createWorkspaceApplication({ environment, auth });
 }
 module.exports = { createConfiguredWorkspaceApplication, createWorkspaceApplication, configuredWorkspaceSettings };
