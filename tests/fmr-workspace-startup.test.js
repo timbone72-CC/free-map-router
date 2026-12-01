@@ -34,3 +34,22 @@ test("old offline worker blocks new auth startup; ordinary users do not receive 
     assert.deepEqual(g.calls, ["create", false]); g.root.options.onConnected();
     await Promise.resolve(); await Promise.resolve(); assert.ok(!g.calls.includes("admin"));
 });
+
+test("uncontrolled hard-reload detects old root worker and retires only after explicit confirmation", async () => {
+    const f = fixture({ hash: "#workspace-identity=VERIFIED" });
+    const legacy = { scriptURL: origin + "/fmr-offline-worker.js" };
+    let removed = 0, clicked, confirmed = false;
+    f.root.navigator.serviceWorker.getRegistration = async url => {
+        assert.equal(url, origin + "/");
+        return { scope: origin + "/", active: legacy, unregister: async () => { removed++; return true; } };
+    };
+    f.root.document.createElement = () => ({ addEventListener: (name, fn) => { clicked = fn; } });
+    f.nodes.workspaceConnection.append = () => {};
+    f.root.confirm = () => confirmed;
+    f.root.location.replace = url => f.calls.push(url);
+    await mount(f.root);
+    assert.equal(removed, 0); assert.deepEqual(f.calls, []);
+    await clicked(); assert.equal(removed, 0);
+    confirmed = true; await clicked();
+    assert.equal(removed, 1); assert.deepEqual(f.calls, ["/?update=1#workspace-identity=VERIFIED"]);
+});

@@ -6,7 +6,7 @@ const { createLoginTransactions, createFirestoreLoginStore } = require("./fmr-lo
 const { createWorkspaceAccess } = require("./fmr-workspace-access.js");
 
 const PROOF_COOKIE = "__Host-fmr-workspace-proof";
-const LOGIN_MS = 600000, PROOF_MS = 300000;
+const LOGIN_MS = 600000, PROOF_MS = 300000, CANDIDATE_OWNER_PROOF_MS = 1800000;
 const token = v => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v) && Buffer.from(v, "base64url").toString("base64url") === v;
 const hash = v => createHash("sha256").update(v).digest("hex");
 const keyValid = v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -107,7 +107,8 @@ function validRecord(record, environment) {
     return exact(record, ["environment", "workspaceId", "subject", "createdAt", "expiresAt"]) &&
         record.environment === environment && workspaceValid(record.workspaceId) && subjectValid(record.subject) &&
         Number.isSafeInteger(record.createdAt) && record.createdAt >= 0 &&
-        Number.isSafeInteger(record.expiresAt) && record.expiresAt === record.createdAt + PROOF_MS;
+        Number.isSafeInteger(record.expiresAt) && (record.expiresAt === record.createdAt + PROOF_MS ||
+            (environment === "candidate" && record.expiresAt === record.createdAt + CANDIDATE_OWNER_PROOF_MS));
 }
 
 // One server-selected workspace for this rollout. Login cannot select another
@@ -127,7 +128,7 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
     const login = createLoginTransactions({ store: loginStore, authorization, workspace: true, clock });
     const access = createWorkspaceAccess({ environment, readAccessSnapshot: identity => workspaceStore.readAccessSnapshot(identity) });
     async function membership(identity) {
-        try { await access.resolveMembership(identity); } catch { throw denied(); }
+        try { return await access.resolveMembership(identity); } catch { throw denied(); }
     }
     async function storage(method, ...args) {
         try { return await proofStore[method](...args); } catch { throw unavailable(); }
@@ -141,12 +142,16 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         const identity = Object.freeze({ environment, workspaceId, subject: verified.subject });
         // Charge the verified actor before looking up any invitation.
         if (admitIdentity) await admitIdentity(identity);
-        try { await membership(identity); }
+        let member;
+        try { member = await membership(identity); }
         catch (e) { if (!invitations || await invitations.canAccept(identity) !== true) throw e; }
-        const createdAt = now(clock, PROOF_MS), expiresAt = createdAt + PROOF_MS;
+        // Candidate owner setup includes out-of-band approval and offline code saving.
+        // Bound the longer proof to the verified owner; other actors and production stay at five minutes.
+        const duration = environment === "candidate" && member?.role === "owner" ? CANDIDATE_OWNER_PROOF_MS : PROOF_MS;
+        const createdAt = now(clock, duration), expiresAt = createdAt + duration;
         const proof = random();
         if (await storage("create", hash(proof), { ...identity, createdAt, expiresAt }) !== true) throw unavailable();
-        return { cookie: proofCookie(proof, PROOF_MS / 1000), expiresAt };
+        return { cookie: proofCookie(proof, duration / 1000), expiresAt };
     }
     async function check(proof, consume, invitationOnly = false) {
         if (!token(proof)) throw denied();
@@ -155,9 +160,14 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         if (!validRecord(record, environment) || record.workspaceId !== workspaceId ||
             record.createdAt > time || time >= record.expiresAt || !stamp(row.version)) throw denied();
         const identity = Object.freeze({ environment, workspaceId, subject: record.subject });
+        const extended = record.expiresAt - record.createdAt === CANDIDATE_OWNER_PROOF_MS;
+        if (extended && invitationOnly) throw denied();
         if (invitationOnly) {
             if (!invitations || await invitations.canAccept(identity) !== true) throw denied();
-        } else await membership(identity);
+        } else {
+            const member = await membership(identity);
+            if (extended && member.role !== "owner") throw denied();
+        }
         if (now(clock, PROOF_MS) >= record.expiresAt) throw denied();
         if (consume && await storage("consume", key, row.version) !== true) throw denied();
         if (now(clock, PROOF_MS) >= record.expiresAt) throw denied();

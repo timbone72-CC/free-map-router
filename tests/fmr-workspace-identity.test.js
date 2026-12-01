@@ -21,7 +21,7 @@ function storage() {
         async consume(key, expected) { return rows.get(key)?.version === expected && rows.delete(key); },
     };
 }
-function fixture(invitations = null) {
+function fixture(invitations = null, owner = false) {
     let time = start, active = true, subject = "employee", claims = {}, response = {}, lastNonce, calls = [];
     const loginStore = storage(), proofStore = storage();
     const authorization = createWorkspaceGoogleAuthorization({
@@ -35,8 +35,8 @@ function fixture(invitations = null) {
     });
     const workspaceStore = { async readAccessSnapshot(who) {
         if (who.subject !== "employee" || who.workspaceId !== "first" || who.environment !== "candidate") return null;
-        return { workspace: { schemaVersion: 1, environment: "candidate", workspaceId: "first", ownerSubject: "owner", status: "active" },
-            membership: { workspaceId: "first", subject: "employee", role: "user", status: active ? "active" : "revoked" },
+        return { workspace: { schemaVersion: 1, environment: "candidate", workspaceId: "first", ownerSubject: owner ? "employee" : "owner", status: "active" },
+            membership: { workspaceId: "first", subject: "employee", role: owner ? "owner" : "user", status: active ? "active" : "revoked" },
             resources: {} };
     } };
     const service = () => createWorkspaceIdentityService({ environment: "candidate", workspaceId: "first",
@@ -189,4 +189,20 @@ test("invited nonmember receives identity-only proof; regular session remains de
     await assert.rejects(f.service().verifyLogin(proof), denied);
     f.subject("uninvited");
     await assert.rejects(f.login(), denied);
+});
+
+test("candidate owner setup proof survives five minutes, expires at 30 minutes and still consumes once", async () => {
+    const f = fixture(null, true), issued = await f.login();
+    assert.match(issued.cookie, /Max-Age=1800$/);
+    f.advance(6 * 60000);
+    assert.deepEqual(await f.service().verifyIdentity(issued.proof), identity);
+    await assert.rejects(f.service().verifyInvitation(issued.proof), denied);
+    assert.deepEqual(await f.service().verifyLogin(issued.proof), identity);
+    await assert.rejects(f.service().verifyLogin(issued.proof), denied);
+    const g = fixture(null, true), second = await g.login();
+    g.advance(30 * 60000);
+    await assert.rejects(g.service().verifyIdentity(second.proof), denied);
+    const h = fixture(null, true), third = await h.login();
+    h.revoke();
+    await assert.rejects(h.service().verifyIdentity(third.proof), denied);
 });

@@ -51,7 +51,7 @@ test("workspace login start and callback charge source and verified actor; only 
         method: "GET", headers: { origin: undefined, "sec-fetch-site": "cross-site", cookie: "__Host-fmr-workspace-login=" + login },
     });
     assert.equal(callback.status, 303);
-    assert.equal(callback.headers.location, "/#workspace-identity=VERIFIED");
+    assert.equal(callback.headers.location, "/?update=1#workspace-identity=VERIFIED");
     assert.deepEqual(f.calls.map(x => x[0]), ["source", "begin", "source", "finish", "actor"]);
     assert.deepEqual(f.calls.at(-1), ["actor", "login", who]);
     assert.equal(callback.body, null);

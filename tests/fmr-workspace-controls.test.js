@@ -47,3 +47,30 @@ test("controls render owner recovery only from verified device stage, clear code
     assert.equal(f.container.querySelectorAll("li").length, 0);
     assert.equal(disposed, true);
 });
+
+test("first-device recovery confirmation connects automatically and clears displayed codes", async () => {
+    const calls = [];
+    const f = fixture({ status: async () => ({ connected: false, installationRegistered: true }),
+        inspectInstallation: async () => ({ stage: "codes", version: "2026-11-30T12:00:00Z" }),
+        acknowledgeCodes: async (code, saved) => { calls.push(["ack", code, saved]); },
+        connectSession: async () => { calls.push(["connect"]); return { connected: true }; }, dispose() {} });
+    await f.mount.ready;
+    const [saved, code] = f.container.querySelectorAll("input");
+    saved.checked = true; code.value = "saved-code";
+    await f.click("Confirm saved codes");
+    assert.deepEqual(calls, [["ack", "saved-code", true], ["connect"]]);
+    assert.ok(f.button("Sign out"));
+    assert.equal(f.button("Confirm saved codes"), undefined);
+});
+test("confirmed codes are not requested again if session connection fails", async () => {
+    const f = fixture({ status: async () => ({ connected: false, installationRegistered: true }),
+        inspectInstallation: async () => ({ stage: "codes", version: "2026-11-30T12:00:00Z" }),
+        acknowledgeCodes: async () => {}, connectSession: async () => { throw Object.assign(Error("expired"), {code:"IDENTITY_REQUIRED"}); }, dispose() {} });
+    await f.mount.ready;
+    const [saved, code] = f.container.querySelectorAll("input");
+    saved.checked = true; code.value = "saved-code";
+    await f.click("Confirm saved codes");
+    assert.ok(f.button("Connect device"));
+    assert.equal(f.button("Confirm saved codes"), undefined);
+    assert.match(f.container.querySelectorAll("p")[0].textContent, /Recovery codes confirmed/);
+});

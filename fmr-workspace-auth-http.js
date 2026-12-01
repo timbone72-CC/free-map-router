@@ -171,7 +171,7 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 const result = await identity.finish({ code: code[0], state: state[0], cookieHeader: cookies },
                     who => chargeActor("login", who));
                 // Fixed redirect only; never put proofs, Google code or state in it.
-                response.writeHead(303, { ...headers, location: "/#workspace-identity=VERIFIED",
+                response.writeHead(303, { ...headers, location: environment === "candidate" ? "/?update=1#workspace-identity=VERIFIED" : "/#workspace-identity=VERIFIED",
                     "set-cookie": [clearLogin(), result.cookie] });
                 return response.end();
             }

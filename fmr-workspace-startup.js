@@ -6,18 +6,43 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function build() {
     "use strict";
     const callback = "#workspace-identity=VERIFIED";
-    function mount(root) {
+    async function mount(root) {
         const doc = root.document, status = doc.getElementById("workspaceStartupStatus"),
             connection = doc.getElementById("workspaceConnection"), management = doc.getElementById("workspaceManagement");
         if (!status || !connection || !management) return;
         if (root.location.origin !== "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app") {
             status.textContent = "This workspace connection is not available on this address."; return;
         }
-        // Old offline shells are not authority for workspace mode. An
-        // existing controlling worker must be retired by the cutover
-        // procedure, not silently removed from an active writing tab.
-        if (root.navigator.serviceWorker?.controller) {
-            status.textContent = "An older offline application is still controlling this address. Complete the approved application update before connecting.";
+        // Hard reload can be uncontrolled while an older root worker remains
+        // registered. Detect that registration too, before any sign-in.
+        const sw = root.navigator.serviceWorker, legacyURL = root.location.origin + "/fmr-offline-worker.js";
+        let registration;
+        try { if (sw?.getRegistration) registration = await sw.getRegistration(root.location.origin + "/"); }
+        catch { status.textContent = "Could not check the older offline application. Reload before connecting."; return; }
+        const workers = registration ? [registration.active, registration.waiting, registration.installing].filter(Boolean) : [];
+        if (sw?.controller || registration) {
+            status.textContent = "An older offline application must be updated before connecting.";
+            const known = (!sw?.controller || sw.controller.scriptURL === legacyURL) &&
+                (!registration || registration.scope === root.location.origin + "/" &&
+                    workers.length > 0 && workers.every(w => w.scriptURL === legacyURL));
+            if (!known || typeof doc.createElement !== "function") return;
+            const updateButton = doc.createElement("button");
+            updateButton.type = "button"; updateButton.className = "btn btnSmall";
+            updateButton.textContent = "Update App (keep saved work)";
+            connection.append(updateButton);
+            updateButton.addEventListener("click", async () => {
+                if (updateButton.disabled || !root.confirm("Finish pending saves and close other FNR candidate tabs before updating. Saved work will stay on this device. Continue?")) return;
+                updateButton.disabled = true;
+                try {
+                    if (registration && !await registration.unregister()) throw Error("Worker removal not confirmed");
+                    // No cache or site-data clearing; the legacy cache is left
+                    // inert, and only this exact candidate registration retires.
+                    root.location.replace("/?update=1" + (root.location.hash === callback ? callback : ""));
+                } catch {
+                    status.textContent = "Update could not be confirmed. Close other candidate tabs and try again.";
+                    updateButton.disabled = false;
+                }
+            });
             return;
         }
         let controller, panel, admin, active = true, generation = 0;
