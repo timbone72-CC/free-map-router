@@ -129,3 +129,24 @@ test("ambiguous commit failure is not retried or reported as success and provide
         request: async () => ({ commitTime: time, writeResults: [] }) });
     await assert.rejects(malformed.createInitialOwnerWorkspace(input), /verify before retrying/);
 });
+
+test("private candidate licensed creation is atomic, create-only, audited and inspect returns bounded metadata", async () => {
+    const f = fixture(), store = f.store();
+    const initial = { entitlements: { schemaVersion: 1, status: "active", userAllowance: 1, deviceAllowance: 3,
+        expiresAt: Date.now() + 86400000, features: ["routing","permanentSync"] },
+        ownerGrants: ["read:manualWork","write:manualWork"], operatorId: "private-operator" };
+    assert.equal(await store.createInitialOwnerWorkspace(input, initial), true);
+    assert.equal(f.documents.size, 9);
+    const row = f.documents.get(ROOT + "/fmr_workspaces/candidate-first");
+    const state = JSON.parse(row.fields.state.stringValue);
+    assert.deepEqual(state.entitlements.features, ["permanentSync","routing"]);
+    assert.deepEqual(state.permissions[0].grants, initial.ownerGrants);
+    const audit = [...f.documents.values()].find(d => d.name.includes("/fmr_workspace_license_audit/"));
+    assert.equal(JSON.parse(audit.fields.event.stringValue).operatorId, initial.operatorId);
+    assert.deepEqual(await store.inspectCandidateProvisioning(input), { exists: true, version: time, licensed: true,
+        approvedDevices: 0, pendingDevices: 0, bootstrapEligible: false, pendingDeviceId: null, ownerDeliveryPending: false });
+    await assert.rejects(store.inspectCandidateProvisioning({ ...input, ownerSubject: "wrong" }));
+    assert.equal(await store.createInitialOwnerWorkspace(input, initial), false);
+    assert.equal(f.documents.size, 9);
+    await assert.rejects(f.store("production").createInitialOwnerWorkspace(input, initial));
+});
