@@ -21,7 +21,7 @@
     // Explicit mount only. The trusted startup composition must select
     // this panel, never enable it based on a URL flag or client role claim.
     function mountWorkspaceControls({ document, container, controller, window, onConnected = () => {}, onDisconnected = () => {},
-        resumeVerifiedIdentity = false } = {}) {
+        resumeVerifiedIdentity = false, onSignOut = () => {} } = {}) {
         if (!document || !container || !controller || typeof window?.addEventListener !== "function")
             throw Error("Workspace controls configuration incomplete.");
         let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false, recovering = false;
@@ -128,6 +128,7 @@
             clear(actions); clear(details);
             if (stage === "connected") {
                 button(actions, "Sign out", async () => {
+                    onSignOut();
                     await controller.signOut();
                     if (!active) return;
                     onDisconnected();

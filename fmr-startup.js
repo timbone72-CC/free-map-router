@@ -228,6 +228,9 @@
         root.addEventListener("pagehide", event => { if (event.persisted) conceal(); });
         root.addEventListener("pageshow", event => { if (event.persisted) { conceal(); root.location.reload(); } });
         async function gated(action) {
+            if (root.location.pathname === "/app" && !workspaceRouting) {
+                conceal(); blocked("Workspace startup is unavailable. Saved work was not changed."); return;
+            }
             if (workspaceRouting && !await workspaceRouting.prepare(root, () => {
                 workspaceBlocked = true;
                 conceal(); blocked("Workspace connection is no longer verified. Saved work is kept. Open the account page to reconnect.");

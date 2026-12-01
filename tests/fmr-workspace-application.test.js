@@ -73,3 +73,25 @@ test("owner routing mode serves existing app without legacy connection or offlin
     assert.equal((await send(app, "/fmr-workspace-store.js")).status, 404);
     assert.equal((await send(createWorkspaceApplication({ auth: async () => {} }), "/app")).status, 404);
 });
+
+test("offline routing shell manifest matches all served assets and excludes account/authentication", async () => {
+    const { createHash, generateKeyPairSync } = require("node:crypto");
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pin = publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+    const app = createWorkspaceApplication({ routing: true, offlinePublicKey: pin, auth: async () => {} });
+    const worker = await send(app, "/fmr-workspace-offline-worker.js");
+    assert.equal(worker.status, 200);
+    assert.equal(worker.headers["service-worker-allowed"], "/app");
+    const manifest = JSON.parse(worker.body.match(/const FMR_OFFLINE_MANIFEST = ([^\n]+);/)[1]);
+    assert.equal(manifest.entryPath, "/app");
+    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v=1.0.0"));
+    assert.ok(!manifest.entries.some(e => e.path === "/" || e.path.startsWith("/workspace-auth/")));
+    // send helper decodes to UTF-8, so use only text assets here (all entries
+    // are text, including SVG and manifest).
+    for (const entry of manifest.entries) {
+        const asset = await send(app, entry.path);
+        assert.equal(asset.status, 200, entry.path);
+        assert.equal(createHash("sha256").update(asset.body).digest("hex"), entry.digest, entry.path);
+    }
+    assert.equal((await send(createWorkspaceApplication({ routing: true, auth: async () => {} }), "/fmr-workspace-offline-worker.js")).status, 404);
+});

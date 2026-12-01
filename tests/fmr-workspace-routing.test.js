@@ -42,7 +42,7 @@ test("offline or expired routing connection keeps saved work and stops later dis
         const f = fixture(); await f.bridge.verify(); f[transition]();
         assert.equal(f.bridge.isConnected(), false);
         await assert.rejects(f.bridge.request("backupClear", { target: "fixture" }), { code: "SESSION_REQUIRED" });
-        assert.equal(f.calls.length, 2); assert.ok(f.unavailable() >= 1);
+        assert.equal(f.calls.length, 2); assert.equal(f.unavailable(), 1);
     }
 });
 

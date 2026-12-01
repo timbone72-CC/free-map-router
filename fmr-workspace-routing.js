@@ -34,33 +34,35 @@
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
     };
     function createBridge({ controller, online, leaseStore = null, onUnavailable = () => {}, clock = Date.now } = {}) {
-        let active = true, verified = false, expiresAt = 0, offlineExpiresAt = 0, queue = Promise.resolve();
+        let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0, queue = Promise.resolve();
         const listeners = new Set();
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
         function suspend() {
-            if (!active) return;
-            verified = false; offlineExpiresAt = 0;
+            if (!active || blocked) return;
+            blocked = true; verified = false; offlineExpiresAt = 0;
             try { leaseStore?.clear(); } catch {}
             publish(); onUnavailable();
         }
-        const canUseLocal = () => active && (isConnected() || !online() && clock() < offlineExpiresAt);
+        const canUseLocal = () => active && !blocked && (isConnected() || !online() && clock() < offlineExpiresAt);
         async function offline() {
             verified = false; publish();
-            if (!active || !leaseStore || online()) { suspend(); return false; }
+            if (!active || blocked) return false;
+            if (!leaseStore || online()) { suspend(); return false; }
             try { offlineExpiresAt = await leaseStore.read() ?? 0; } catch { offlineExpiresAt = 0; }
             if (!canUseLocal()) { suspend(); return false; }
             return true;
         }
         async function verify() {
-            if (!active) return false;
+            if (!active || blocked) return false;
             if (!online()) return offline();
             try {
                 const status = await controller.status();
                 if (!status.connected || !Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend(); return false; }
                 const entry = await controller.businessOperation("appEntry");
-                if (entry.authorized !== true || !active) { suspend(); return false; }
+                if (entry.authorized !== true || !active || blocked) { suspend(); return false; }
                 if (leaseStore) offlineExpiresAt = await leaseStore.save(entry.offlineLease);
+                if (!active || blocked) { try { leaseStore?.clear(); } catch {} return false; }
                 if (!online()) return offline();
                 verified = true; expiresAt = status.expiresAt; publish(); return true;
             } catch (e) {
