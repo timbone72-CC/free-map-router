@@ -1055,22 +1055,62 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     // Trusted operator enrollment only, after independent owner proof and exact
     // Drive metadata/grant verification. Not an HTTP handler or automatic login action.
     // No overwrites, delete, claim release, or cross-environment adoption here.
-    async function createInitialOwnerWorkspace(input) {
+    // Private operator-only inspection. No raw subjects, resource pins,
+    // credentials, labels, recovery codes or business records in receipts.
+    async function inspectCandidateProvisioning(input) {
+        if (!allowProvisioning || environment !== "candidate" ||
+            !exact(input, ["workspaceId", "ownerSubject", "folderId", "fileIds"]) ||
+            !id(input.workspaceId) || !subject(input.ownerSubject) || !exact(input.fileIds, FILE_KINDS)) throw denied();
+        const row = await readState(input.workspaceId);
+        if (!row) return { exists: false };
+        const state = row.state, resources = state.resources;
+        if (state.workspace.ownerSubject !== input.ownerSubject || resources.folderId !== input.folderId ||
+            FILE_KINDS.some(kind => resources.fileIds[kind] !== input.fileIds[kind])) throw denied();
+        const time = now(), devices = records(state);
+        const pending = devices.filter(d => d.subject === input.ownerSubject && d.status === "pending" &&
+            time >= d.createdAt && time - d.createdAt < PENDING_MS);
+        let licensed = false;
+        try { requireCapacity(state, time); licensed = true; } catch {}
+        const bootstrapEligible = licensed && state.workspace.status === "active" &&
+            state.memberships.length === 1 && state.memberships[0].status === "active" &&
+            devices.every(d => d.status === "pending") && pending.length === 1;
+        return { exists: true, version: row.version, licensed, approvedDevices: devices.filter(d => d.status === "approved").length,
+            pendingDevices: pending.length, bootstrapEligible, pendingDeviceId: bootstrapEligible ? pending[0].deviceId : null,
+            ownerDeliveryPending: Boolean(state.ownerDelivery) };
+    }
+
+    async function createInitialOwnerWorkspace(input, initial = null) {
         if (!allowProvisioning) throw Error("Workspace provisioning is disabled.");
         if (!exact(input, ["workspaceId", "ownerSubject", "folderId", "fileIds"]) ||
             !id(input.workspaceId) || !subject(input.ownerSubject)) throw Error("Invalid workspace enrollment.");
         const { workspaceId, ownerSubject, folderId, fileIds } = input;
+        // Existing unlicensed provisioning remains unchanged. The private
+        // candidate command may atomically initialize the explicit license
+        // and owner grants, not silently update any existing workspace.
+        if (initial !== null && (environment !== "candidate" ||
+            !exact(initial, ["entitlements", "ownerGrants", "operatorId"]) ||
+            !validEntitlements(initial.entitlements) || initial.entitlements.status !== "active" ||
+            initial.entitlements.expiresAt <= now() || !validGrants(initial.ownerGrants) || !subject(initial.operatorId)))
+            throw denied();
         const state = {
             workspace: { schemaVersion: 1, environment, workspaceId, ownerSubject, status: "active" },
             memberships: [{ workspaceId, subject: ownerSubject, role: "owner", status: "active" }],
             resources: { environment, workspaceId, grantSubject: ownerSubject, folderId, fileIds },
-            permissions: [],
+            permissions: initial === null ? [] : [{ subject: ownerSubject, grants: [...initial.ownerGrants].sort(), ceiling: [] }],
+            ...(initial === null ? {} : { entitlements: { ...initial.entitlements, features: [...initial.entitlements.features].sort() } }),
         };
         await validateState(state, workspaceId);
         const writes = [createWrite(path(workspaceId), "state", state)];
         for (const resourceId of [folderId, ...FILE_KINDS.map(kind => fileIds[kind])]) {
             writes.push(createWrite(claimPath(resourceId), "claim", {
                 schemaVersion: 1, environment, workspaceId, resourceId,
+            }));
+        }
+        if (initial !== null) {
+            if (state.entitlements.expiresAt <= now()) throw denied();
+            writes.push(createWrite("fmr_workspace_license_audit/" + randomUUID(), "event", {
+                schemaVersion: 1, environment, workspaceId, operatorId: initial.operatorId, action: "license.configure",
+                before: null, after: state.entitlements, at: new Date(now()).toISOString(),
             }));
         }
         // Firestore commit is atomic; exists:false applies to every document.
@@ -1084,7 +1124,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return true;
     }
 
-    return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
+    return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, inspectCandidateProvisioning, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
         authorizeLicensedAction, authorizeBusiness, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
         beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation, prepareMemberInvitation });
