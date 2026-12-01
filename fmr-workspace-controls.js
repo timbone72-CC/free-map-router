@@ -132,6 +132,10 @@
             if (stage === "unregistered") {
                 const label = field(details, "Device name"); label.maxLength = 80;
                 button(details, "Register device", () => register(label.value));
+                if (typeof controller.acceptInvitation === "function") button(details, "Accept workspace invitation", async () => {
+                    await controller.acceptInvitation();
+                    say("Invitation accepted. Wait for your administrator to activate membership, then sign in and register.");
+                });
             } else if (stage === "approved") {
                 button(actions, "Connect device", async () => {
                     const result = await controller.connectSession();

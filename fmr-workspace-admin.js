@@ -54,11 +54,13 @@
             if (!active) return;
             snapshot = result; render(); say("Select the device or member you want to manage.");
         }
-        async function change(intent, version, description) {
+        async function change(intent, version, description, prepare = false) {
             if (!snapshot || snapshot.version !== version || !window.confirm(description + " Confirm with your passkey?")) return;
-            const result = await controller.changeManagement(intent, version);
+            const result = await (prepare ? controller.changeManagement(intent, version, true) : controller.changeManagement(intent, version));
             if (!active) return;
-            if (result.enrollmentPending) {
+            if (result.invitationPending) {
+                say(result.accepted ? "Invitation accepted. Activate the member now." : "Invitation prepared. Ask the target to sign in and accept it.");
+            } else if (result.enrollmentPending) {
                 snapshot = null; render(); say("Enrollment authorization delivered. The administrator must complete registration on their device.");
             } else {
                 await refresh();
@@ -111,6 +113,20 @@
                 }
             }
             text(content, "h4", "Members");
+            if (snapshot.invitationAvailable && snapshot.membershipChangesAvailable) {
+                const label = text(content, "label", "Verified Google subject of new member ");
+                const input = document.createElement("input"); input.type = "text"; input.maxLength = 255; label.append(input);
+                const invite = () => ({ action: "member.invite", targetSubject: input.value.trim() });
+                button(content, "Prepare invitation", () => change(invite(), version, "Prepare an invitation for " + input.value.trim() + ".", true));
+                button(content, "Activate accepted member", () => change(invite(), version, "Activate accepted member " + input.value.trim() + "."));
+            }
+            if (!owner && snapshot.enrollmentAvailable && typeof controller.completeAdminEnrollment === "function") {
+                button(content, "Refresh Google verification", () => controller.startSignIn());
+                button(content, "Complete administrator enrollment", async () => {
+                    if (!window.confirm("Register your administrator passkey on this device?")) return;
+                    await controller.completeAdminEnrollment(); await refresh(); say("Administrator passkey enrolled.");
+                });
+            }
             for (const member of members) {
                 const row = document.createElement("div"); content.append(row);
                 text(row, "p", member.subject + " — " + member.role + " — " + member.status);

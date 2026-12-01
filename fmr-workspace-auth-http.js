@@ -19,6 +19,8 @@ const enrollmentPaths = Object.freeze({
 });
 const managementPaths = Object.freeze({
     "/workspace-auth/manage/overview": ["GET", "privileged"],
+    "/workspace-auth/manage/invite/prepare": ["POST", "privileged"],
+    "/workspace-auth/manage/admin-enrollment/take": ["POST", "enrollment"],
     "/workspace-auth/manage/members": ["GET", "privileged"],
     "/workspace-auth/manage/devices": ["GET", "privileged"],
     "/workspace-auth/manage/permissions": ["POST", "privileged"],
@@ -83,6 +85,7 @@ const errors = Object.freeze({
     OWNER_RECOVERY_DENIED: [403, "ENROLLMENT_DENIED"],
     OWNER_DELIVERY_DENIED: [403, "ENROLLMENT_DENIED"],
     ENROLLMENT_DENIED: [403, "ENROLLMENT_DENIED"],
+    DELIVERY_DENIED: [403, "ENROLLMENT_DENIED"],
     PRIVILEGED_PROOF_DENIED: [403, "MANAGEMENT_DENIED"],
     PASSKEY_DENIED: [403, "MANAGEMENT_DENIED"],
     WORKSPACE_ACTION_DENIED: [403, "MANAGEMENT_DENIED"],
@@ -96,13 +99,14 @@ const errors = Object.freeze({
 // This is a private composition boundary, not mounted by the live server.
 // sourceKey MUST come from a trusted ingress adapter with keyed canonical
 // source derivation. No IP, forwarding header or caller selector fallback.
-function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null } = {}) {
+function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null, invitations = null } = {}) {
     if (!Object.hasOwn(ORIGINS, environment) ||
         ["begin", "finish", "verifyIdentity", "clearProofCookie"].some(k => typeof identity?.[k] !== "function") ||
         ["issue", "authenticate", "revoke"].some(k => typeof sessions?.[k] !== "function") ||
         ["consumeSource", "consumeActor"].some(k => typeof rateLimiter?.[k] !== "function") ||
         typeof sourceKey !== "function" || (management !== null && typeof management.handle !== "function") ||
-        (enrollment !== null && typeof enrollment.handle !== "function"))
+        (enrollment !== null && typeof enrollment.handle !== "function") ||
+        (invitations !== null && (typeof invitations.accept !== "function" || typeof identity.verifyInvitation !== "function")))
         throw Error("Workspace HTTP configuration incomplete.");
     const origin = ORIGINS[environment], host = new URL(origin).host;
     async function chargeActor(lane, who) {
@@ -124,7 +128,8 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 throw fail(403, "ORIGIN_NOT_ALLOWED");
             const managed = Object.hasOwn(managementPaths, url.pathname);
             const enrolling = Object.hasOwn(enrollmentPaths, url.pathname);
-            const spec = enrolling && enrollment ? enrollmentPaths[url.pathname] :
+            const accepting = url.pathname === "/workspace-auth/invite/accept" && invitations !== null;
+            const spec = accepting ? ["POST", "enrollment"] : enrolling && enrollment ? enrollmentPaths[url.pathname] :
                 managed && management ? managementPaths[url.pathname] :
                 Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
             if (!spec) throw fail(404, "NOT_FOUND");
@@ -160,6 +165,13 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 response.writeHead(303, { ...headers, location: "/#workspace-identity=VERIFIED",
                     "set-cookie": [clearLogin(), result.cookie] });
                 return response.end();
+            }
+            if (accepting) {
+                const proof = readWorkspaceProofCookie(cookies);
+                if (!proof) throw fail(401, "IDENTITY_REQUIRED");
+                const actor = await identity.verifyInvitation(proof);
+                await chargeActor(lane, actor);
+                return json(response, 200, await invitations.accept(actor));
             }
             if (enrolling) {
                 // No normal session is required or issued for a pending or
@@ -201,7 +213,7 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))
                     throw fail(403, "CSRF_REQUIRED");
                 const actor = Object.freeze({ environment, workspaceId: session.workspaceId, subject: session.subject });
-                const finishEnrollment = url.pathname === "/workspace-auth/manage/admin-enrollment/finish";
+                const finishEnrollment = ["/workspace-auth/manage/admin-enrollment/finish", "/workspace-auth/manage/admin-enrollment/take"].includes(url.pathname);
                 const loginProof = finishEnrollment ? readWorkspaceProofCookie(cookies) : null;
                 if (finishEnrollment && !loginProof) throw fail(401, "IDENTITY_REQUIRED");
                 const result = await management.handle(url.pathname, { actor, credential, sessionToken, input,

@@ -21,7 +21,7 @@ function storage() {
         async consume(key, expected) { return rows.get(key)?.version === expected && rows.delete(key); },
     };
 }
-function fixture() {
+function fixture(invitations = null) {
     let time = start, active = true, subject = "employee", claims = {}, response = {}, lastNonce, calls = [];
     const loginStore = storage(), proofStore = storage();
     const authorization = createWorkspaceGoogleAuthorization({
@@ -40,7 +40,7 @@ function fixture() {
             resources: {} };
     } };
     const service = () => createWorkspaceIdentityService({ environment: "candidate", workspaceId: "first",
-        authorization, loginStore, proofStore, workspaceStore, clock: () => time });
+        authorization, loginStore, proofStore, workspaceStore, clock: () => time, invitations });
     async function begin() {
         const issued = await service().begin(), url = new URL(issued.url);
         lastNonce = url.searchParams.get("nonce");
@@ -178,4 +178,15 @@ test("trusted callback admission runs after verified membership and before durab
     assert.deepEqual(observed, identity);
     assert.equal(f.proofStore.rows.size, 0);
     assert.equal(f.loginStore.rows.size, 0);
+});
+
+test("invited nonmember receives identity-only proof; regular session remains denied until membership", async () => {
+    const f = fixture({ canAccept: async who => who.subject === "invited" });
+    f.subject("invited");
+    const { proof } = await f.login();
+    assert.equal((await f.service().verifyInvitation(proof)).subject, "invited");
+    await assert.rejects(f.service().verifyIdentity(proof), denied);
+    await assert.rejects(f.service().verifyLogin(proof), denied);
+    f.subject("uninvited");
+    await assert.rejects(f.login(), denied);
 });

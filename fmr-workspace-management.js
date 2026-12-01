@@ -19,11 +19,12 @@ const mutations = Object.freeze({
 // go through the existing policy-owning store, with a request-local proof
 // callback invoked inside the mutation. No mutable global request state.
 function createWorkspaceManagement({ environment, sessions, passkeys, challengeStore,
-    workspaceOptions = {}, clock = Date.now, consumeMemberAcceptance = null, adminEnrollment = null } = {}) {
+    workspaceOptions = {}, clock = Date.now, consumeMemberAcceptance = null, adminEnrollment = null, delivery = null } = {}) {
     if (!["candidate", "production"].includes(environment) ||
         ["authenticationOptions", "verifyAssertion"].some(k => typeof passkeys?.[k] !== "function") ||
         !workspaceOptions || typeof workspaceOptions !== "object" || Array.isArray(workspaceOptions) ||
         Object.keys(workspaceOptions).some(k => !["request", "allowDeviceRegistration", "allowMembershipChanges"].includes(k)) ||
+        (delivery !== null && ["issue", "consume", "deliver", "take"].some(k => typeof delivery?.[k] !== "function")) ||
         (consumeMemberAcceptance !== null && typeof consumeMemberAcceptance !== "function") ||
         (adminEnrollment !== null && (!exact(adminEnrollment, ["verifyIdentity", "deliver"]) ||
             typeof adminEnrollment.verifyIdentity !== "function" || typeof adminEnrollment.deliver !== "function")))
@@ -33,7 +34,7 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
     }) : null;
     const options = Object.freeze({ ...workspaceOptions, environment, clock, adminEnrollment: ceremony });
     const allowed = Object.freeze({ ...mutations,
-        ...(consumeMemberAcceptance ? { "member.invite": "updateMembership" } : {}),
+        ...(consumeMemberAcceptance || delivery ? { "member.invite": "updateMembership" } : {}),
         ...(ceremony ? { "admin.enrollFactor": "beginAdminEnrollment" } : {}),
     });
     const read = createFirestoreWorkspaceStore(options);
@@ -50,7 +51,7 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             if (self?.status !== "active" || !["owner", "admin"].includes(self.role)) throw denied();
             return { version: members.version, self: { subject: self.subject, role: self.role },
                 members: members.members, devices: devices.devices,
-                enrollmentAvailable: Boolean(ceremony), deviceChangesAvailable: options.allowDeviceRegistration === true,
+                invitationAvailable: Boolean(delivery), enrollmentAvailable: Boolean(ceremony), deviceChangesAvailable: options.allowDeviceRegistration === true,
                 membershipChangesAvailable: options.allowMembershipChanges === true };
         }
         if (path === "/workspace-auth/manage/members") return read.listMembers(actor, credential);
@@ -58,6 +59,15 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
         if (path === "/workspace-auth/manage/permissions") {
             if (!exact(input, ["targetSubject"]) || !subject(input.targetSubject)) throw denied();
             return read.readPermissionSettings(actor, credential, input.targetSubject);
+        }
+        if (path === "/workspace-auth/manage/admin-enrollment/take") {
+            if (!ceremony || !delivery || !exact(input, []) || typeof loginProof !== "string") throw denied();
+            const verified = await adminEnrollment.verifyIdentity(loginProof);
+            if (!exact(verified, ["environment", "workspaceId", "subject"]) ||
+                Object.keys(actor).some(k => actor[k] !== verified[k])) throw denied();
+            const members = await read.listMembers(actor, credential);
+            if (!members.members.some(m => m.subject === actor.subject && m.role === "admin" && m.status === "active")) throw denied();
+            return delivery.take({ identity: actor, deviceId: credential.deviceId, version: members.version });
         }
         if (path === "/workspace-auth/manage/admin-enrollment/finish") {
             if (!ceremony || !exact(input, ["ownerDeviceId", "version", "registrationChallenge", "possessionChallenge", "registration", "assertion"]) ||
@@ -72,10 +82,12 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             });
         }
         const begin = path === "/workspace-auth/manage/challenge";
-        if (!begin && path !== "/workspace-auth/manage/change") throw denied();
+        const prepare = path === "/workspace-auth/manage/invite/prepare";
+        if (!begin && !prepare && path !== "/workspace-auth/manage/change") throw denied();
         if (!exact(input, ["intent", "version", ...(begin ? [] : ["proof"])]) || !stamp(input.version) ||
             !input.intent || typeof input.intent.action !== "string" || !Object.hasOwn(allowed, input.intent.action))
             throw denied();
+        if (prepare && (!delivery || input.intent.action !== "member.invite")) throw denied();
         if (begin) {
             // Actual policy and target checks still run inside the mutation.
             const issued = await proofs.begin(sessionToken, credential, input.intent, input.version);
@@ -90,18 +102,24 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
         const store = createFirestoreWorkspaceStore({ ...options,
             // Trusted acceptance provider consumes independently verified
             // consent bound to the exact administrator, target and revision.
-            verifyMemberIdentity: consumeMemberAcceptance, verifyPrivileged: async expected => {
+            verifyMemberIdentity: delivery ? expected => delivery.consume(expected) : consumeMemberAcceptance, verifyPrivileged: async expected => {
             if (consumed) throw denied();
             consumed = true;
             return proofs.verify(sessionToken, credential, expected, input.proof);
         } });
+        if (prepare) {
+            const context = await store.prepareMemberInvitation(actor, credential, input.intent, input.version);
+            if (!consumed) throw denied();
+            return delivery.issue(context);
+        }
         const result = await store[allowed[input.intent.action]](actor, credential, input.intent, input.version);
         if (!consumed) throw denied();
         if (input.intent.action === "admin.enrollFactor") {
             // No registration material returned to the approving owner's
             // browser. Trusted delivery must bind to the target installation.
             const target = Object.freeze({ ...actor, subject: input.intent.targetSubject });
-            const delivered = await adminEnrollment.deliver(Object.freeze({
+            const send = delivery ? args => delivery.deliver(args) : adminEnrollment.deliver;
+            const delivered = await send(Object.freeze({
                 identity: target, deviceId: input.intent.deviceId, ceremony: result,
             }));
             if (delivered !== true) throw Object.assign(Error("Enrollment delivery unavailable."), { code: "ADMIN_ENROLLMENT_UNAVAILABLE" });
