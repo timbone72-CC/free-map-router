@@ -11,10 +11,10 @@ const device = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "a".r
 const login = "A".repeat(43), proof = "B".repeat(42) + "A", session = "C".repeat(43);
 const csrf = "c".repeat(64), expiresAt = 1800000000000;
 const proofCookie = "__Host-fmr-workspace-proof=" + proof, sessionCookie = "__Host-fmr-workspace-session=" + session;
-function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue } = {}) {
+function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null } = {}) {
     const calls = [];
     const handler = createWorkspaceAuthHttpHandler({
-        environment: "candidate", sourceKey: source,
+        environment: "candidate", sourceKey: source, management,
         rateLimiter: {
             async consumeSource(lane, key) { calls.push(["source", lane, key]); await consumeSource?.(lane, key); },
             async consumeActor(lane, actor) { calls.push(["actor", lane, actor]); await consumeActor?.(lane, actor); },
@@ -113,4 +113,30 @@ test("missing or revoked session cannot reach actor admission or logout mutation
     assert.deepEqual((await f.send("/workspace-auth/status", { method: "GET", headers: { cookie: sessionCookie } })).body, { connected: false });
     assert.equal((await f.send("/workspace-auth/sign-out", { headers: { cookie: sessionCookie, "x-fmr-csrf": csrf } })).status, 401);
     assert.ok(!f.calls.some(c => ["actor", "revoke"].includes(c[0])));
+});
+
+test("management HTTP is disabled without configured service and requires current session and CSRF", async () => {
+    const disabled = fixture();
+    assert.equal((await disabled.send("/workspace-auth/manage/members", { method: "GET" })).status, 404);
+    let called = 0;
+    const management = { async handle() { called++; return { changed: true }; } };
+    const f = fixture({ management });
+    assert.equal((await f.send("/workspace-auth/manage/change")).status, 401);
+    assert.equal((await f.send("/workspace-auth/manage/change", { headers: { cookie: sessionCookie } })).status, 403);
+    assert.equal(called, 0);
+    const g = fixture({ management, authenticate: async () => null });
+    assert.equal((await g.send("/workspace-auth/manage/members", { method: "GET", headers: { cookie: sessionCookie } })).status, 401);
+    assert.equal(called, 0);
+});
+
+test("management HTTP uses verified actor and device only and charges privileged lane", async () => {
+    const calls = [];
+    const f = fixture({ management: { async handle(path, context) { calls.push({ path, context }); return { changed: true }; } } });
+    const result = await f.send("/workspace-auth/manage/change", { headers: { cookie: sessionCookie, "x-fmr-csrf": csrf },
+        body: JSON.stringify({ intent: { action: "member.revoke", targetSubject: "target", reason: "departure" } }) });
+    assert.equal(result.status, 200);
+    assert.deepEqual(calls[0].context.actor, who);
+    assert.deepEqual(calls[0].context.credential, device);
+    assert.deepEqual(f.calls.filter(c => ["source", "actor"].includes(c[0])).map(c => c[1]), ["privileged", "privileged"]);
+    assert.deepEqual(result.body, { changed: true });
 });
