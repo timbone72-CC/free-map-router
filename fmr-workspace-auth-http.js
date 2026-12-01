@@ -7,6 +7,15 @@ const { readWorkspaceProofCookie } = require("./fmr-workspace-identity.js");
 const { readWorkspaceSessionCookie } = require("./fmr-workspace-session.js");
 const MAX_BYTES = 16384;
 const MANAGEMENT_MAX_BYTES = 65536;
+const enrollmentPaths = Object.freeze({
+    "/workspace-auth/device/register": ["POST", "enrollment"],
+    "/workspace-auth/owner/bootstrap/begin": ["POST", "enrollment"],
+    "/workspace-auth/owner/bootstrap/finish": ["POST", "enrollment"],
+    "/workspace-auth/owner/recovery/begin": ["POST", "recovery"],
+    "/workspace-auth/owner/recovery/finish": ["POST", "recovery"],
+    "/workspace-auth/owner/codes/begin": ["POST", "delivery"],
+    "/workspace-auth/owner/codes/finish": ["POST", "delivery"],
+});
 const managementPaths = Object.freeze({
     "/workspace-auth/manage/members": ["GET", "privileged"],
     "/workspace-auth/manage/devices": ["GET", "privileged"],
@@ -68,6 +77,10 @@ const errors = Object.freeze({
     AUTH_RATE_DENIED: [403, "AUTH_DENIED"],
     MANAGEMENT_DENIED: [403, "MANAGEMENT_DENIED"],
     ADMIN_ENROLLMENT_DENIED: [403, "MANAGEMENT_DENIED"],
+    OWNER_BOOTSTRAP_DENIED: [403, "ENROLLMENT_DENIED"],
+    OWNER_RECOVERY_DENIED: [403, "ENROLLMENT_DENIED"],
+    OWNER_DELIVERY_DENIED: [403, "ENROLLMENT_DENIED"],
+    ENROLLMENT_DENIED: [403, "ENROLLMENT_DENIED"],
     PRIVILEGED_PROOF_DENIED: [403, "MANAGEMENT_DENIED"],
     PASSKEY_DENIED: [403, "MANAGEMENT_DENIED"],
     WORKSPACE_ACTION_DENIED: [403, "MANAGEMENT_DENIED"],
@@ -81,12 +94,13 @@ const errors = Object.freeze({
 // This is a private composition boundary, not mounted by the live server.
 // sourceKey MUST come from a trusted ingress adapter with keyed canonical
 // source derivation. No IP, forwarding header or caller selector fallback.
-function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null } = {}) {
+function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null } = {}) {
     if (!Object.hasOwn(ORIGINS, environment) ||
         ["begin", "finish", "verifyIdentity", "clearProofCookie"].some(k => typeof identity?.[k] !== "function") ||
         ["issue", "authenticate", "revoke"].some(k => typeof sessions?.[k] !== "function") ||
         ["consumeSource", "consumeActor"].some(k => typeof rateLimiter?.[k] !== "function") ||
-        typeof sourceKey !== "function" || (management !== null && typeof management.handle !== "function"))
+        typeof sourceKey !== "function" || (management !== null && typeof management.handle !== "function") ||
+        (enrollment !== null && typeof enrollment.handle !== "function"))
         throw Error("Workspace HTTP configuration incomplete.");
     const origin = ORIGINS[environment], host = new URL(origin).host;
     async function chargeActor(lane, who) {
@@ -107,7 +121,9 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             if (url.origin !== origin || request.headers.host !== host)
                 throw fail(403, "ORIGIN_NOT_ALLOWED");
             const managed = Object.hasOwn(managementPaths, url.pathname);
-            const spec = managed && management ? managementPaths[url.pathname] :
+            const enrolling = Object.hasOwn(enrollmentPaths, url.pathname);
+            const spec = enrolling && enrollment ? enrollmentPaths[url.pathname] :
+                managed && management ? managementPaths[url.pathname] :
                 Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
             if (!spec) throw fail(404, "NOT_FOUND");
             const [method, lane] = spec;
@@ -124,8 +140,8 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             const source = await sourceKey(request);
             if (!digest(source)) throw fail(503, "AUTH_UNAVAILABLE");
             await rateLimiter.consumeSource(lane, source);
-            const input = method === "POST" ? await jsonBody(request, managed ? MANAGEMENT_MAX_BYTES : MAX_BYTES) : null;
-            if (!managed && input && Object.keys(input).length) throw fail(400, "INVALID_REQUEST");
+            const input = method === "POST" ? await jsonBody(request, managed || enrolling ? MANAGEMENT_MAX_BYTES : MAX_BYTES) : null;
+            if (!managed && !enrolling && input && Object.keys(input).length) throw fail(400, "INVALID_REQUEST");
             const cookies = request.headers.cookie;
             if (url.pathname === "/workspace-auth/start") {
                 const result = await identity.begin();
@@ -142,6 +158,18 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 response.writeHead(303, { ...headers, location: "/#workspace-identity=VERIFIED",
                     "set-cookie": [clearLogin(), result.cookie] });
                 return response.end();
+            }
+            if (enrolling) {
+                // No normal session is required or issued for a pending or
+                // recovery-restricted installation. Exact origin, source and
+                // verified actor admission still apply.
+                const loginProof = readWorkspaceProofCookie(cookies);
+                if (!loginProof) throw fail(401, "IDENTITY_REQUIRED");
+                const actor = await identity.verifyIdentity(loginProof);
+                await chargeActor(lane, actor);
+                const credential = url.pathname === "/workspace-auth/device/register" ? null : device(request);
+                const result = await enrollment.handle(url.pathname, { actor, credential, loginProof, input });
+                return json(response, 200, result);
             }
             const credential = device(request);
             const sessionToken = readWorkspaceSessionCookie(cookies);
