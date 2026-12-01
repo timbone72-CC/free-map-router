@@ -37,6 +37,8 @@ test("controls render owner recovery only from verified device stage, clear code
         dispose: () => { disposed = true; } });
     await f.mount.ready;
     assert.equal(f.button("Enroll owner device"), undefined);
+    assert.equal(f.button("Recover owner access"), undefined);
+    await f.click("Recover lost owner access");
     f.container.querySelectorAll("input")[0].value = "saved-code";
     await f.click("Recover owner access");
     assert.deepEqual(got, [version, "saved-code"]);

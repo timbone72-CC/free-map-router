@@ -23,7 +23,7 @@
     function mountWorkspaceControls({ document, container, controller, window, onConnected = () => {} } = {}) {
         if (!document || !container || !controller || typeof window?.addEventListener !== "function")
             throw Error("Workspace controls configuration incomplete.");
-        let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false;
+        let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false, recovering = false;
         const panel = document.createElement("section");
         panel.className = "panel";
         panel.setAttribute("aria-label", "Workspace connection");
@@ -83,10 +83,10 @@
             stage = "unknown"; render();
             const inspected = await controller.inspectInstallation();
             if (!active) return;
-            stage = inspected.stage; observedVersion = inspected.version; render();
+            stage = inspected.stage; observedVersion = inspected.version; recovering = false; render();
             const stateText = { pending: "Waiting for approval on an authorized administrator device.",
                 bootstrap: "First owner device. Enter the private enrollment approval.",
-                recovery: "Owner replacement device. Use a saved recovery code.",
+                recovery: "Waiting for owner device approval. Use recovery only if access to the other owner devices is lost.",
                 codes: "Save and acknowledge the new recovery codes before normal access.",
                 approved: "Device approved. Connect this device to continue.",
                 expired: "Device registration expired. Contact the owner for replacement.",
@@ -137,8 +137,14 @@
                     const result = await controller.connectSession();
                     if (result.connected) connected(result); else await check();
                 });
+            } else if (stage === "recovery" && !recovering) {
+                button(actions, "Recover lost owner access", async () => {
+                    if (!window.confirm("Recovery revokes the other owner devices. Continue only if you have lost access to them.")) return;
+                    recovering = true; render(); say("Use a saved recovery code to replace lost owner access.");
+                });
             } else if (stage === "bootstrap" || stage === "recovery") {
                 const first = stage === "bootstrap", input = field(details, first ? "Private approval secret" : "Saved recovery code", "password");
+                if (!first) button(actions, "Cancel recovery", async () => { recovering = false; render(); say("Waiting for owner device approval."); });
                 button(details, first ? "Enroll owner device" : "Recover owner access", async () => {
                     const secret = input.value.trim(); input.value = "";
                     if (first) await controller.bootstrapOwner(observedVersion, secret);
@@ -146,6 +152,10 @@
                     showCodes();
                 });
             } else if (stage === "codes") {
+                button(actions, "Refresh Google verification", async () => {
+                    if (!window.confirm("Refreshing sign-in clears the displayed codes. Save them first or use restricted replacement after returning.")) return;
+                    clearSecrets(); await controller.startSignIn();
+                });
                 const saved = field(details, "I saved all eight recovery codes", "checkbox");
                 const code = field(details, "Enter one saved code", "password");
                 button(details, "Confirm saved codes", async () => {
@@ -159,7 +169,7 @@
                     if (!lost.checked) { say("Confirm that the codes are lost before replacing them."); return; }
                     // Explicit replacement invalidates the old set. Clear
                     // its display even if the new response is uncertain.
-                    clearSecrets();
+                    clearSecrets(); render();
                     await controller.replaceLostCodes(true);
                     showCodes();
                 });

@@ -196,6 +196,50 @@
                 return result;
             });
         }
+        async function managementOverview() {
+            return once(async () => {
+                const result = await request("manage/overview", { method: "GET" });
+                if (!version(result.version) || !["owner", "admin"].includes(result.self?.role) ||
+                    typeof result.self.subject !== "string" || !Array.isArray(result.members) || !Array.isArray(result.devices))
+                    throw failure("AUTH_UNAVAILABLE");
+                return result;
+            });
+        }
+        async function permissionSettings(targetSubject) {
+            return once(async () => {
+                if (typeof targetSubject !== "string" || !targetSubject) throw failure("MANAGEMENT_DENIED");
+                if (!(await statusInternal()).connected) throw failure("SESSION_REQUIRED");
+                const result = await request("manage/permissions", { protectedWrite: true, body: { targetSubject } });
+                if (!version(result.version) || !Array.isArray(result.grants) || !Array.isArray(result.ceiling))
+                    throw failure("AUTH_UNAVAILABLE");
+                return result;
+            });
+        }
+        async function changeManagement(intent, observedVersion) {
+            return once(async () => {
+                const actions = ["device.approve", "device.revoke", "device.replace", "member.assignRole",
+                    "member.revoke", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor"];
+                if (!actions.includes(intent?.action) || !version(observedVersion)) throw failure("MANAGEMENT_DENIED");
+                // Snapshot exactly what the operator selected. Never change
+                // the intent or version after issuing the passkey challenge.
+                const body = { intent: JSON.parse(JSON.stringify(intent)), version: observedVersion };
+                if (!(await statusInternal()).connected) throw failure("SESSION_REQUIRED");
+                const issued = await request("manage/challenge", { protectedWrite: true, body });
+                if (!token(issued.authenticationOptions?.challenge) || !Number.isSafeInteger(issued.expiresAt) ||
+                    issued.expiresAt <= clock()) throw failure("AUTH_UNAVAILABLE");
+                const assertion = await passkeys.assertion(issued.authenticationOptions);
+                const result = await request("manage/change", { protectedWrite: true, body: {
+                    ...body, proof: { challenge: issued.authenticationOptions.challenge, assertion },
+                } });
+                if (body.intent.action === "admin.enrollFactor") {
+                    if (result.enrollmentPending !== true || !Number.isSafeInteger(result.expiresAt))
+                        throw failure("AUTH_UNAVAILABLE");
+                    return { enrollmentPending: true, expiresAt: result.expiresAt };
+                }
+                if (typeof result.changed !== "boolean" || !version(result.version)) throw failure("AUTH_UNAVAILABLE");
+                return { changed: result.changed, version: result.version };
+            });
+        }
         async function connectSession() {
             return once(async () => {
                 csrf = null;
@@ -273,6 +317,7 @@
         // Reset reveal state only after a confirmed new generation.
         async function newCodes(work) { const result = await work(); revealed = false; return result; }
         return Object.freeze({ startSignIn, registerDevice, inspectInstallation, connectSession, status: () => once(statusInternal), signOut,
+            managementOverview, permissionSettings, changeManagement,
             bootstrapOwner: (v, s) => newCodes(() => ownerCeremony("bootstrap", v, s)),
             recoverOwner: (v, s) => newCodes(() => ownerCeremony("recovery", v, s)),
             acknowledgeCodes, replaceLostCodes: v => newCodes(() => replaceLostCodes(v)), revealCodes, dispose });

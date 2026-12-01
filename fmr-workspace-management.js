@@ -42,6 +42,17 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
     async function handle(path, { actor, credential, sessionToken, input, loginProof } = {}) {
         if (!exact(actor, ["environment", "workspaceId", "subject"]) || actor.environment !== environment ||
             !subject(actor.subject)) throw denied();
+        if (path === "/workspace-auth/manage/overview") {
+            const members = await read.listMembers(actor, credential);
+            const devices = await read.listDevices(actor, credential);
+            if (members.version !== devices.version) throw Object.assign(Error("Management status changed."), { code: "WORKSPACE_POLICY_STALE" });
+            const self = members.members.find(member => member.subject === actor.subject);
+            if (self?.status !== "active" || !["owner", "admin"].includes(self.role)) throw denied();
+            return { version: members.version, self: { subject: self.subject, role: self.role },
+                members: members.members, devices: devices.devices,
+                enrollmentAvailable: Boolean(ceremony), deviceChangesAvailable: options.allowDeviceRegistration === true,
+                membershipChangesAvailable: options.allowMembershipChanges === true };
+        }
         if (path === "/workspace-auth/manage/members") return read.listMembers(actor, credential);
         if (path === "/workspace-auth/manage/devices") return read.listDevices(actor, credential);
         if (path === "/workspace-auth/manage/permissions") {
