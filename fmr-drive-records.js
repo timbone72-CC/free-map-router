@@ -4,6 +4,8 @@ const { WORKBOOK_FOLDER_ID, DRIVE_FOLDER_NAME, DRIVE_CORRECTIONS_NAME, DRIVE_ROU
 const { DRIVE_GIG_HANDOFF_NAME, buildGigHandoff } = require("./gig-handoff.js");
 const { DRIVE_MANUAL_WORK_NAME } = require("./manual-work-drive.js");
 const { createHash, randomUUID } = require("node:crypto");
+const { WORKBOOK_INBOX_NAME, MAX_INBOX_BYTES } = require("./workbook-inbox-reader.js");
+const { parseAddressInbox } = require("./inbox.js");
 const { isDeepStrictEqual } = require("node:util");
 const { parseCorrectionRecord, mergeCorrectionRecords } = require("./address-corrections.js");
 const { parseManualWorkRecord, mergeManualWorkLibraries } = require("./manual-work-library.js");
@@ -45,19 +47,23 @@ async function readText(response, max) {
     try { return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)); }
     catch { throw invalid(); }
 }
-function metadataValid(file, type) {
+function metadataValid(file, type, folderId = WORKBOOK_FOLDER_ID) {
     return typeof file?.id === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(file.id) &&
-        file.id !== WORKBOOK_FOLDER_ID && file.name === type.name &&
+        file.id !== folderId && file.id !== WORKBOOK_FOLDER_ID && file.name === type.name &&
         file.mimeType === "application/json" && file.trashed === false &&
-        Array.isArray(file.parents) && file.parents.length === 1 && file.parents[0] === WORKBOOK_FOLDER_ID &&
+        Array.isArray(file.parents) && file.parents.length === 1 && file.parents[0] === folderId &&
         typeof file.version === "string" && /^[1-9]\d{0,39}$/.test(file.version) &&
         typeof file.size === "string" && /^\d{1,20}$/.test(file.size);
 }
 
 // The caller supplies the server-owned user grant. No caller-selected folder,
 // file ID, URL, arbitrary query or write method is accepted.
-function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds = null } = {}) {
-    if (typeof fetchImpl !== "function") throw Error("Drive transport unavailable.");
+function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds = null, folderId = WORKBOOK_FOLDER_ID } = {}) {
+    if (typeof fetchImpl !== "function" || typeof folderId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(folderId) ||
+        (folderId !== WORKBOOK_FOLDER_ID && (!fileIds || Object.keys(types).some(k =>
+            typeof fileIds[k] !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(fileIds[k]) ||
+            fileIds[k] === folderId || fileIds[k] === WORKBOOK_FOLDER_ID))))
+        throw Error("Verified Drive folder and file pins required.");
     async function read(kind, token) {
         if (!Object.hasOwn(types, kind)) throw Error("Unknown governed Drive record.");
         const type = types[kind];
@@ -83,20 +89,20 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
                 throw unavailable();
             }
         }
-        const folder = await get(urlFor(WORKBOOK_FOLDER_ID, { fields: "id,name,mimeType,trashed" }));
-        if (folder?.id !== WORKBOOK_FOLDER_ID || folder.name !== DRIVE_FOLDER_NAME ||
+        const folder = await get(urlFor(folderId, { fields: "id,name,mimeType,trashed" }));
+        if (folder?.id !== folderId || folder.name !== DRIVE_FOLDER_NAME ||
             folder.mimeType !== "application/vnd.google-apps.folder" || folder.trashed !== false) throw accessRequired();
         let selected = null, pageToken = "", finished = false;
         const seen = new Set();
         for (let page = 0; page < MAX_PAGES; page++) {
             const list = await get(urlFor(null, {
-                q: "name = '" + type.name + "' and '" + WORKBOOK_FOLDER_ID + "' in parents and trashed = false",
+                q: "name = '" + type.name + "' and '" + folderId + "' in parents and trashed = false",
                 spaces: "drive", fields: "nextPageToken,incompleteSearch,files(" + FIELDS + ")",
                 pageSize: "100", ...(pageToken ? { pageToken } : {}),
             }));
             if (list?.incompleteSearch === true || !Array.isArray(list?.files)) throw incomplete();
             for (const file of list.files) {
-                if (!metadataValid(file, type)) throw invalid();
+                if (!metadataValid(file, type, folderId)) throw invalid();
                 if (selected) throw duplicate();
                 selected = file;
             }
@@ -111,10 +117,11 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
             return { contents: null, file: null };
         }
         if (fileIds && selected.id !== fileIds[kind]) throw invalid();
-        if (Number(selected.size) > MAX_BYTES) throw tooLarge();
-        const contents = await get(urlFor(selected.id, { alt: "media" }), MAX_BYTES, false);
+        const maxBytes = type.maxBytes ?? MAX_BYTES;
+        if (Number(selected.size) > maxBytes) throw tooLarge();
+        const contents = await get(urlFor(selected.id, { alt: "media" }), maxBytes, false);
         const after = await get(urlFor(selected.id, { fields: FIELDS }));
-        if (!metadataValid(after, type) || after.id !== selected.id) throw invalid();
+        if (!metadataValid(after, type, folderId) || after.id !== selected.id) throw invalid();
         if (after.version !== selected.version || after.size !== selected.size || Buffer.byteLength(contents, "utf8") !== Number(after.size)) throw changed();
         // Preserve the original compatible document; use the existing parser
         // to reject unsupported versions and malformed records.
@@ -122,7 +129,7 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
         return { contents, file: after };
     }
     async function update(kind, token, file, contents) {
-        if (!metadataValid(file, types[kind])) throw invalid();
+        if (!metadataValid(file, types[kind], folderId) || (fileIds && file.id !== fileIds[kind])) throw invalid();
         const url = new URL("https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(file.id));
         url.searchParams.set("uploadType", "media");
         url.searchParams.set("fields", FIELDS);
@@ -132,13 +139,13 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
         });
         if (!response.ok) { await response.body?.cancel?.().catch(() => {}); throw recoveryRequired(); }
         const result = JSON.parse(await readText(response, 128 * 1024));
-        if (!metadataValid(result, types[kind]) || result.id !== file.id || result.version === file.version || Number(result.size) !== Buffer.byteLength(contents)) throw recoveryRequired();
+        if (!metadataValid(result, types[kind], folderId) || result.id !== file.id || result.version === file.version || Number(result.size) !== Buffer.byteLength(contents)) throw recoveryRequired();
         return result;
     }
     return Object.freeze({ read, update });
 }
 
-function createGovernedDriveReader({ fetchImpl, fileIds = null } = {}) {
+function createGovernedDriveReader({ fetchImpl, fileIds = null, folderId = WORKBOOK_FOLDER_ID } = {}) {
     // Live connections pin both existing identities. Fixture and legacy callers
     // that omit pins retain the original unique-name read behavior.
     if (fileIds !== null) {
@@ -150,7 +157,7 @@ function createGovernedDriveReader({ fetchImpl, fileIds = null } = {}) {
         }
         fileIds = Object.freeze({ ...fileIds });
     }
-    const transport = createTransport({ fetchImpl, fileIds });
+    const transport = createTransport({ fetchImpl, fileIds, folderId });
     const read = async (kind, token) => ({ contents: (await transport.read(kind, token)).contents });
     return Object.freeze({ corrections: token => read("corrections", token), manualWork: token => read("manualWork", token) });
 }
@@ -187,12 +194,12 @@ function validPending(p) {
 // Requires verified, operator-pinned existing file IDs and exclusive ownership
 // of the Drive writer path. This is cooperative serialization, not Drive CAS.
 // No creation on an empty drive.file search, no automatic lease takeover.
-function createGovernedDriveWriter({ fetchImpl, store, fileIds, clock = Date.now } = {}) {
+function createGovernedDriveWriter({ fetchImpl, store, fileIds, folderId = WORKBOOK_FOLDER_ID, clock = Date.now } = {}) {
     if (!store || !fileIds || Object.keys(TYPES).some(k =>
         typeof fileIds[k] !== "string" || !ID.test(fileIds[k]) || fileIds[k] === WORKBOOK_FOLDER_ID) ||
         fileIds.corrections === fileIds.manualWork) throw Error("Verified permanent file IDs and save store are required.");
     const pins = Object.freeze({ corrections: fileIds.corrections, manualWork: fileIds.manualWork });
-    const transport = createTransport({ fetchImpl });
+    const transport = createTransport({ fetchImpl, folderId, ...(folderId === WORKBOOK_FOLDER_ID ? {} : { fileIds: pins }) });
     async function current(kind) {
         const row = await store.read(kind);
         if (row !== null && (!row || typeof row.version !== "string" || !row.version || !validPending(row.pending))) throw recoveryRequired();
@@ -270,7 +277,10 @@ function createGovernedDriveWriter({ fetchImpl, store, fileIds, clock = Date.now
     });
 }
 
-function createFirestoreDriveSaveStore({ environment, request } = {}) {
+function createFirestoreDriveSaveStore({ environment, request, workspaceId = null } = {}) {
+    if (workspaceId !== null && (environment !== "candidate" || typeof workspaceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(workspaceId)))
+        throw Error("Candidate workspace reservation scope required.");
+    const scope = workspaceId === null ? environment : "candidate-workspace-" + createHash("sha256").update(workspaceId).digest("hex");
     if (!["candidate", "production"].includes(environment)) throw Error("Drive save environment is required.");
     if (!request) {
         const { GoogleAuth } = require("google-auth-library");
@@ -279,7 +289,7 @@ function createFirestoreDriveSaveStore({ environment, request } = {}) {
     }
     function path(kind) {
         if (!Object.hasOwn(TYPES, kind) && kind !== "handoff") throw Error("Unknown governed write reservation.");
-        return "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_drive_saves/" + environment + "-" + kind;
+        return "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_drive_saves/" + scope + "-" + kind;
     }
     async function call(options, conflicts) {
         try { return { data: await request(options) }; }
@@ -402,13 +412,14 @@ function validateHandoff(kind, payload) {
 // Both standalone and paired sends share one durable reservation. Pair
 // completion is ordered, not atomic: a verified gig write can survive a failed
 // route write. Never claim the pair succeeded in that case.
-function createGovernedHandoffWriter({ fetchImpl, store, fileIds, clock = Date.now } = {}) {
+function createGovernedHandoffWriter({ fetchImpl, store, fileIds, folderId = WORKBOOK_FOLDER_ID, clock = Date.now } = {}) {
     if (!store || !fileIds || Object.keys(HANDOFF_TYPES).some(k => typeof fileIds[k] !== "string" ||
         !ID.test(fileIds[k]) || fileIds[k] === WORKBOOK_FOLDER_ID) || fileIds.routeOrder === fileIds.gigHandoff) {
         throw Error("Verified handoff file IDs and save store are required.");
     }
     const pins = Object.freeze({ routeOrder: fileIds.routeOrder, gigHandoff: fileIds.gigHandoff });
-    const transport = createTransport({ fetchImpl, types: HANDOFF_TYPES });
+    const transport = createTransport({ fetchImpl, types: HANDOFF_TYPES, folderId,
+        ...(folderId === WORKBOOK_FOLDER_ID ? {} : { fileIds: pins }) });
     const key = "handoff";
     async function current() {
         const row = await store.read(key);
@@ -492,9 +503,10 @@ function createGovernedHandoffWriter({ fetchImpl, store, fileIds, clock = Date.n
 
 // Internal fixed-file transport for the rolling backup coordinator. It does not
 // expose a caller-selected filename or a public generic Drive operation.
-function createRollingBackupTransport({ fetchImpl, parse } = {}) {
+function createRollingBackupTransport({ fetchImpl, parse, folderId = WORKBOOK_FOLDER_ID, fileId } = {}) {
     if (typeof parse !== "function") throw Error("Backup parser required.");
-    const transport = createTransport({ fetchImpl, types: Object.freeze({
+    const transport = createTransport({ fetchImpl, folderId,
+        ...(folderId === WORKBOOK_FOLDER_ID ? {} : { fileIds: { backup: fileId } }), types: Object.freeze({
         backup: Object.freeze({ name: DRIVE_BACKUP_NAME, parse }),
     }) });
     return Object.freeze({
@@ -503,4 +515,12 @@ function createRollingBackupTransport({ fetchImpl, parse } = {}) {
     });
 }
 
-module.exports = { createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+// Candidate inbox uses the verified folder/file transport and owner token.
+function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId } = {}) {
+    if (folderId === WORKBOOK_FOLDER_ID || !folderId) throw Error("Isolated candidate folder required.");
+    const transport = createTransport({ fetchImpl, folderId, fileIds: { inbox: fileId },
+        types: Object.freeze({ inbox: Object.freeze({ name: WORKBOOK_INBOX_NAME, parse: parseAddressInbox, maxBytes: MAX_INBOX_BYTES }) }) });
+    return async token => JSON.parse((await transport.read("inbox", token)).contents);
+}
+
+module.exports = { createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
