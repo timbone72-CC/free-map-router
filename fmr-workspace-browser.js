@@ -21,6 +21,13 @@
     const codesValid = v => Array.isArray(v) && v.length === 8 && Array.from(v).every(token) && new Set(v).size === 8;
     const errorCodes = new Set(["IDENTITY_REQUIRED", "SESSION_REQUIRED", "DEVICE_REQUIRED", "MANAGEMENT_DENIED",
         "ENROLLMENT_DENIED", "AUTH_RATE_LIMITED", "WORKSPACE_POLICY_STALE", "AUTH_UNAVAILABLE", "CSRF_REQUIRED"]);
+    const businessErrors = new Set(["BUSINESS_DENIED","BUSINESS_UNAVAILABLE","CANDIDATE_DATA_DISABLED","ENTITLEMENT_FEATURE",
+        "ENTITLEMENT_INACTIVE","ENTITLEMENT_LIMIT","DRIVE_ACCESS_REQUIRED","DRIVE_SAVE_STALE","DRIVE_SAVE_RECOVERY_REQUIRED",
+        "DRIVE_SAVE_BUSY","DRIVE_RECORD_NOT_VERIFIED","DRIVE_RECORD_INVALID","DRIVE_RECORD_DUPLICATE","DRIVE_RECORD_CHANGED",
+        "DRIVE_RECORD_TOO_LARGE","DRIVE_TOKEN_REJECTED","DRIVE_UNAVAILABLE","HANDOFF_INVALID","HANDOFF_PARTIAL",
+        "HANDOFF_UNCONFIRMED","BACKUP_INVALID","BACKUP_STALE","BACKUP_RECOVERY_REQUIRED","BACKUP_NOT_INITIALIZED",
+        "BACKUP_EXTERNAL_CHANGE","BACKUP_ROUTE_MISMATCH","BACKUP_UNCONFIRMED","HOME_BY_CONFLICT","ADDRESS_NOT_FOUND",
+        "GOOGLE_ROUTE_FAILED","GOOGLE_GEOCODE_FAILED","INVALID_GEOCODE_RESULT","WORKBOOK_INBOX_TOO_LARGE","WORKBOOK_INBOX_INVALID","INVALID_SAVE"]);
 
     // Dedicated origin-local installation storage. No localStorage, export,
     // business backup, cloud synchronization, or automatic replacement.
@@ -139,13 +146,15 @@
             try {
                 response = await fetchImpl(origin + "/workspace-auth/" + path, { method, headers, credentials: "same-origin",
                     cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
-                    signal: AbortSignal.timeout(30000), ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
+                    signal: AbortSignal.timeout(path.startsWith("business/") && method === "POST" ? 120000 : 30000), ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
                 result = await response.json();
             } catch { throw failure("AUTH_UNAVAILABLE"); }
             if (disposed) throw failure("AUTH_CONTROLLER_CLOSED");
             if (!response.ok) {
                 if (response.status === 401) csrf = null;
-                throw failure(errorCodes.has(result?.code) ? result.code : "AUTH_UNAVAILABLE");
+                const code = errorCodes.has(result?.code) || (path.startsWith("business/") && businessErrors.has(result?.code)) ?
+                    result.code : "AUTH_UNAVAILABLE";
+                throw Object.assign(failure(code), { statusCode: response.status });
             }
             if (!result || typeof result !== "object" || Array.isArray(result)) throw failure("AUTH_UNAVAILABLE");
             return result;
@@ -220,7 +229,7 @@
         async function businessOperation(name, input) {
             return once(async () => {
                 const operations = {
-                    optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
+                    appEntry: ["app-entry", "GET"], optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
                     readCorrections: ["address-corrections", "GET"], saveCorrections: ["address-corrections", "POST"],
                     readManualWork: ["manual-work", "GET"], saveManualWork: ["manual-work", "POST"],
                     routeOrder: ["route-order", "POST"], gigHandoff: ["gig-handoff", "POST"],

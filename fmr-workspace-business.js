@@ -23,6 +23,7 @@ const action = name => ({ action: name });
 const shared = (categories, write) => categories.flatMap(category => [{ action: "shared.read", category },
     ...(write ? [{ action: "shared.write", category }] : [])]);
 const specs = Object.freeze({
+    "GET app-entry": { kind: "appEntry", intents: [action("route.build"), ...shared(CATEGORIES, false)], ownerOnly: true },
     "POST optimize": { kind: "optimize", maxBytes: 256 * 1024, intents: [action("route.optimize")] },
     "GET workbook-inbox": { kind: "inbox", intents: [action("workbook.read")], files: true },
     "GET address-corrections": { kind: "corrections", intents: shared(["addresses","pins","corrections","streetRules"], false), files: true, ownerOnly: true },
@@ -83,7 +84,9 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             if (dispatch.version !== initial.version || dispatch.grantSubject !== initial.grantSubject) throw fail(409, "WORKSPACE_POLICY_STALE", "Workspace permissions changed. Reload before retrying.");
             const operation = operations[spec.kind];
             let result;
-            if (spec.kind === "optimize") {
+            if (spec.kind === "appEntry") {
+                result = { authorized: true };
+            } else if (spec.kind === "optimize") {
                 result = await operation(validated); validateBackendResponse(validated, result);
             } else if (spec.kind === "inbox") {
                 result = await operation();
@@ -147,8 +150,10 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
     if (handoff) { operations.routeOrder = handoff.routeOrder; operations.gigHandoff = handoff.gigHandoff; }
     if (backup) { operations.readBackup = backup.read; operations.saveBackup = backup.save; operations.clearBackup = backup.clear; }
     if (!Object.keys(operations).length) throw Error("At least one explicitly configured business operation required.");
+    if (env.FMR_WORKSPACE_ROUTING_UI === "owner-online" && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
+        operations.appEntry = () => ({ authorized: true });
     let pins = null, grant = null;
-    if (Object.keys(operations).some(k => k !== "optimize")) {
+    if (Object.keys(operations).some(k => Object.values(specs).some(s => s.kind === k && s.files))) {
         if (env.FMR_WORKSPACE_LEGACY_RESOURCE_ISOLATION !== "confirmed") throw Error("Single-workspace resource isolation must be verified.");
         pins = { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID,
             workbookInbox: env.FMR_AUTH_WORKBOOK_INBOX_FILE_ID, routeOrder: env.FMR_AUTH_ROUTE_ORDER_FILE_ID,

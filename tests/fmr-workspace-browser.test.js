@@ -136,3 +136,15 @@ test("management browser does not submit change when challenge is invalid", asyn
     await assert.rejects(f.api.changeManagement({ action: "device.approve", deviceId, reason: "new" }, version), { code: "AUTH_UNAVAILABLE" });
     assert.deepEqual(f.calls.map(c => c.path), ["status", "manage/challenge"]);
 });
+
+test("browser business transport retains fixed operation names and current session CSRF", async () => {
+    const f = fixture({ handler: path => path === "business/app-entry" ? { authorized: true } :
+        path === "business/optimize" ? { ok: true } : null });
+    await f.api.status();
+    assert.deepEqual(await f.api.businessOperation("appEntry"), { authorized: true });
+    assert.deepEqual(await f.api.businessOperation("optimize", { requestId: "fixture" }), { ok: true });
+    assert.equal(f.calls[2].options.headers["x-fmr-csrf"], "d".repeat(64));
+    assert.equal(f.calls[1].options.headers["x-fmr-device-secret"], secret);
+    await assert.rejects(f.api.businessOperation("foreign"), { code: "MANAGEMENT_DENIED" });
+    assert.equal(f.calls.length, 3);
+});

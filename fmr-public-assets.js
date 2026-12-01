@@ -111,10 +111,11 @@ function respond(response, status, content, headers, head) {
     response.end(head ? undefined : content);
 }
 
-function renderIndex(html) {
+function renderIndex(html, workspace = false) {
     if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
-    html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + CONNECTION_PANEL)
-        .replace("</body>", '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
+    const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
+    html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
+        .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
         .replace("<main>", '<main hidden inert style="display:none">')
         .replace("</main>", "</main>" + STARTUP_PANEL)
@@ -123,7 +124,11 @@ function renderIndex(html) {
             if (!PUBLIC_FILES.includes(asset) || !allowedQuery(asset, src.slice(asset.length))) throw Error("Unlisted candidate startup asset.");
             return '<script type="application/json" data-fmr-src="' + src + '"></script>';
         })
-        .replace("</body>", '<script src="fmr-startup.js?v=1.1.0"></script>\n    </body>');
+        .replace("</body>", (workspace ?
+            '<script src="fmr-workspace-browser.js?v=1.1.0"></script>\n' +
+            '<script src="fmr-connection-ui.js?v=1.5.0"></script>\n' +
+            '<script src="fmr-workspace-routing.js?v=1.0.0"></script>\n' : "") +
+            '<script src="fmr-startup.js?v=' + (workspace ? "1.2.0" : "1.1.0") + '"></script>\n    </body>');
     return html;
 }
 
@@ -177,4 +182,37 @@ async function serveCandidateAsset(request, response, origin = ORIGINS.candidate
     return true;
 }
 
-module.exports = { PUBLIC_FILES, OFFLINE_WORKER_PATH, serveCandidateAsset };
+// Workspace routing uses the same app assets and CSP but never serves the
+// legacy index or service worker. /app is an online-only owner entry.
+async function serveWorkspaceRoutingAsset(request, response, origin) {
+    const target = request.url;
+    if (typeof target !== "string") return false;
+    const split = target.indexOf("?"), raw = split < 0 ? target : target.slice(0, split), query = split < 0 ? "" : target.slice(split);
+    const head = request.method === "HEAD";
+    if (raw === "/app") {
+        if (request.headers.host !== new URL(origin).host || !Object.values(ORIGINS).includes(origin)) {
+            respond(response, 403, Buffer.from("Forbidden"), { "content-type": "text/plain" }, head); return true;
+        }
+        if (!["GET", "HEAD"].includes(request.method)) {
+            respond(response, 405, Buffer.from("Method not allowed"), { "content-type": "text/plain" }, false); return true;
+        }
+        if (!allowedQuery("index.html", query)) {
+            respond(response, 400, Buffer.from("Invalid query"), { "content-type": "text/plain" }, head); return true;
+        }
+        try {
+            const html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), true);
+            respond(response, 200, Buffer.from(html), { "content-type": TYPES[".html"], "content-security-policy": documentPolicy(html) }, head);
+        } catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }
+        return true;
+    }
+    if (raw === "/" || raw === "/index.html" || raw === OFFLINE_WORKER_PATH) return false;
+    if (raw === "/fmr-workspace-browser.js" || raw === "/fmr-workspace-routing.js") {
+        const version = raw.endsWith("browser.js") ? "?v=1.1.0" : "?v=1.0.0";
+        if (query !== version || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
+        try { respond(response, 200, await readFile(path.join(__dirname, raw.slice(1))), { "content-type": TYPES[".js"] }, head); }
+        catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }
+        return true;
+    }
+    return serveCandidateAsset(request, response, origin);
+}
+module.exports = { PUBLIC_FILES, OFFLINE_WORKER_PATH, serveCandidateAsset, serveWorkspaceRoutingAsset };

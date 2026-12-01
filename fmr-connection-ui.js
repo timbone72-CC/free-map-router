@@ -2,7 +2,7 @@
     "use strict";
     const api = factory();
     if (typeof module === "object" && module.exports) module.exports = api;
-    else if (root?.document) api.mount(root);
+    else if (root?.document) { root.FMRConnectionUI = api; api.mount(root); }
 })(typeof globalThis !== "undefined" ? globalThis : this, function build() {
     "use strict";
     const MESSAGES = Object.freeze({

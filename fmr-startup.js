@@ -50,6 +50,7 @@
         const main = doc.querySelector("main");
         const header = doc.querySelector("header");
         const sources = [...doc.querySelectorAll("script[data-fmr-src]")].map(el => el.dataset.fmrSrc);
+        const workspaceRouting = root.FMRWorkspaceRouting;
         const loaded = new Set();
         const readyCallbacks = [];
         let failedScript = false;
@@ -119,7 +120,7 @@
             }
             // Register only from unified hosting, after successful local startup.
             // A registration failure must never prevent use of saved work.
-            if (root.navigator.serviceWorker && root.navigator.onLine !== false) {
+            if (!workspaceRouting && root.navigator.serviceWorker && root.navigator.onLine !== false) {
                 void root.navigator.serviceWorker.register("/fmr-offline-worker.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
             }
             // Update App is network-only for the refresh, not future reopens.
@@ -203,6 +204,7 @@
                 await rolling.applyReviewedRestore({
                     storage: root.localStorage, sessionStorage: root.sessionStorage, crypto: root.crypto,
                     async read() {
+                        if (workspaceRouting) return root.FMRRouteConnection.request("backupRead");
                         const response = await root.fetch("/api/drive/backup", {
                             credentials: "same-origin", cache: "no-store", redirect: "error",
                             signal: AbortSignal.timeout(30000),
@@ -224,10 +226,21 @@
         // Do not resume a frozen document's stale in-memory state on navigation back.
         root.addEventListener("pagehide", event => { if (event.persisted) conceal(); });
         root.addEventListener("pageshow", event => { if (event.persisted) { conceal(); root.location.reload(); } });
+        async function gated(action) {
+            if (workspaceRouting && !await workspaceRouting.prepare(root, () => {
+                conceal(); blocked("Workspace connection is no longer verified. Saved work is kept. Open the account page to reconnect.");
+                retry.textContent = "Open workspace account"; retry.onclick = () => root.location.assign("/");
+            })) {
+                conceal(); blocked("Verify your owner device online before opening saved work.");
+                retry.textContent = "Open workspace account"; retry.onclick = () => root.location.assign("/");
+                return;
+            }
+            await action();
+        }
         try {
             void coordinate({
-                locks: root.navigator.locks, storage: root.localStorage, recovery: recovery || sharedRestore, start,
-                recover: sharedRestore ? recoverShared : recover,
+                locks: root.navigator.locks, storage: root.localStorage, recovery: recovery || sharedRestore, start: () => gated(start),
+                recover: manual => gated(() => sharedRestore ? recoverShared() : recover(manual)),
                 unavailable: blocked,
                 failed() { blocked("Startup or recovery could not finish. Saved data was not cleared. Retry; if the problem remains, keep the original recovery file and contact the administrator."); },
             });
