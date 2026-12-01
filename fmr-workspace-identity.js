@@ -131,13 +131,16 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
     async function storage(method, ...args) {
         try { return await proofStore[method](...args); } catch { throw unavailable(); }
     }
-    async function finish({ code, state, cookieHeader } = {}) {
+    async function finish({ code, state, cookieHeader } = {}, admitIdentity = null) {
+        if (admitIdentity !== null && typeof admitIdentity !== "function") throw denied();
         // Existing browser/PKCE/nonce state transaction is consumed first.
         const transaction = await login.consume({ state, cookieHeader });
         const verified = await authorization.exchange({ code, state, transaction });
         if (!exact(verified, ["subject"]) || !subjectValid(verified.subject)) throw denied();
         const identity = Object.freeze({ environment, workspaceId, subject: verified.subject });
         await membership(identity);
+        // Trusted HTTP caller charges the verified actor before creating a proof.
+        if (admitIdentity) await admitIdentity(identity);
         const createdAt = now(clock, PROOF_MS), expiresAt = createdAt + PROOF_MS;
         const proof = random();
         if (await storage("create", hash(proof), { ...identity, createdAt, expiresAt }) !== true) throw unavailable();
