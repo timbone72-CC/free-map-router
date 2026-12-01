@@ -184,3 +184,15 @@ test("pending registration cannot be approved if it expires during administrator
     assert.equal(f.state.devices.at(-1).status, "pending");
     assert.equal(f.writes.length, 1);
 });
+
+test("installation inspection returns only exact device stage and current version, including recovery restriction", async () => {
+    const f = fixture(), store = f.store(), owner = identity("owner");
+    assert.deepEqual(await store.inspectInstallation(owner, actor), { stage: "approved", version: f.version() });
+    const pending = await store.registerPendingDevice(owner, "New phone");
+    assert.deepEqual(await store.inspectInstallation(owner, credential(pending)), { stage: "recovery", version: f.version() });
+    await assert.rejects(store.inspectInstallation(identity("user"), credential(pending)), denied);
+    await assert.rejects(store.inspectInstallation(owner, { ...actor, secret: old.secret }), denied);
+    f.state.ownerDelivery = { deviceId: actor.deviceId, generation: "00000000-0000-4000-8000-000000000009" };
+    assert.deepEqual(await store.inspectInstallation(owner, actor), { stage: "codes", version: f.version() });
+    assert.equal(await store.authenticateDevice(owner, actor), null);
+});

@@ -30,6 +30,10 @@ function createWorkspaceEnrollment({ environment, identity, passkeys, challengeS
         const verified = await verifyIdentity(loginProof);
         if (!exact(verified, ["environment", "workspaceId", "subject"]) ||
             Object.keys(actor).some(k => actor[k] !== verified[k])) throw denied();
+        if (path === "/workspace-auth/device/inspect") {
+            if (!exact(input, [])) throw denied();
+            return workspace.inspectInstallation(actor, credential);
+        }
         if (path === "/workspace-auth/device/register") {
             if (!exact(input, ["label"]) || typeof input.label !== "string") throw denied();
             return workspace.registerPendingDevice(actor, input.label);
