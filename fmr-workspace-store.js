@@ -905,6 +905,23 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return { enrolled: true, version: result.data.writeResults[0].updateTime };
     }
 
+    // Invitation preparation is not activation: no membership or seat
+    // is written until the target consents and the final mutation succeeds.
+    async function prepareMemberInvitation(identity, credential, intent, expectedVersion) {
+        if (!allowMembershipChanges || !verifyPrivileged || !validIdentity(identity) || !stamp(expectedVersion) ||
+            !exact(intent, ["action", "targetSubject"]) || intent.action !== "member.prepareInvite" || !subject(intent.targetSubject)) throw denied();
+        const row = await readState(identity.workspaceId);
+        if (!row || row.version !== expectedVersion) throw stale();
+        if (matchDevice(row.state, identity, credential)?.status !== "approved" || row.state.memberships.length >= MAX_MEMBERS) throw denied();
+        await policyFor(row.state).authorize(identity, { action: "member.invite", targetSubject: intent.targetSubject });
+        requireCapacity(row.state, now(), { addedUsers: 1 });
+        const context = { identity: Object.freeze({ ...identity }), actorDeviceId: credential.deviceId,
+            intent: Object.freeze({ ...intent }), version: expectedVersion };
+        if (await verifyPrivileged(context) !== true) throw denied();
+        requireCapacity(row.state, now(), { addedUsers: 1 });
+        return { ...context, intent: { action: "member.invite", targetSubject: intent.targetSubject } };
+    }
+
     // Trusted membership changes only. The activation path takes the exact
     // Google subject independently verified by a future identity/consent
     // provider, not an email address or a claim asserted by a browser.
@@ -1048,7 +1065,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
         authorizeLicensedAction, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
-        beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation });
+        beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation, prepareMemberInvitation });
 }
 
 module.exports = { createFirestoreWorkspaceStore };

@@ -215,22 +215,48 @@
                 return result;
             });
         }
-        async function changeManagement(intent, observedVersion) {
+        async function acceptInvitation() {
+            return once(async () => {
+                const result = await request("invite/accept", { device: false });
+                if (result.accepted !== true) throw failure("AUTH_UNAVAILABLE");
+                return { accepted: true };
+            });
+        }
+        async function completeAdminEnrollment() {
+            return once(async () => {
+                if (!(await statusInternal()).connected) throw failure("SESSION_REQUIRED");
+                const issued = await request("manage/admin-enrollment/take", { protectedWrite: true });
+                if (!version(issued.version) || !uuid(issued.ownerDeviceId) || !Number.isSafeInteger(issued.expiresAt) ||
+                    issued.expiresAt <= clock()) throw failure("AUTH_UNAVAILABLE");
+                const signed = await passkeys.enroll(issued);
+                const result = await request("manage/admin-enrollment/finish", { protectedWrite: true,
+                    body: { ...signed, ownerDeviceId: issued.ownerDeviceId, version: issued.version } });
+                if (result.enrolled !== true || !version(result.version)) throw failure("AUTH_UNAVAILABLE");
+                return { enrolled: true, version: result.version };
+            });
+        }
+        async function changeManagement(intent, observedVersion, prepare = false) {
             return once(async () => {
                 const actions = ["device.approve", "device.revoke", "device.replace", "member.assignRole",
-                    "member.revoke", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor"];
-                if (!actions.includes(intent?.action) || !version(observedVersion)) throw failure("MANAGEMENT_DENIED");
+                    "member.revoke", "member.invite", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor"];
+                if (!actions.includes(intent?.action) || !version(observedVersion) || (prepare && intent.action !== "member.invite")) throw failure("MANAGEMENT_DENIED");
                 // Snapshot exactly what the operator selected. Never change
                 // the intent or version after issuing the passkey challenge.
                 const body = { intent: JSON.parse(JSON.stringify(intent)), version: observedVersion };
+                if (prepare) body.intent.action = "member.prepareInvite";
                 if (!(await statusInternal()).connected) throw failure("SESSION_REQUIRED");
                 const issued = await request("manage/challenge", { protectedWrite: true, body });
                 if (!token(issued.authenticationOptions?.challenge) || !Number.isSafeInteger(issued.expiresAt) ||
                     issued.expiresAt <= clock()) throw failure("AUTH_UNAVAILABLE");
                 const assertion = await passkeys.assertion(issued.authenticationOptions);
-                const result = await request("manage/change", { protectedWrite: true, body: {
+                const result = await request(prepare ? "manage/invite/prepare" : "manage/change", { protectedWrite: true, body: {
                     ...body, proof: { challenge: issued.authenticationOptions.challenge, assertion },
                 } });
+                if (prepare) {
+                    if (result.invitationPending !== true || typeof result.accepted !== "boolean" || !Number.isSafeInteger(result.expiresAt))
+                        throw failure("AUTH_UNAVAILABLE");
+                    return { invitationPending: true, accepted: result.accepted, expiresAt: result.expiresAt };
+                }
                 if (body.intent.action === "admin.enrollFactor") {
                     if (result.enrollmentPending !== true || !Number.isSafeInteger(result.expiresAt))
                         throw failure("AUTH_UNAVAILABLE");
@@ -317,7 +343,7 @@
         // Reset reveal state only after a confirmed new generation.
         async function newCodes(work) { const result = await work(); revealed = false; return result; }
         return Object.freeze({ startSignIn, registerDevice, inspectInstallation, connectSession, status: () => once(statusInternal), signOut,
-            managementOverview, permissionSettings, changeManagement,
+            managementOverview, permissionSettings, changeManagement, acceptInvitation, completeAdminEnrollment,
             bootstrapOwner: (v, s) => newCodes(() => ownerCeremony("bootstrap", v, s)),
             recoverOwner: (v, s) => newCodes(() => ownerCeremony("recovery", v, s)),
             acknowledgeCodes, replaceLostCodes: v => newCodes(() => replaceLostCodes(v)), revealCodes, dispose });

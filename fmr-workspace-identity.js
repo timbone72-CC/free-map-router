@@ -116,11 +116,12 @@ function validRecord(record, environment) {
 // ceremony; session issuance consumes it conditionally. The independently
 // bound one-use enrollment/recovery challenges remain mandatory.
 function createWorkspaceIdentityService({ environment, workspaceId, authorization, loginStore, proofStore,
-    workspaceStore, clock = Date.now } = {}) {
+    workspaceStore, clock = Date.now, invitations = null } = {}) {
     if (!Object.hasOwn(ORIGINS, environment) || !workspaceValid(workspaceId) ||
         typeof authorization?.exchange !== "function" ||
         ["create", "read", "consume"].some(k => typeof proofStore?.[k] !== "function") ||
-        typeof workspaceStore?.readAccessSnapshot !== "function" || typeof clock !== "function") {
+        typeof workspaceStore?.readAccessSnapshot !== "function" || typeof clock !== "function" ||
+        (invitations !== null && typeof invitations.canAccept !== "function")) {
         throw Error("Workspace identity service configuration incomplete.");
     }
     const login = createLoginTransactions({ store: loginStore, authorization, workspace: true, clock });
@@ -138,28 +139,32 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         const verified = await authorization.exchange({ code, state, transaction });
         if (!exact(verified, ["subject"]) || !subjectValid(verified.subject)) throw denied();
         const identity = Object.freeze({ environment, workspaceId, subject: verified.subject });
-        await membership(identity);
-        // Trusted HTTP caller charges the verified actor before creating a proof.
+        // Charge the verified actor before looking up any invitation.
         if (admitIdentity) await admitIdentity(identity);
+        try { await membership(identity); }
+        catch (e) { if (!invitations || await invitations.canAccept(identity) !== true) throw e; }
         const createdAt = now(clock, PROOF_MS), expiresAt = createdAt + PROOF_MS;
         const proof = random();
         if (await storage("create", hash(proof), { ...identity, createdAt, expiresAt }) !== true) throw unavailable();
         return { cookie: proofCookie(proof, PROOF_MS / 1000), expiresAt };
     }
-    async function check(proof, consume) {
+    async function check(proof, consume, invitationOnly = false) {
         if (!token(proof)) throw denied();
         const key = hash(proof), row = await storage("read", key), time = now(clock, PROOF_MS);
         const record = row?.record;
         if (!validRecord(record, environment) || record.workspaceId !== workspaceId ||
             record.createdAt > time || time >= record.expiresAt || !stamp(row.version)) throw denied();
         const identity = Object.freeze({ environment, workspaceId, subject: record.subject });
-        await membership(identity);
+        if (invitationOnly) {
+            if (!invitations || await invitations.canAccept(identity) !== true) throw denied();
+        } else await membership(identity);
         if (now(clock, PROOF_MS) >= record.expiresAt) throw denied();
         if (consume && await storage("consume", key, row.version) !== true) throw denied();
         if (now(clock, PROOF_MS) >= record.expiresAt) throw denied();
         return identity;
     }
     return Object.freeze({ begin: login.begin, finish, verifyIdentity: proof => check(proof, false),
+        verifyInvitation: proof => check(proof, false, true),
         verifyLogin: proof => check(proof, true), clearProofCookie: () => proofCookie("", 0) });
 }
 
