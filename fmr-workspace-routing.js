@@ -34,7 +34,8 @@
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
     };
     function createBridge({ controller, online, leaseStore = null, onUnavailable = () => {}, clock = Date.now } = {}) {
-        let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0, queue = Promise.resolve();
+        let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
+            renewAt = 0, queue = Promise.resolve(), checking = null;
         const listeners = new Set();
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
@@ -48,10 +49,15 @@
         async function offline() {
             verified = false; publish();
             if (!active || blocked) return false;
-            if (!leaseStore || online()) { suspend(); return false; }
+            // Connectivity may have returned while an offline event was
+            // queued behind a business operation. Reverify, do not revoke.
+            if (online()) return verify();
+            if (!leaseStore) { suspend(); return false; }
             try { offlineExpiresAt = await leaseStore.read() ?? 0; } catch { offlineExpiresAt = 0; }
+            if (!active || blocked) return false;
+            if (online()) return verify();
             if (!canUseLocal()) { suspend(); return false; }
-            return true;
+            publish(); return true;
         }
         async function verify() {
             if (!active || blocked) return false;
@@ -64,7 +70,14 @@
                 if (leaseStore) offlineExpiresAt = await leaseStore.save(entry.offlineLease);
                 if (!active || blocked) { try { leaseStore?.clear(); } catch {} return false; }
                 if (!online()) return offline();
-                verified = true; expiresAt = status.expiresAt; publish(); return true;
+                const time = clock();
+                expiresAt = status.expiresAt;
+                const deadline = leaseStore ? Math.min(expiresAt, offlineExpiresAt) : expiresAt;
+                if (!Number.isSafeInteger(deadline) || deadline <= time) { suspend(); return false; }
+                // Renew halfway through short leases, at most five minutes
+                // before long ones expire. No OAuth interaction is involved.
+                renewAt = deadline - Math.min(300000, Math.floor((deadline - time) / 2));
+                verified = true; publish(); return true;
             } catch (e) {
                 // Explicit server denial never falls back to offline. Only an
                 // actually offline network failure can use an existing lease.
@@ -75,12 +88,32 @@
         function enqueue(fn) {
             const next = queue.catch(() => {}).then(fn); queue = next; return next;
         }
+        function check(force = false) {
+            if (!active || blocked) return Promise.resolve(false);
+            if (checking) return checking;
+            if (!force && online() && isConnected() && clock() < renewAt) return Promise.resolve(true);
+            checking = enqueue(() => online() ? verify() : offline()).finally(() => { checking = null; });
+            return checking;
+        }
         function request(kind, payload) {
             const name = operation(kind, payload);
             const input = payload === undefined ? undefined : JSON.parse(JSON.stringify(payload));
             return enqueue(async () => {
                 if (!isConnected()) {
-                    if (!online() && await offline()) throw Object.assign(Error("Offline. Saved work stays on this device."), { code: "OFFLINE" });
+                    if (!online()) {
+                        const available = await offline();
+                        if (available && !online()) throw Object.assign(Error("Offline. Saved work stays on this device."), { code: "OFFLINE" });
+                    } else if (active && !blocked) await verify();
+                    if (!isConnected()) {
+                        suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
+                    }
+                } else if (clock() >= renewAt) {
+                    await verify();
+                }
+                // A renewal may succeed with an offline lease after the
+                // network drops. That is local authority, never cloud authority.
+                if (!isConnected()) {
+                    if (!online() && canUseLocal()) throw Object.assign(Error("Offline. Saved work stays on this device."), { code: "OFFLINE" });
                     suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
                 }
                 try { return await controller.businessOperation(name, input); }
@@ -93,7 +126,7 @@
         }
         function dispose() { active = false; verified = false; listeners.clear(); controller.dispose(); }
         return Object.freeze({ request, isConnected, subscribe(fn) { listeners.add(fn); fn(isConnected()); return () => listeners.delete(fn); },
-            verify: () => enqueue(verify), offline: () => enqueue(offline), canUseLocal, suspend, dispose });
+            verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal, suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
         const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
@@ -132,10 +165,7 @@
             root.addEventListener("storage", event => {
                 if (event.key === root.FMRWorkspaceOffline?.KEY && event.newValue === null) bridge.suspend();
             });
-            const timer = root.setInterval(() => {
-                if (root.navigator.onLine === false) void bridge.offline();
-                else if (!bridge.canUseLocal()) void bridge.verify();
-            }, 60000);
+            const timer = root.setInterval(() => { void bridge.maintain(); }, 15000);
             root.addEventListener("pagehide", () => { root.clearInterval(timer); bridge.dispose(); }, { once: true });
             root.document.addEventListener("visibilitychange", () => {
                 if (root.document.visibilityState === "visible") void bridge.verify();

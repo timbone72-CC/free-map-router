@@ -48,12 +48,16 @@ function createWorkspaceApplication({ auth, environment = "candidate", routing =
             return respond(response, 400, { ok: false, code: "INVALID_REQUEST" });
         if (target.startsWith("/workspace-auth/")) return auth(request, response);
         if (routing && await serveWorkspaceRoutingAsset(request, response, ORIGINS[environment], offlinePublicKey)) return;
-        const asset = Object.hasOwn(assets, target) ? assets[target] : null;
+        // The existing Update App command navigates to a network-only
+        // numeric query after unregistering the old worker. Preserve that
+        // path on the account root without accepting arbitrary selectors.
+        const accountEntry = target === "/" || /^\/\?update=[0-9]{1,16}$/.test(target);
+        const asset = accountEntry ? assets["/"] : Object.hasOwn(assets, target) ? assets[target] : null;
         if (!asset) return respond(response, 404, { ok: false, code: "NOT_FOUND" });
         if (!["GET", "HEAD"].includes(request.method)) return respond(response, 405, { ok: false, code: "METHOD_NOT_ALLOWED" });
         try {
             let content = await readAsset(asset[0]);
-            if (routing && target === "/") content = Buffer.from(content.toString("utf8").replace(
+            if (routing && accountEntry) content = Buffer.from(content.toString("utf8").replace(
                 '<p id="workspaceRoutingNotice">Route and shared-record operations are not enabled on this candidate account entry yet.</p>',
                 '<p><a href="/app">Open Field Route Navigator</a></p>'));
             return respond(response, 200, content, asset[1], request.method === "HEAD");

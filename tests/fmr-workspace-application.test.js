@@ -95,3 +95,20 @@ test("offline routing shell manifest matches all served assets and excludes acco
     }
     assert.equal((await send(createWorkspaceApplication({ routing: true, auth: async () => {} }), "/fmr-workspace-offline-worker.js")).status, 404);
 });
+
+test("offline manifest preserves installed identity and launches routing, numeric account update stays network entry", async () => {
+    const { generateKeyPairSync } = require("node:crypto");
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pin = publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+    const app = createWorkspaceApplication({ routing: true, offlinePublicKey: pin, auth: async () => {} });
+    const route = await send(app, "/app");
+    assert.match(route.body, /href="fmr-workspace\.webmanifest"/);
+    const manifest = await send(app, "/fmr-workspace.webmanifest");
+    assert.equal(manifest.status, 200);
+    assert.deepEqual([JSON.parse(manifest.body).id, JSON.parse(manifest.body).start_url, JSON.parse(manifest.body).scope], ["/","/app","/"]);
+    const old = JSON.parse((await send(app, "/manifest.webmanifest")).body);
+    assert.equal(old.start_url, "./"); assert.equal(old.id, undefined);
+    assert.equal((await send(app, "/?update=123")).status, 200);
+    assert.equal((await send(app, "/?update=123&other=1")).status, 404);
+    assert.equal((await send(createWorkspaceApplication({ routing: true, auth: async () => {} }), "/fmr-workspace.webmanifest")).status, 404);
+});
