@@ -4,6 +4,7 @@ const http = require("node:http");
 const { createConfiguredCandidateAuth, configuredAuthEnvironment } = require("./fmr-auth-http.js");
 const { ORIGINS } = require("./fmr-google-authorization.js");
 const { serveCandidateAsset } = require("./fmr-public-assets.js");
+const { createConfiguredWorkspaceApplication } = require("./fmr-workspace-application.js");
 const {
     RouteContractError,
     buildBackendRequest,
@@ -329,8 +330,11 @@ function createRequestHandler({
     authenticate = null,
     allowedOrigin = "",
     candidateAuth = null,
+    workspaceApplication = null,
     authOrigin = ORIGINS.candidate,
 } = {}) {
+    if (workspaceApplication !== null && (typeof workspaceApplication !== "function" || candidateAuth))
+        throw Error("Workspace and legacy authentication cannot share a handler.");
     if (candidateAuth && !Object.values(ORIGINS).includes(authOrigin)) throw Error("Approved application origin required.");
     return async function requestHandler(request, response) {
         try {
@@ -341,6 +345,10 @@ function createRequestHandler({
                 return;
             }
 
+            if (workspaceApplication) {
+                await workspaceApplication(request, response);
+                return;
+            }
             if (candidateAuth) {
                 if (await serveCandidateAsset(request, response, authOrigin)) return;
                 await candidateAuth(request, response, url);
@@ -443,7 +451,8 @@ function createRequestHandler({
 }
 
 function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
-    const candidateAuth = createConfiguredCandidateAuth(process.env, {
+    const workspaceApplication = createConfiguredWorkspaceApplication(process.env);
+    const candidateAuth = workspaceApplication ? null : createConfiguredCandidateAuth(process.env, {
         optimize: async input => {
             try { return await callGoogleOptimizeTours(input); }
             catch (error) {
@@ -464,7 +473,7 @@ function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
         readInbox: readWorkbookInbox,
     });
     const allowedOrigin = String(process.env.FMR_ALLOWED_ORIGIN ?? "").trim();
-    if (!candidateAuth && !allowedOrigin) {
+    if (!workspaceApplication && !candidateAuth && !allowedOrigin) {
         throw new Error("FMR_ALLOWED_ORIGIN is required.");
     }
 
@@ -473,6 +482,7 @@ function startServer({ port = Number(process.env.PORT) || 8080 } = {}) {
             authenticate: authenticateRequest,
             allowedOrigin,
             candidateAuth,
+            workspaceApplication,
             authOrigin: candidateAuth ? ORIGINS[configuredAuthEnvironment(process.env)] : undefined,
         }),
     );

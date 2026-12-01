@@ -1,0 +1,57 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createConfiguredWorkspaceApplication, createWorkspaceApplication, configuredWorkspaceSettings } = require("../fmr-workspace-application.js");
+const { createRequestHandler } = require("../google-route-server.js");
+const { ORIGINS } = require("../fmr-google-authorization.js");
+const host = new URL(ORIGINS.candidate).host;
+const env = { FMR_WORKSPACE_AUTH_MODE: "candidate", FMR_AUTH_MODE: "candidate", FMR_WORKSPACE_AUTH_READY: "confirmed",
+    FMR_WORKSPACE_ID: "first", FMR_AUTH_CLIENT_SECRET_VERSION: "2", FMR_WORKSPACE_CANDIDATE_SOURCE_BUCKET: "a".repeat(64) };
+async function send(handler, url, { method = "GET", requestHost = host } = {}) {
+    const result = {};
+    await handler({ url, method, headers: { host: requestHost } }, {
+        writeHead(status, headers) { Object.assign(result, { status, headers }); },
+        end(body) { result.body = body?.toString(); },
+    });
+    return result;
+}
+test("workspace composition is off by default and explicitly candidate-only", () => {
+    assert.equal(createConfiguredWorkspaceApplication({}), null);
+    assert.equal(configuredWorkspaceSettings(env).workspaceId, "first");
+    for (const changed of [{ FMR_WORKSPACE_AUTH_MODE: "production" }, { FMR_AUTH_MODE: "production" },
+        { FMR_WORKSPACE_AUTH_READY: "no" }, { FMR_WORKSPACE_CANDIDATE_SOURCE_BUCKET: "invalid" },
+        { FMR_AUTH_CLIENT_SECRET_VERSION: "1" }, { FMR_WORKSPACE_ID: "../other" },
+        { FMR_WORKSPACE_BOOTSTRAP_APPROVAL: '{"identity":{"environment":"production","workspaceId":"first"}}' }])
+        assert.throws(() => configuredWorkspaceSettings({ ...env, ...changed }));
+    const configured = createConfiguredWorkspaceApplication(env, { request: async () => { throw Error("no startup write"); },
+        credentialRequest: async () => { throw Error("no startup secret read"); }, verifyIdToken: async () => { throw Error("no startup verification"); } });
+    assert.equal(typeof configured, "function");
+});
+test("workspace application serves only exact no-store account assets, never legacy or business endpoints", async () => {
+    const calls = [];
+    const app = createWorkspaceApplication({ auth: async (request, response) => {
+        calls.push(request.url); response.writeHead(200, {}); response.end("auth");
+    } });
+    const page = await send(app, "/");
+    assert.equal(page.status, 200); assert.equal(page.headers["cache-control"], "no-store");
+    assert.match(page.body, /workspaceConnection/);
+    assert.doesNotMatch(page.body, /google-route-browser|google-drive\.js|fmr-startup\.js/);
+    assert.equal((await send(app, "/fmr-workspace-startup.js?v=1.0.0")).status, 200);
+    for (const url of ["/auth/start", "/optimize", "/workbook-inbox", "/fmr-offline-worker.js", "/fmr-workspace-store.js", "/?legacy=1", "/../fmr-workspace-browser.js"])
+        assert.equal((await send(app, url)).status, 404);
+    assert.equal((await send(app, "/", { requestHost: "foreign.example" })).status, 403);
+    assert.equal((await send(app, "/", { method: "POST" })).status, 405);
+    assert.equal((await send(app, "/workspace-auth/status")).body, "auth");
+    assert.deepEqual(calls, ["/workspace-auth/status"]);
+});
+test("server workspace dispatch is exclusive and cannot fall through to legacy or optimizer", async () => {
+    let legacy = 0, workspace = 0;
+    const app = async (request, response) => { workspace++; response.writeHead(404, {}); response.end("workspace"); };
+    const legacyAuth = async () => { legacy++; };
+    assert.throws(() => createRequestHandler({ candidateAuth: legacyAuth, workspaceApplication: app }));
+    const handler = createRequestHandler({ workspaceApplication: app, authenticate: legacyAuth, optimize: legacyAuth });
+    assert.equal((await send(handler, "/optimize", { method: "POST" })).body, "workspace");
+    assert.equal((await send(handler, "/auth/start")).body, "workspace");
+    assert.equal((await send(handler, "/health")).status, 200);
+    assert.equal(workspace, 2); assert.equal(legacy, 0);
+});

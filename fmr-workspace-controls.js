@@ -20,7 +20,8 @@
     });
     // Explicit mount only. The trusted startup composition must select
     // this panel, never enable it based on a URL flag or client role claim.
-    function mountWorkspaceControls({ document, container, controller, window, onConnected = () => {} } = {}) {
+    function mountWorkspaceControls({ document, container, controller, window, onConnected = () => {}, onDisconnected = () => {},
+        resumeVerifiedIdentity = false } = {}) {
         if (!document || !container || !controller || typeof window?.addEventListener !== "function")
             throw Error("Workspace controls configuration incomplete.");
         let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false, recovering = false;
@@ -77,6 +78,7 @@
             const result = await controller.status();
             if (!active) return;
             if (result.connected) return connected(result);
+            onDisconnected();
             if (!result.installationRegistered) {
                 stage = "unregistered"; render(); say("Sign in with Google, then register this device."); return;
             }
@@ -92,6 +94,13 @@
                 expired: "Device registration expired. Contact the owner for replacement.",
                 revoked: "Device access revoked. Contact the owner for replacement." };
             say(stateText[stage]);
+            // The fixed callback marker is only a UX hint. Session issuance
+            // still requires the server's fresh proof and approved credential.
+            if (stage === "approved" && resumeVerifiedIdentity) {
+                resumeVerifiedIdentity = false;
+                const connectedDevice = await controller.connectSession();
+                if (active && connectedDevice.connected) connected(connectedDevice);
+            }
         }
         async function register(label) {
             await controller.registerDevice(label);
@@ -121,6 +130,7 @@
                 button(actions, "Sign out", async () => {
                     await controller.signOut();
                     if (!active) return;
+                    onDisconnected();
                     stage = "unknown"; render(); say("Signed out. Saved work stays on this device.");
                 });
                 return;

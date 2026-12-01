@@ -197,3 +197,10 @@ test("installation resume endpoint requires identity and exact device headers, n
     assert.deepEqual(calls[0].credential, device);
     assert.ok(!f.calls.some(c => ["authenticate", "issue"].includes(c[0])));
 });
+
+test("workspace HTTP never trusts injected error status or code properties", async () => {
+    const f = fixture({ source: async () => { throw Object.assign(Error("private"), { httpStatus: 200, httpCode: "PRIVATE_TOKEN" }); } });
+    const result = await f.send("/workspace-auth/start");
+    assert.equal(result.status, 503);
+    assert.deepEqual(result.body, { ok: false, code: "AUTH_UNAVAILABLE" });
+});

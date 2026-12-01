@@ -40,7 +40,10 @@ const headers = Object.freeze({
     "x-content-type-options": "nosniff", "x-frame-options": "DENY",
     "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
 });
-const fail = (status, code) => Object.assign(Error(code), { httpStatus: status, httpCode: code });
+class HttpBoundaryError extends Error {
+    constructor(status, code) { super(code); this.httpStatus = status; this.httpCode = code; }
+}
+const fail = (status, code) => new HttpBoundaryError(status, code);
 const token = v => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
 const uuid = v => typeof v === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
 const digest = v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -228,8 +231,8 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                 e.retryAfterSeconds > 0 && e.retryAfterSeconds <= 900)
                 return json(response, 429, { ok: false, code: "AUTH_RATE_LIMITED" }, { "retry-after": String(e.retryAfterSeconds) });
             const known = Object.hasOwn(errors, e?.code) ? errors[e.code] : null;
-            const status = known?.[0] ?? e?.httpStatus ?? 503;
-            const code = known?.[1] ?? e?.httpCode ?? "AUTH_UNAVAILABLE";
+            const status = known?.[0] ?? (e instanceof HttpBoundaryError ? e.httpStatus : 503);
+            const code = known?.[1] ?? (e instanceof HttpBoundaryError ? e.httpCode : "AUTH_UNAVAILABLE");
             return json(response, status, { ok: false, code });
         }
     };
