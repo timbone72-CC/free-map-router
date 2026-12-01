@@ -166,3 +166,16 @@ test("Firestore identity proof adapter isolates environments and consumes exact 
     await login.create(key, { browserHash: key, nonce: "a".repeat(43), verifier: "b".repeat(43), expiresAt: start + 600000 });
     assert.match(loginRequests[0].url, /\/fmr_workspace_candidate_logins\?/);
 });
+
+test("trusted callback admission runs after verified membership and before durable identity proof", async () => {
+    const f = fixture(), { input } = await f.begin();
+    let observed;
+    await assert.rejects(f.service().finish(input, async actor => {
+        observed = actor;
+        assert.equal(f.proofStore.rows.size, 0);
+        throw Object.assign(Error("limited"), { code: "AUTH_RATE_LIMITED" });
+    }), { code: "AUTH_RATE_LIMITED" });
+    assert.deepEqual(observed, identity);
+    assert.equal(f.proofStore.rows.size, 0);
+    assert.equal(f.loginStore.rows.size, 0);
+});

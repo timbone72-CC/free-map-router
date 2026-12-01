@@ -1,0 +1,162 @@
+"use strict";
+
+const { timingSafeEqual } = require("node:crypto");
+const { ORIGINS } = require("./fmr-google-authorization.js");
+const { WORKSPACE_COOKIE_NAME, readLoginCookie } = require("./fmr-login-transaction.js");
+const { readWorkspaceProofCookie } = require("./fmr-workspace-identity.js");
+const { readWorkspaceSessionCookie } = require("./fmr-workspace-session.js");
+const MAX_BYTES = 16384;
+const paths = Object.freeze({
+    "/workspace-auth/start": ["POST", "login"],
+    "/workspace-auth/callback": ["GET", "login"],
+    "/workspace-auth/session": ["POST", "session"],
+    "/workspace-auth/status": ["GET", "session"],
+    "/workspace-auth/sign-out": ["POST", "session"],
+});
+const headers = Object.freeze({
+    "cache-control": "no-store", "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff", "x-frame-options": "DENY",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+});
+const fail = (status, code) => Object.assign(Error(code), { httpStatus: status, httpCode: code });
+const token = v => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
+const uuid = v => typeof v === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
+const digest = v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+function same(a, b) {
+    return digest(a) && digest(b) && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+}
+function json(response, status, payload, extra = {}) {
+    response.writeHead(status, { ...headers, "content-type": "application/json; charset=utf-8", ...extra });
+    response.end(JSON.stringify(payload));
+}
+function device(request) {
+    const deviceId = request.headers["x-fmr-device-id"], secret = request.headers["x-fmr-device-secret"];
+    if (!uuid(deviceId) || !token(secret)) throw fail(401, "DEVICE_REQUIRED");
+    return Object.freeze({ deviceId, secret });
+}
+async function emptyBody(request) {
+    if (typeof request.headers["content-type"] !== "string" ||
+        !/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"])) throw fail(415, "JSON_REQUIRED");
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+        const bytes = Buffer.from(chunk);
+        size += bytes.length;
+        if (size > MAX_BYTES) throw fail(413, "REQUEST_TOO_LARGE");
+        chunks.push(bytes);
+    }
+    let input;
+    try { input = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))); }
+    catch { throw fail(400, "INVALID_REQUEST"); }
+    if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).length)
+        throw fail(400, "INVALID_REQUEST");
+}
+const clearLogin = () => WORKSPACE_COOKIE_NAME + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0";
+const errors = Object.freeze({
+    WORKSPACE_IDENTITY_DENIED: [401, "IDENTITY_REQUIRED"],
+    WORKSPACE_SESSION_DENIED: [401, "SESSION_REQUIRED"],
+    LOGIN_EXPIRED: [401, "IDENTITY_REQUIRED"],
+    AUTH_RATE_DENIED: [403, "AUTH_DENIED"],
+});
+
+// This is a private composition boundary, not mounted by the live server.
+// sourceKey MUST come from a trusted ingress adapter with keyed canonical
+// source derivation. No IP, forwarding header or caller selector fallback.
+function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey } = {}) {
+    if (!Object.hasOwn(ORIGINS, environment) ||
+        ["begin", "finish", "verifyIdentity", "clearProofCookie"].some(k => typeof identity?.[k] !== "function") ||
+        ["issue", "authenticate", "revoke"].some(k => typeof sessions?.[k] !== "function") ||
+        ["consumeSource", "consumeActor"].some(k => typeof rateLimiter?.[k] !== "function") ||
+        typeof sourceKey !== "function") throw Error("Workspace HTTP configuration incomplete.");
+    const origin = ORIGINS[environment], host = new URL(origin).host;
+    async function chargeActor(lane, who) {
+        if (!who || who.environment !== environment ||
+            typeof who.workspaceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(who.workspaceId) ||
+            typeof who.subject !== "string" || !who.subject || who.subject.length > 255 ||
+            who.subject.trim() !== who.subject || /[\x00-\x20\x7f]/.test(who.subject))
+            throw fail(401, "IDENTITY_REQUIRED");
+        await rateLimiter.consumeActor(lane, { environment, workspaceId: who.workspaceId, subject: who.subject });
+    }
+    return async function handle(request, response) {
+        try {
+            if (typeof request.url !== "string" || request.url.length > MAX_BYTES)
+                throw fail(413, "REQUEST_TOO_LARGE");
+            if (!request.url.startsWith("/") || request.url.startsWith("//") || /[\\#]/.test(request.url))
+                throw fail(400, "INVALID_REQUEST");
+            const url = new URL(request.url, origin);
+            if (url.origin !== origin || request.headers.host !== host)
+                throw fail(403, "ORIGIN_NOT_ALLOWED");
+            const spec = Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
+            if (!spec) throw fail(404, "NOT_FOUND");
+            const [method, lane] = spec;
+            if (request.method !== method) throw fail(405, "METHOD_NOT_ALLOWED");
+            const callback = url.pathname === "/workspace-auth/callback";
+            if (request.url.split("?")[0] !== url.pathname || (!callback && request.url !== url.pathname))
+                throw fail(400, "INVALID_REQUEST");
+            if (!callback) {
+                const actual = request.headers.origin, site = request.headers["sec-fetch-site"];
+                if ((method === "POST" ? actual !== origin : actual !== undefined && actual !== origin) ||
+                    (site !== undefined && site !== "same-origin" && site !== "none"))
+                    throw fail(403, "ORIGIN_NOT_ALLOWED");
+            }
+            const source = await sourceKey(request);
+            if (!digest(source)) throw fail(503, "AUTH_UNAVAILABLE");
+            await rateLimiter.consumeSource(lane, source);
+            if (method === "POST") await emptyBody(request);
+            const cookies = request.headers.cookie;
+            if (url.pathname === "/workspace-auth/start") {
+                const result = await identity.begin();
+                return json(response, 200, { url: result.url }, { "set-cookie": result.cookie });
+            }
+            if (callback) {
+                const state = url.searchParams.getAll("state"), code = url.searchParams.getAll("code");
+                if (state.length !== 1 || code.length !== 1 || !token(state[0]) ||
+                    !code[0] || url.searchParams.has("error") || !readLoginCookie(cookies, WORKSPACE_COOKIE_NAME))
+                    throw fail(401, "IDENTITY_REQUIRED");
+                const result = await identity.finish({ code: code[0], state: state[0], cookieHeader: cookies },
+                    who => chargeActor("login", who));
+                // Fixed redirect only; never put proofs, Google code or state in it.
+                response.writeHead(303, { ...headers, location: "/#workspace-identity=VERIFIED",
+                    "set-cookie": [clearLogin(), result.cookie] });
+                return response.end();
+            }
+            const credential = device(request);
+            const sessionToken = readWorkspaceSessionCookie(cookies);
+            if (url.pathname === "/workspace-auth/session") {
+                const proof = readWorkspaceProofCookie(cookies);
+                if (!proof) throw fail(401, "IDENTITY_REQUIRED");
+                const who = await identity.verifyIdentity(proof);
+                await chargeActor(lane, who);
+                const issued = await sessions.issue(proof, credential);
+                // The consumed identity proof is cleared, and the session token
+                // is delivered only as an HttpOnly cookie, never JSON.
+                if (sessionToken) await sessions.revoke(sessionToken, credential);
+                return json(response, 200, { connected: true, expiresAt: issued.expiresAt },
+                    { "set-cookie": [issued.cookie, identity.clearProofCookie()] });
+            }
+            const session = sessionToken ? await sessions.authenticate(sessionToken, credential) : null;
+            if (!session) {
+                if (url.pathname === "/workspace-auth/status") return json(response, 200, { connected: false });
+                throw fail(401, "SESSION_REQUIRED");
+            }
+            if (session.deviceId !== credential.deviceId || !digest(session.csrfToken) || !Number.isSafeInteger(session.expiresAt))
+                throw fail(401, "SESSION_REQUIRED");
+            await chargeActor(lane, session);
+            if (url.pathname === "/workspace-auth/status") return json(response, 200,
+                { connected: true, expiresAt: session.expiresAt, csrfToken: session.csrfToken });
+            if (!same(request.headers["x-fmr-csrf"], session.csrfToken)) throw fail(403, "CSRF_REQUIRED");
+            const cleared = await sessions.revoke(sessionToken, credential);
+            return json(response, 200, { connected: false }, { "set-cookie": [cleared, identity.clearProofCookie()] });
+        } catch (e) {
+            if (e?.code === "AUTH_RATE_LIMITED" && Number.isSafeInteger(e.retryAfterSeconds) &&
+                e.retryAfterSeconds > 0 && e.retryAfterSeconds <= 900)
+                return json(response, 429, { ok: false, code: "AUTH_RATE_LIMITED" }, { "retry-after": String(e.retryAfterSeconds) });
+            const known = Object.hasOwn(errors, e?.code) ? errors[e.code] : null;
+            const status = known?.[0] ?? e?.httpStatus ?? 503;
+            const code = known?.[1] ?? e?.httpCode ?? "AUTH_UNAVAILABLE";
+            return json(response, status, { ok: false, code });
+        }
+    };
+}
+
+module.exports = { createWorkspaceAuthHttpHandler };

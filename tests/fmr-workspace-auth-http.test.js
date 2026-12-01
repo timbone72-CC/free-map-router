@@ -1,0 +1,116 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { Readable } = require("node:stream");
+const { createWorkspaceAuthHttpHandler } = require("../fmr-workspace-auth-http.js");
+const { ORIGINS } = require("../fmr-google-authorization.js");
+const origin = ORIGINS.candidate, host = new URL(origin).host;
+const who = { environment: "candidate", workspaceId: "first", subject: "employee" };
+const device = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "a".repeat(43) };
+const login = "A".repeat(43), proof = "B".repeat(42) + "A", session = "C".repeat(43);
+const csrf = "c".repeat(64), expiresAt = 1800000000000;
+const proofCookie = "__Host-fmr-workspace-proof=" + proof, sessionCookie = "__Host-fmr-workspace-session=" + session;
+function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue } = {}) {
+    const calls = [];
+    const handler = createWorkspaceAuthHttpHandler({
+        environment: "candidate", sourceKey: source,
+        rateLimiter: {
+            async consumeSource(lane, key) { calls.push(["source", lane, key]); await consumeSource?.(lane, key); },
+            async consumeActor(lane, actor) { calls.push(["actor", lane, actor]); await consumeActor?.(lane, actor); },
+        },
+        identity: {
+            async begin() { calls.push(["begin"]); return { url: "https://accounts.google.com/fixture", cookie: "__Host-fmr-workspace-login=" + login }; },
+            async finish(input, admit) { calls.push(["finish", input]); await admit(who); return { cookie: proofCookie }; },
+            async verifyIdentity(value) { calls.push(["identity", value]); return who; },
+            clearProofCookie: () => "__Host-fmr-workspace-proof=; Max-Age=0",
+        },
+        sessions: {
+            async issue(value, credential) { calls.push(["issue", value, credential]); return issue ? issue() : { token: session, cookie: sessionCookie, expiresAt }; },
+            async authenticate(value, credential) { calls.push(["authenticate", value, credential]); return authenticate ? authenticate() : { ...who, deviceId: device.deviceId, expiresAt, csrfToken: csrf }; },
+            async revoke(value, credential) { calls.push(["revoke", value, credential]); return "__Host-fmr-workspace-session=; Max-Age=0"; },
+        },
+    });
+    async function send(path, { method = "POST", body = "{}", headers = {} } = {}) {
+        const req = Readable.from([Buffer.from(body)]);
+        Object.assign(req, { method, url: path, headers: { host, origin, "content-type": "application/json",
+            "x-fmr-device-id": device.deviceId, "x-fmr-device-secret": device.secret, ...headers } });
+        const result = {};
+        await handler(req, { writeHead(status, headers) { Object.assign(result, { status, headers }); },
+            end(raw) { result.body = raw ? JSON.parse(raw) : null; } });
+        return result;
+    }
+    return { send, calls };
+}
+test("workspace login start and callback charge source and verified actor; only fixed redirect and cookies returned", async () => {
+    const f = fixture();
+    const start = await f.send("/workspace-auth/start");
+    assert.equal(start.status, 200);
+    assert.deepEqual(f.calls.map(x => x[0]), ["source", "begin"]);
+    const callback = await f.send("/workspace-auth/callback?state=" + login + "&code=private-code", {
+        method: "GET", headers: { origin: undefined, "sec-fetch-site": "cross-site", cookie: "__Host-fmr-workspace-login=" + login },
+    });
+    assert.equal(callback.status, 303);
+    assert.equal(callback.headers.location, "/#workspace-identity=VERIFIED");
+    assert.deepEqual(f.calls.map(x => x[0]), ["source", "begin", "source", "finish", "actor"]);
+    assert.deepEqual(f.calls.at(-1), ["actor", "login", who]);
+    assert.equal(callback.body, null);
+    assert.ok(!callback.headers.location.includes("private-code"));
+    assert.equal(callback.headers["cache-control"], "no-store");
+});
+test("workspace session issue consumes proof cookie after actor admission and never returns session token in JSON", async () => {
+    const f = fixture();
+    const result = await f.send("/workspace-auth/session", { headers: { cookie: proofCookie + "; " + sessionCookie } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { connected: true, expiresAt });
+    assert.deepEqual(f.calls.map(x => x[0]), ["source", "identity", "actor", "issue", "revoke"]);
+    assert.deepEqual(f.calls[3], ["issue", proof, device]);
+    assert.equal(result.headers["set-cookie"][0], sessionCookie);
+});
+test("workspace status and sign-out bind device, current session and CSRF", async () => {
+    const f = fixture();
+    const status = await f.send("/workspace-auth/status", { method: "GET", headers: { cookie: sessionCookie } });
+    assert.deepEqual(status.body, { connected: true, expiresAt, csrfToken: csrf });
+    const denied = await f.send("/workspace-auth/sign-out", { headers: { cookie: sessionCookie } });
+    assert.equal(denied.status, 403);
+    assert.ok(!f.calls.some(c => c[0] === "revoke"));
+    const done = await f.send("/workspace-auth/sign-out", { headers: { cookie: sessionCookie, "x-fmr-csrf": csrf } });
+    assert.equal(done.status, 200);
+    assert.equal(done.body.connected, false);
+    assert.deepEqual(f.calls.at(-1), ["revoke", session, device]);
+});
+test("workspace HTTP rejects wrong host, origin, method, aliases, query and client identity before protected work", async () => {
+    const f = fixture();
+    for (const [path, opts, status] of [
+        ["/workspace-auth/start", { headers: { host: "foreign.example" } }, 403],
+        ["/workspace-auth/start", { headers: { origin: "https://foreign.example" } }, 403],
+        ["/workspace-auth/start", { method: "GET" }, 405],
+        ["/workspace-auth/start?x=1", {}, 400],
+        ["/workspace-auth/x/../start", {}, 400],
+        ["/workspace-auth/start", { body: '{"subject":"owner"}' }, 400],
+        ["/workspace-auth/start", { body: " ".repeat(16385) }, 413],
+        ["/workspace-auth/session", { headers: { cookie: proofCookie, "x-fmr-device-secret": "invalid" } }, 401],
+        ["/workspace-auth/callback?state=" + login + "&code=x&code=y", { method: "GET" }, 401],
+        ["/auth/start", {}, 404],
+    ]) assert.equal((await f.send(path, opts)).status, status);
+    assert.ok(f.calls.every(c => c[0] === "source"));
+});
+test("rate or ingress failure prevents protected actions and does not expose provider errors", async () => {
+    const f = fixture({ source: async () => null });
+    assert.equal((await f.send("/workspace-auth/start")).status, 503);
+    assert.equal(f.calls.length, 0);
+    const g = fixture({ consumeActor: async () => { throw Object.assign(Error("secret"), { code: "AUTH_RATE_LIMITED", retryAfterSeconds: 12 }); } });
+    const denied = await g.send("/workspace-auth/session", { headers: { cookie: proofCookie } });
+    assert.equal(denied.status, 429);
+    assert.equal(denied.headers["retry-after"], "12");
+    assert.ok(!g.calls.some(c => c[0] === "issue"));
+    const h = fixture({ consumeSource: async () => { throw Error("private provider"); } });
+    assert.deepEqual((await h.send("/workspace-auth/start")).body, { ok: false, code: "AUTH_UNAVAILABLE" });
+    assert.ok(!h.calls.some(c => c[0] === "begin"));
+});
+test("missing or revoked session cannot reach actor admission or logout mutation", async () => {
+    const f = fixture({ authenticate: async () => null });
+    assert.deepEqual((await f.send("/workspace-auth/status", { method: "GET", headers: { cookie: sessionCookie } })).body, { connected: false });
+    assert.equal((await f.send("/workspace-auth/sign-out", { headers: { cookie: sessionCookie, "x-fmr-csrf": csrf } })).status, 401);
+    assert.ok(!f.calls.some(c => ["actor", "revoke"].includes(c[0])));
+});
