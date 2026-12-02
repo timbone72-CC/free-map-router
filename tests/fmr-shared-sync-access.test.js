@@ -1,0 +1,175 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const { createFirestoreWorkspaceStore } = require("../fmr-workspace-store.js");
+const { createSharedSyncAccess } = require("../fmr-shared-sync-access.js");
+const { createSharedSyncStorage } = require("../fmr-shared-sync-storage.js");
+const { createRecord } = require("../fmr-shared-sync.js");
+const { FILE_KINDS } = require("../fmr-workspace-access.js");
+const ROOT = "projects/free-map-router/databases/fmr-auth/documents";
+const BASE = "https://firestore.googleapis.com/v1/" + ROOT;
+const start = Date.parse("2026-12-01T12:00:00Z");
+const actor = { environment: "candidate", workspaceId: "first", subject: "owner" };
+const credential = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "a".repeat(43) };
+const userCredential = { deviceId: "00000000-0000-4000-8000-000000000002", secret: "b".repeat(43) };
+const existingFileIds = Object.fromEntries(FILE_KINDS.map(k => [k, "file-" + k]));
+const fileId = "new-shared", folderId = "folder";
+const hash = value => createHash("sha256").update(value).digest("hex");
+const failure = status => Object.assign(Error("private provider"), { response: { data: { error: { status } } } });
+const claimName = ROOT + "/fmr_workspace_resource_claims/" + hash(fileId);
+const stateName = ROOT + "/fmr_workspaces/candidate-first";
+function fixture() {
+    let now = start, serial = 0;
+    const documents = new Map(), commits = [];
+    const state = {
+        workspace: { schemaVersion: 1, ...actor, ownerSubject: actor.subject, status: "active" },
+        memberships: ["owner","user"].map(subject => ({ workspaceId: "first", subject, role: subject, status: "active" })),
+        resources: { environment: "candidate", workspaceId: "first", grantSubject: "owner", folderId, fileIds: existingFileIds },
+        permissions: [{ subject: "owner", grants: ["read:propertyNotes","write:propertyNotes"], ceiling: [] }],
+        devices: [[credential,"owner"],[userCredential,"user"]].map(([c, subject]) => ({ deviceId: c.deviceId, subject,
+            label: subject, status: "approved", credentialHash: hash(c.secret), createdAt: start, changedAt: start })),
+        entitlements: { schemaVersion: 1, status: "active", userAllowance: 2, deviceAllowance: 3,
+            expiresAt: start + 1000000, features: ["permanentSync"] }
+    };
+    delete state.workspace.subject;
+    function set(name, field, value) {
+        documents.set(name, { name, updateTime: new Date(start + ++serial * 1000).toISOString(),
+            fields: { [field]: { stringValue: JSON.stringify(value) } } });
+    }
+    set(stateName, "state", state);
+    const request = async options => {
+        if (options.method === "GET") {
+            const doc = documents.get(options.url.slice("https://firestore.googleapis.com/v1/".length));
+            if (!doc) throw failure("NOT_FOUND");
+            return structuredClone(doc);
+        }
+        assert.equal(options.method, "POST");
+        assert.equal(options.url, BASE + ":commit");
+        const writes = options.data.writes;
+        commits.push(writes);
+        if (writes.some(w => w.currentDocument.exists === false ? documents.has(w.update.name) :
+            documents.get(w.update.name)?.updateTime !== w.currentDocument.updateTime)) throw failure("FAILED_PRECONDITION");
+        for (const w of writes) {
+            const [field] = Object.keys(w.update.fields);
+            set(w.update.name, field, JSON.parse(w.update.fields[field].stringValue));
+        }
+        return { commitTime: new Date(start + serial * 1000).toISOString(),
+            writeResults: writes.map(w => ({ updateTime: documents.get(w.update.name).updateTime })) };
+    };
+    const store = createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => now, allowProvisioning: true });
+    let generation = "g1", grantSubject = "owner", hook = null, grantCalls = 0;
+    const grant = { currentBinding: async () => ({ subject: grantSubject, generation }),
+        access: async binding => { grantCalls++; if (hook) await hook();
+            return { subject: binding.subject, generation: binding.generation, accessToken: "fixture-token" }; } };
+    const adapter = () => createSharedSyncAccess({ workspaceStore: store, grant, workspaceId: "first", subject: "owner",
+        folderId, fileId, existingFileIds, clock: () => now });
+    const input = () => ({ workspaceId: "first", ownerSubject: "owner", folderId, fileId,
+        expectedVersion: documents.get(stateName).updateTime });
+    const register = () => store.registerSharedSyncResource(input());
+    const bind = () => adapter().bind({ actor, credential, sessionExpiresAt: start + 100000 });
+    const mutate = fn => {
+        const current = JSON.parse(documents.get(stateName).fields.state.stringValue);
+        fn(current); set(stateName, "state", current);
+    };
+    return { documents, store, request, input, register, bind, adapter, mutate, commits, set, grant,
+        advance: ms => { now += ms; }, generation: v => { generation = v; }, grantSubject: v => { grantSubject = v; },
+        hook: fn => { hook = fn; }, grantCalls: () => grantCalls };
+}
+test("private resource registration atomically extends existing workspace without changing six file mappings", async () => {
+    const f = fixture(), old = await f.store.authorizeBusiness(actor, credential, [{ action: "shared.read", category: "addresses" }], true);
+    await assert.rejects(f.bind()({ action: "read" }), { code: "WORKSPACE_ACTION_DENIED" });
+    await f.register();
+    assert.equal(f.commits.length, 1);
+    assert.deepEqual(f.commits[0].map(w => w.update.name), [stateName, claimName]);
+    const decision = await f.store.authorizeSharedSync(actor, credential, "read");
+    assert.equal(decision.sharedSyncFileId, fileId);
+    assert.deepEqual(decision.fileIds, old.fileIds);
+    const binding = await f.bind()({ action: "read" });
+    assert.equal(binding.fileId, fileId);
+    assert.equal(binding.fullOwnerScope, true);
+    assert.equal(binding.accessToken, "fixture-token");
+    assert.equal(binding.role, "owner");
+    assert.equal(Object.hasOwn(binding, "observedBasesVerified"), false);
+    await assert.rejects(f.register());
+    await assert.rejects(f.bind()({ action: "write" }), { code: "SHARED_ACCESS_DENIED" });
+});
+test("stale, overlapping, and globally claimed resource registration do not alter workspace", async () => {
+    for (const variant of ["stale","existing","claim","disabled"]) {
+        const f = fixture(), input = f.input();
+        let store = f.store;
+        if (variant === "stale") input.expectedVersion = new Date(start).toISOString();
+        if (variant === "existing") input.fileId = existingFileIds.backup;
+        if (variant === "claim") f.set(claimName, "claim", { schemaVersion: 1, environment: "production", workspaceId: "other", resourceId: fileId });
+        if (variant === "disabled") store = createFirestoreWorkspaceStore({ environment: "candidate", request: f.request });
+        await assert.rejects(store.registerSharedSyncResource(input));
+        assert.equal(Object.hasOwn(JSON.parse(f.documents.get(stateName).fields.state.stringValue), "sharedSyncFileId"), false);
+    }
+});
+test("missing or mismatched exclusive resource claim blocks access before grant acquisition", async () => {
+    const f = fixture(); await f.register();
+    f.documents.delete(claimName);
+    await assert.rejects(f.bind()({ action: "read" }));
+    f.set(claimName, "claim", { schemaVersion: 1, environment: "candidate", workspaceId: "other", resourceId: fileId });
+    await assert.rejects(f.bind()({ action: "read" }));
+    assert.equal(f.grantCalls(), 0);
+});
+test("actual device, entitlement, and category policy denies revoked, unlicensed, or unauthorized access", async () => {
+    for (const mutate of [s => { s.devices[0].status = "revoked"; },
+        s => { s.entitlements.status = "suspended"; }, s => { s.entitlements.features = []; },
+        s => { s.permissions[0].grants = []; }, s => { s.memberships[0].status = "revoked"; }]) {
+        const f = fixture(); await f.register(); f.mutate(mutate);
+        await assert.rejects(f.bind()({ action: "read" }));
+        assert.equal(f.grantCalls(), 0);
+    }
+    const f = fixture(); await f.register();
+    await assert.rejects(f.store.authorizeSharedSync({ ...actor, subject: "user" }, userCredential, "read"));
+    await assert.rejects(f.store.authorizeSharedSync(actor, userCredential, "read"));
+    await assert.rejects(f.store.authorizeSharedSync(actor, { ...credential, secret: "z".repeat(43) }, "read"));
+    assert.throws(() => f.adapter().bind({ actor: { ...actor, subject: "user" }, credential: userCredential, sessionExpiresAt: start + 1000 }));
+});
+test("write and delete intent checks use actual owner write grants; adapter does not fabricate baseline proof", async () => {
+    const f = fixture(); await f.register();
+    assert.equal((await f.store.authorizeSharedSync(actor, credential, "write")).role, "owner");
+    assert.equal((await f.store.authorizeSharedSync(actor, credential, "delete")).role, "owner");
+    f.mutate(s => { s.permissions[0].grants = ["read:propertyNotes"]; });
+    await f.bind()({ action: "read" });
+    await assert.rejects(f.store.authorizeSharedSync(actor, credential, "write"));
+    await assert.rejects(f.store.authorizeSharedSync(actor, credential, "delete"));
+    await assert.rejects(f.bind()({ action: "write", operation: { observedBasesVerified: true } }));
+});
+test("session expiry and grant or policy changes during renewal deny access", async () => {
+    for (const change of [f => f.advance(100001), f => f.generation("g2"), f => f.grantSubject("other"),
+        f => f.mutate(s => { s.devices[0].status = "revoked"; }),
+        f => f.mutate(s => { s.devices[0].label = "new"; })]) {
+        const f = fixture(); await f.register(); f.hook(() => change(f));
+        await assert.rejects(f.bind()({ action: "read" }));
+    }
+});
+test("storage read uses actual workspace decision and scoped grant; revocation during provider read suppresses disclosure", async () => {
+    const f = fixture(); await f.register();
+    const record = createRecord({ workspaceId: "first", subject: "owner" });
+    const contents = JSON.stringify(record), meta = { id: fileId, name: "Field Route Navigator Shared Data.json",
+        mimeType: "application/json", parents: [folderId], trashed: false, version: "1", size: String(Buffer.byteLength(contents)) };
+    let revoke = false;
+    const storage = createSharedSyncStorage({ environment: "candidate", workspaceId: "first", subject: "owner",
+        folderId, fileId, existingFileIds: Object.values(existingFileIds), exclusiveWriter: true,
+        store: { read: async () => null, compareAndSet: async () => { throw Error("no writes"); } },
+        fetchImpl: async (target, options) => {
+            assert.equal(options.headers.authorization, "Bearer fixture-token");
+            assert.equal(options.method, "GET");
+            const u = new URL(target);
+            if (u.pathname.endsWith("/" + folderId)) return Response.json({ id: folderId, name: "Free Map Router", mimeType: "application/vnd.google-apps.folder", trashed: false });
+            if (u.pathname === "/drive/v3/files") return Response.json({ files: [meta] });
+            if (u.searchParams.get("alt") === "media") {
+                if (revoke) f.mutate(s => { s.devices[0].status = "revoked"; });
+                return new Response(contents);
+            }
+            return Response.json(meta);
+        } });
+    const result = await storage.read(f.bind());
+    assert.equal(result.record.workspaceId, "first");
+    assert.equal(Object.hasOwn(result.record, "receipts"), false);
+    revoke = true;
+    await assert.rejects(storage.read(f.bind()));
+});

@@ -78,7 +78,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     async function validateState(state, workspaceId) {
         if (!exact(state, ["workspace", "memberships", "resources",
-            ...["permissions", "devices", "deviceAllowance", "entitlements", "ownerDelivery", "adminFactorGeneration"].filter(key => state && Object.hasOwn(state, key))]) ||
+            ...["permissions", "devices", "deviceAllowance", "entitlements", "ownerDelivery", "adminFactorGeneration", "sharedSyncFileId"].filter(key => state && Object.hasOwn(state, key))]) ||
             !exact(state.workspace, ["schemaVersion", "environment", "workspaceId", "ownerSubject", "status"]) ||
             state.workspace.schemaVersion !== 1 || state.workspace.environment !== environment ||
             state.workspace.workspaceId !== workspaceId || !subject(state.workspace.ownerSubject) ||
@@ -129,6 +129,11 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
                 !deviceKey(delivery.generation) || !state.devices?.some(device => device.deviceId === delivery.deviceId &&
                     device.subject === ownerSubject && device.status === "approved")) throw unavailable();
         }
+        if (Object.hasOwn(state, "sharedSyncFileId") &&
+            (environment !== "candidate" || typeof state.sharedSyncFileId !== "string" ||
+             !/^[A-Za-z0-9_-]{1,256}$/.test(state.sharedSyncFileId) ||
+             state.sharedSyncFileId === state.resources?.folderId ||
+             Object.values(state.resources?.fileIds ?? {}).includes(state.sharedSyncFileId))) throw unavailable();
         // Use the same strict resource validator as the access resolver.
         // Normalize status only for structural validation, never for a real access decision.
         const validator = createWorkspaceAccess({ environment, readAccessSnapshot: async () => ({
@@ -755,10 +760,9 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     // Internal business dispatch decision from ONE validated state revision.
     // Resource pins are server-only, never serialized to the browser.
-    async function authorizeBusiness(identity, credential, intents, ownerOnly = false) {
+    async function businessDecision(identity, credential, intents, ownerOnly, row) {
         if (!validIdentity(identity) || !Array.isArray(intents) || !intents.length || intents.length > 24 ||
             typeof ownerOnly !== "boolean") throw denied();
-        const row = await readState(identity.workspaceId);
         if (!row || matchDevice(row.state, identity, credential)?.status !== "approved") throw deviceDenied();
         const policy = policyFor(row.state);
         let actor;
@@ -773,6 +777,76 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             version: row.version, deviceId: credential.deviceId, grantSubject: resources.grantSubject,
             folderId: resources.folderId, fileIds: Object.freeze({ ...resources.fileIds }),
             entitlementExpiresAt: row.state.entitlements.expiresAt });
+    }
+
+
+    async function authorizeBusiness(identity, credential, intents, ownerOnly = false) {
+        if (!validIdentity(identity)) throw denied();
+        return businessDecision(identity, credential, intents, ownerOnly, await readState(identity.workspaceId));
+    }
+
+    // Private operator migration. Input must be obtained from verified Drive
+    // metadata and the owner grant; no browser handler or auto-provisioning.
+    // The workspace revision and globally unique claim commit together.
+    async function registerSharedSyncResource(input) {
+        if (!allowProvisioning || environment !== "candidate" ||
+            !exact(input, ["workspaceId","ownerSubject","folderId","fileId","expectedVersion"]) ||
+            !id(input.workspaceId) || !subject(input.ownerSubject) || !stamp(input.expectedVersion) ||
+            typeof input.fileId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(input.fileId)) throw denied();
+        const row = await readState(input.workspaceId);
+        if (!row || row.version !== input.expectedVersion) throw stale();
+        const state = row.state;
+        if (state.workspace.status !== "active" || state.workspace.ownerSubject !== input.ownerSubject ||
+            state.resources.folderId !== input.folderId || Object.hasOwn(state, "sharedSyncFileId")) throw denied();
+        requireCapacity(state, now());
+        const next = { ...state, sharedSyncFileId: input.fileId };
+        await validateState(next, input.workspaceId);
+        const write = createWrite(path(input.workspaceId), "state", next);
+        write.currentDocument = { updateTime: row.version };
+        const claim = createWrite(claimPath(input.fileId), "claim", { schemaVersion: 1,
+            environment, workspaceId: input.workspaceId, resourceId: input.fileId });
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, claim] } },
+            ["ALREADY_EXISTS", "FAILED_PRECONDITION", "ABORTED", "NOT_FOUND"]);
+        if (!result) throw stale();
+        if (!stamp(result.data?.commitTime) || result.data.writeResults?.length !== 2 ||
+            !result.data.writeResults.every(r => stamp(r.updateTime))) throw unavailable();
+        return { version: result.data.writeResults[0].updateTime };
+    }
+
+    // Uses the actual licensed role/device policy; the additional claim is
+    // checked on every decision, including after grant and provider I/O.
+    async function authorizeSharedSync(identity, credential, action) {
+        if (environment !== "candidate" || !validIdentity(identity) ||
+            !["read", "write", "delete"].includes(action)) throw denied();
+        const row = await readState(identity.workspaceId);
+        if (!row?.state.sharedSyncFileId) throw denied();
+        const intents = ["addresses", "pins", "propertyNotes"].flatMap(category => [
+            { action: "shared.read", category },
+            ...(action === "read" ? [] : [{ action: "shared.write", category }]),
+            ...(action === "delete" ? [{ action: "shared.delete", category }] : []),
+        ]);
+        intents.push({ action: "private.read", category: "home", targetSubject: identity.subject });
+        if (action !== "read") intents.push({ action: "private.write", category: "home", targetSubject: identity.subject });
+        const decision = await businessDecision(identity, credential, intents, true, row);
+        const fileId = row.state.sharedSyncFileId;
+        const documentPath = claimPath(fileId);
+        const claim = await call({ method: "GET", url: BASE + "/" + documentPath }, ["NOT_FOUND"]);
+        if (!claim) throw denied();
+        const data = claim.data;
+        let value;
+        try {
+            if (data.name !== ROOT + "/" + documentPath || !stamp(data.updateTime) ||
+                !exact(data.fields, ["claim"]) || !exact(data.fields.claim, ["stringValue"]) ||
+                typeof data.fields.claim.stringValue !== "string" || Buffer.byteLength(data.fields.claim.stringValue) > 4096) throw Error();
+            value = JSON.parse(data.fields.claim.stringValue);
+        } catch { throw unavailable(); }
+        if (!exact(value, ["schemaVersion","environment","workspaceId","resourceId"]) ||
+            value.schemaVersion !== 1 || value.environment !== environment ||
+            value.workspaceId !== identity.workspaceId || value.resourceId !== fileId) throw denied();
+        const latest = await readState(identity.workspaceId);
+        if (!latest || latest.version !== row.version) throw stale();
+        for (const intent of intents) requireFeature(latest.state, now(), intent.action);
+        return Object.freeze({ ...decision, sharedSyncFileId: fileId });
     }
 
     // Capacity planning only, not an invitation or reservation. Future
@@ -1126,7 +1200,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, inspectCandidateProvisioning, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
-        authorizeLicensedAction, authorizeBusiness, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
+        authorizeLicensedAction, authorizeBusiness, authorizeSharedSync, registerSharedSyncResource, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
         beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation, prepareMemberInvitation });
 }
 
