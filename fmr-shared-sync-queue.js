@@ -246,9 +246,9 @@
         const inspect=()=>locked(async()=>{local();return clone((await read()).entries);});
         return Object.freeze({enqueue,resume,inspect,resolveRejected,dispose(){disposed=true;}});
     }
-    // Reuse established connection notifications, startup and foreground event.
-    // No polling. Caller mounts only after authorized scope and local state load.
-    function attachLifecycle({queue,connection,document,onError=()=>{}}={}) {
+    // Reuse authorized startup, connection and foreground events, including
+    // focus and explicit page navigation. No polling or background retries.
+    function attachLifecycle({queue,connection,document,window,pageMenu,onError=()=>{}}={}) {
         if(typeof queue?.resume!=="function" || typeof connection?.subscribe!=="function" ||
             typeof connection?.isConnected!=="function" || !document?.addEventListener) throw fail("SYNC_CONFIGURATION_INVALID");
         let disposed=false, pending=false;
@@ -260,8 +260,14 @@
         const unsubscribe=connection.subscribe(connected=>{if(connected) resume();});
         const visible=()=>{if(document.visibilityState==="visible") resume();};
         document.addEventListener("visibilitychange",visible);
+        window?.addEventListener("focus",visible);
+        pageMenu?.addEventListener("change",visible);
         resume();
-        return ()=>{disposed=true;unsubscribe();document.removeEventListener("visibilitychange",visible);};
+        return ()=>{
+            disposed=true;unsubscribe();document.removeEventListener("visibilitychange",visible);
+            window?.removeEventListener("focus",visible);
+            pageMenu?.removeEventListener("change",visible);
+        };
     }
     return Object.freeze({createIndexedDBStore,createQueue,attachLifecycle});
 });

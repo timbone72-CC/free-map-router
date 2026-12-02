@@ -163,8 +163,8 @@
                 if(running)await running;
                 return resume();
             }
-            const stop=root.FMRSharedSyncQueue.attachLifecycle({queue:{resume},connection,document:doc,
-                onError:()=>{state={status:"paused",count:0};display();}});
+            const stop=root.FMRSharedSyncQueue.attachLifecycle({queue:{resume},connection,document:doc,window:root,
+                pageMenu:doc.getElementById("pageMenu"),onError:()=>{state={status:"paused",count:0};display();}});
             root.addEventListener("pagehide",()=>{disposed=true;stop();controller.dispose();},{once:true});
             display();
             if(!connection.isConnected())void resume();

@@ -92,3 +92,32 @@ test("queue rejects unknown fields, credentials, and unsupported deletion before
     await assert.rejects(q.enqueue(b),{code:"SYNC_OPERATION_INVALID"});
     assert.deepEqual(await q.inspect(),[]);assert.equal(f.intents.length,0);
 });
+
+test("visible focus and page navigation refresh already-connected devices without a manual sync",async()=>{
+    function target(){
+        const events=new Map();
+        return {events,addEventListener(k,fn){events.set(k,fn);},
+            removeEventListener(k,fn){assert.equal(events.get(k),fn);events.delete(k);},
+            fire(k){events.get(k)?.();}};
+    }
+    const document=Object.assign(target(),{visibilityState:"visible"}),window=target(),pageMenu=target();
+    let connected=true,subscriber,resumes=0,release;
+    const settle=()=>new Promise(setImmediate);
+    const stop=attachLifecycle({document,window,pageMenu,
+        connection:{isConnected:()=>connected,subscribe(fn){subscriber=fn;fn(connected);return()=>{subscriber=null;};}},
+        queue:{async resume(){resumes++;if(resumes===2)await new Promise(resolve=>{release=resolve;});}}});
+    await settle();assert.equal(resumes,1);
+    window.fire("focus");pageMenu.fire("change");subscriber(true);
+    await settle();assert.equal(resumes,2);
+    pageMenu.fire("change");await settle();assert.equal(resumes,2);
+    release();await settle();
+    pageMenu.fire("change");await settle();assert.equal(resumes,3);
+    document.visibilityState="hidden";window.fire("focus");pageMenu.fire("change");
+    await settle();assert.equal(resumes,3);
+    document.visibilityState="visible";connected=false;window.fire("focus");pageMenu.fire("change");
+    await settle();assert.equal(resumes,3);
+    connected=true;subscriber(true);await settle();assert.equal(resumes,4);
+    stop();assert.equal(subscriber,null);
+    assert.equal(document.events.size+window.events.size+pageMenu.events.size,0);
+    window.fire("focus");pageMenu.fire("change");await settle();assert.equal(resumes,4);
+});

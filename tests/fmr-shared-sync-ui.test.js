@@ -20,7 +20,7 @@ function fixture({initial=false,conflicts=[],routeBlocked=false,cancelClear=fals
         FMRSharedAddressControls:{local:{},getProjectionBlock:()=>({reason:"Protected route assignments",addresses:["100 Test St"],canClearPlan:true}),openSyncReview(){calls.push("review");},clearEntireLocalPlan(){if(cancelClear)return false;paused=false;calls.push("clear");return true;},bind(bound){root.boundController=bound;calls.push("bind");},refreshCorrections:async()=>true},
         FMRSharedAddressSync:{createController:()=>controller},FMRDeviceRecovery:recovery,
         FMRConnectionUI:{createCorrectionQueue:()=>({})},FMRAddressCorrections:{parseCorrectionRecord(){}},FMRPermanentRecords:{},
-        FMRSharedSyncQueue:{createIndexedDBStore:()=>({}),attachLifecycle({queue}){calls.push("lifecycle");if(routeBlocked)void queue.resume();return()=>calls.push("stop");}},
+        FMRSharedSyncQueue:{createIndexedDBStore:()=>({}),attachLifecycle({queue,window,pageMenu}){assert.equal(window,root);assert.equal(pageMenu,doc.getElementById("pageMenu"));calls.push("lifecycle");if(routeBlocked)void queue.resume();return()=>calls.push("stop");}},
         FMRManualGigs:{reviewSharedLibrary:async()=>({local:{properties:[]},remote:{record:{properties:[]}},conflicts:[],differences:[]}),
             adoptReviewedLibrary:async()=>calls.push("library"),syncManualWork:async()=>({saved:true})},
         addEventListener(k,f){events.push([k,f]);}};
@@ -58,7 +58,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.2":"?v=1.0.0");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.3":file==="fmr-shared-sync-queue.js"?"?v=1.0.1":"?v=1.0.0");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
