@@ -224,8 +224,12 @@ test("app projection callbacks protect stored plan days and render without chang
     const end=source.indexOf("\n    }),",start);
     assert.ok(start>=0&&end>start);
     const callback=source.slice(start,end);
-    assert.match(callback,/storedHistory\.activePlan\?\.days/);
-    assert.match(callback,/changedLocalIds\.some\(id => protectedIds\.has\(id\)\)/);
+    assert.match(callback,/currentProtectedRouteIds\(storedHistory\)/);
+    const helper=source.slice(source.indexOf("function currentProtectedRouteIds("),source.indexOf("function clearEntireLocalRoutePlan("));
+    assert.match(helper,/history\.activePlan\?\.days/);
+    assert.match(helper,/history\.activePlan\?\.workItems/);
+    assert.match(helper,/history\.pending/);
+    assert.match(callback,/changedLocalIds\.filter\(id=>protectedIds\.has\(id\)\)/);
     assert.match(callback,/homeDraftLatitude/);
     assert.doesNotMatch(callback,/writeRouteHistory\(|writeGigs\(|remapRouteStopIds\(/);
 });

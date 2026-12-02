@@ -64,7 +64,9 @@
         const panel=doc.getElementById("fmrSharedSyncPanel"),header=doc.getElementById("fmrSharedSyncHeader");
         if(!controls||!status||!sync||!reviewButton||!details||!panel||!header)throw Error("Shared sync controls unavailable.");
         let state={status:"pending",count:0},running=null,disposed=false;
-        const display=()=>{const message=describe(state,connection.isConnected());status.textContent=message;header.textContent=message;};
+        const resolve=doc.getElementById("fmrSharedSyncResolve");
+        const routePaused=()=>Boolean((state.paused||state.status==="paused")&&state.code==="SYNC_ROUTE_REVIEW");
+        const display=()=>{const message=describe(state,connection.isConnected());status.textContent=message;header.textContent=message;if(resolve)resolve.hidden=!routePaused();};
         const controller=buildController(root,scope,controls.local,event=>{state=event;display();});
         const initial=await controller.onboarding();
         function start(){
@@ -74,8 +76,31 @@
             controls.bind(Object.freeze({...controller,resume}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
-            reviewButton.addEventListener("click",async()=>{
+            async function reviewChanges(){
                 details.replaceChildren();
+                if(routePaused()){
+                    const block=controls.getProjectionBlock?.();
+                    if(block){
+                        addLine(doc,details,block.reason);
+                        for(const address of block.addresses)addLine(doc,details,address);
+                        if(block.canClearPlan&&typeof controls.clearEntireLocalPlan==="function"){
+                            const button=doc.createElement("button");button.type="button";button.className="btn btnSmall";
+                            button.textContent="Clear entire local plan and sync";
+                            button.addEventListener("click",async()=>{
+                                button.disabled=true;
+                                try{
+                                    if(!routePaused()||!controls.clearEntireLocalPlan())return;
+                                    details.replaceChildren();await resume();
+                                    if(routePaused())await reviewChanges();
+                                }catch(e){addLine(doc,details,e?.message||"Plan could not be cleared. Saved work kept.");}
+                                finally{button.disabled=false;}
+                            });
+                            details.appendChild(button);
+                            addLine(doc,details,"Only clear if you no longer need this route. Saved addresses, manual gig records and the shared backup stay unchanged.");
+                        }
+                        return;
+                    }
+                }
                 try{
                     const review=await controller.reviewPending();
                     if(!review.entries.length){addLine(doc,details,"No pending address operations. If sync is deferred, finish the protected route or edit, then Sync now.");return;}
@@ -102,6 +127,11 @@
                     }
                     addLine(doc,details,"Pending operations are retained until verified. Retry after reviewing the affected records; do not clear browser storage.");
                 }catch(e){addLine(doc,details,e?.message||"Review unavailable. Saved work kept.");}
+            }
+            reviewButton.addEventListener("click",reviewChanges);
+            resolve?.addEventListener("click",()=>{
+                controls.openSyncReview?.();
+                void reviewChanges();
             });
             async function resume(){
                 if(disposed)return;

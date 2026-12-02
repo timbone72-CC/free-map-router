@@ -182,7 +182,24 @@
         };
     }
 
+    // Explicit disposal of local route work only. Keep the newest workbook
+    // export timestamp in an empty route so a reconnect cannot restage it.
+    function clearEntireLocalPlan(history, validIds = null) {
+        const current = normalizeRouteHistory(history, validIds);
+        const sourceUpdatedAt = [
+            current.pending?.sourceUpdatedAt,
+            ...(current.activePlan?.days || []).flatMap(day =>
+                [day.google?.sourceUpdatedAt, day.basic?.sourceUpdatedAt]),
+        ].filter(Boolean).sort().at(-1) || null;
+        const empty = sourceUpdatedAt ? {routeIds:[],sourceUpdatedAt,optimizationStatus:"not_optimized"} : null;
+        return normalizeRouteHistory({
+            version:6, dayContext:current.dayContext,
+            google:empty, basic:empty, pending:null,
+        },validIds);
+    }
+
     return Object.freeze({
+        clearEntireLocalPlan,
         clearInspectorAdeRouteWork,
         clearManualGigRouteWork,
     });
