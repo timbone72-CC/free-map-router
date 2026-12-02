@@ -7,7 +7,7 @@
     "use strict";
     const origin = "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app";
     const operation = (kind, payload) => {
-        const names = { corrections: payload === undefined ? "readCorrections" : "saveCorrections",
+        const names = { sharedSync: payload === undefined ? "readSharedSync" : "saveSharedSync", corrections: payload === undefined ? "readCorrections" : "saveCorrections",
             manualWork: payload === undefined ? "readManualWork" : "saveManualWork",
             optimize: "optimize", workbookInbox: "inbox", routeOrder: "routeOrder", gigHandoff: "gigHandoff",
             backupRead: "readBackup", backupSave: "saveBackup", backupClear: "clearBackup" };

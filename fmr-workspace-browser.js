@@ -27,7 +27,12 @@
         "DRIVE_RECORD_TOO_LARGE","DRIVE_TOKEN_REJECTED","DRIVE_UNAVAILABLE","HANDOFF_INVALID","HANDOFF_PARTIAL",
         "HANDOFF_UNCONFIRMED","BACKUP_INVALID","BACKUP_STALE","BACKUP_RECOVERY_REQUIRED","BACKUP_NOT_INITIALIZED",
         "BACKUP_EXTERNAL_CHANGE","BACKUP_ROUTE_MISMATCH","BACKUP_UNCONFIRMED","HOME_BY_CONFLICT","ADDRESS_NOT_FOUND",
-        "GOOGLE_ROUTE_FAILED","GOOGLE_GEOCODE_FAILED","INVALID_GEOCODE_RESULT","WORKBOOK_INBOX_TOO_LARGE","WORKBOOK_INBOX_INVALID","INVALID_SAVE"]);
+        "GOOGLE_ROUTE_FAILED","GOOGLE_GEOCODE_FAILED","INVALID_GEOCODE_RESULT","WORKBOOK_INBOX_TOO_LARGE","WORKBOOK_INBOX_INVALID","INVALID_SAVE",
+        "BASELINE_INVALID","FIELD_CONFLICT","MANUAL_PIN_PROTECTED","STALE_EPOCH_OR_REVISION",
+        "STALE_GENERATION","STALE_DELETION","IDENTITY_CONFLICT","DELETED_OR_CONFLICTING_IDENTITY",
+        "ALIAS_HISTORY_REQUIRED","SHARED_ACCESS_DENIED","SHARED_RECORD_CHANGED","SHARED_RECOVERY_REQUIRED",
+        "SHARED_REFERENCE_CHECK_REQUIRED","SHARED_LIMIT","INVALID_SHARED_DATA","INVALID_BASE","OPERATION_ID_REUSED",
+        "DUPLICATE_CHANGE"]);
 
     // Dedicated origin-local installation storage. No localStorage, export,
     // business backup, cloud synchronization, or automatic replacement.
@@ -230,6 +235,7 @@
         async function businessOperation(name, input) {
             return once(async () => {
                 const operations = {
+                    readSharedSync: ["shared-sync", "GET"], saveSharedSync: ["shared-sync", "POST"],
                     appEntry: ["app-entry", "GET"], optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
                     readCorrections: ["address-corrections", "GET"], saveCorrections: ["address-corrections", "POST"],
                     readManualWork: ["manual-work", "GET"], saveManualWork: ["manual-work", "POST"],
