@@ -189,3 +189,34 @@ test("new shared mode on an already-open legacy page requires reload instead of 
     assert.equal(await bridge.verify(),true);
     enabled=true;assert.equal(await bridge.verify(),false);assert.equal(blocked,1);
 });
+
+test("entry diagnostics distinguish unregistered, pending, approved and revoked devices without dispatching business calls", async () => {
+    for (const [registered, stage, expected] of [
+        [false, null, "DEVICE_UNREGISTERED"], [true, "pending", "DEVICE_PENDING"],
+        [true, "approved", "DEVICE_APPROVED"], [true, "revoked", "DEVICE_REVOKED"],
+        [true, "expired", "DEVICE_EXPIRED"], [true, "codes", "DEVICE_SETUP_REQUIRED"],
+        [true, null, "REGISTERED_SIGN_IN_REQUIRED"]
+    ]) {
+        const reports = [], calls = [];
+        const bridge = createBridge({ online: () => true, clock: () => 1000, onUnavailable: code => reports.push(code),
+            controller: { async status() { return { connected: false, installationRegistered: registered }; },
+                async inspectInstallation() { calls.push("inspect"); if (!stage) throw Object.assign(Error("private detail"), {code:"IDENTITY_REQUIRED"}); return {stage}; },
+                async businessOperation() { calls.push("business"); }, dispose() {} } });
+        assert.equal(await bridge.verify(), false);
+        assert.equal(bridge.canUseLocal(), false);
+        assert.deepEqual(reports, [expected]);
+        assert.deepEqual(calls, registered ? ["inspect"] : []);
+    }
+});
+test("entry diagnostics distinguish server denial and offline verification without leaking arbitrary error text", async () => {
+    for (const [online, code, expected] of [[true,"BUSINESS_DENIED","BUSINESS_DENIED"],
+        [true,"private-token","AUTH_UNAVAILABLE"], [false,null,"OFFLINE_VERIFICATION_REQUIRED"]]) {
+        const reports = [];
+        const bridge = createBridge({ online: () => online, clock: () => 1000, onUnavailable: code => reports.push(code),
+            controller: { async status() { return {connected:true,expiresAt:10000}; },
+                async businessOperation() { throw Object.assign(Error("private"),{code}); }, dispose() {} } });
+        assert.equal(await bridge.verify(), false);
+        assert.deepEqual(reports,[expected]);
+        assert.equal(bridge.canUseLocal(),false);
+    }
+});
