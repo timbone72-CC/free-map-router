@@ -9,5 +9,12 @@
       "reason": "Owns only the test-only Google sign-in and optimization button. It requests a validated order through the narrow app-owned FMRRouteBridge and may not rewrite route lists or page state directly."
     }
   ],
-  "mutationObservers": []
+  "mutationObservers": [],
+  "timers": [
+    {
+      "file": "fmr-shared-sync-queue.js",
+      "reason": "One 30-second visible, connected shared-data check per managed document. Coalesces requests; disposed on pagehide; no catch-up or independent writer.",
+      "test": "tests/fmr-shared-sync-queue.test.js"
+    }
+  ]
 }

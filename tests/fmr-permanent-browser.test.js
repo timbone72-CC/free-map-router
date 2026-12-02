@@ -109,10 +109,11 @@ function libraryOwner(f, local) {
     const ctx = {
         root: { FMRStartup: {}, FMRPermanentRecords: f.api }, ...library,
         localStorage, manualWorkLibrary: local, manualWorkSyncPromise: null, jobs: [],
+        editingSchedulePropertyId:null,editingGigId:null,renderCount:0,persistCount:0,
         requestDriveToken: legacy, loadManualWorkFromDrive: legacy, saveManualWorkToDrive: legacy,
-        persistManualWork(next) { ctx.manualWorkLibrary = library.writeManualWork(localStorage, next); },
+        persistManualWork(next) { ctx.persistCount++;ctx.manualWorkLibrary = library.writeManualWork(localStorage, next); },
         writeJobs(next) { ctx.jobs = next; },
-        renderManualWorkList() {}, renderHomeDueSummary() {}, renderJobsList() {},
+        renderManualWorkList() {ctx.renderCount++;}, renderHomeDueSummary() {ctx.renderCount++;}, renderJobsList() {ctx.renderCount++;},
         setManualWorkStatus(message) { ctx.status = message; },
     };
     vm.runInNewContext(source.slice(start, end), ctx);
@@ -174,4 +175,47 @@ test("approved correction intents survive offline restart and only retire after 
     f.files.corrections=JSON.stringify(record("100 Other St","100 Mane St"));
     await assert.rejects(open().resume(),{code:"PERMANENT_DELTA_CONFLICT"});
     assert.equal(open().count(),1);
+});
+
+test("quiet periodic library sync skips unchanged writes and renders and preserves an active editor",async()=>{
+    const f=fixture(),owner=libraryOwner(f,library.emptyLibrary(date));
+    const observed="fmr_manual_work_observed_v1";
+    owner.localStorage.setItem(observed,f.files.manualWork);
+    const first=await owner.syncManualWorkLibrary("Synced",{quiet:true});
+    assert.equal(first.saved,true);assert.equal(owner.persistCount,0);assert.equal(owner.renderCount,0);
+    assert.equal(f.calls.filter(c=>c.options.method==="POST").length,0);
+    owner.editingSchedulePropertyId="draft";const before=f.calls.length;
+    const deferred=await owner.syncManualWorkLibrary("Synced",{quiet:true});
+    assert.equal(deferred.deferred,true);assert.equal(f.calls.length,before);
+    owner.editingSchedulePropertyId=null;
+    const original=owner.root.FMRPermanentRecords;
+    owner.root.FMRPermanentRecords={...original,read:async(...args)=>{
+        const remote=await original.read(...args);owner.editingSchedulePropertyId="new-draft";return remote;
+    }};
+    assert.equal((await owner.syncManualWorkLibrary("Synced",{quiet:true})).deferred,true);
+    assert.equal(owner.persistCount,0);assert.equal(owner.renderCount,0);
+    owner.editingSchedulePropertyId=null;owner.root.FMRPermanentRecords=original;
+    const newer=library.emptyLibrary(new Date(date.getTime()+1000));
+    f.files.manualWork=JSON.stringify(newer);
+    assert.equal((await owner.syncManualWorkLibrary("Synced",{quiet:true})).saved,true);
+    assert.equal(owner.persistCount,1);assert.equal(owner.renderCount,3);
+});
+
+test("quiet library checks never upload a local delta or hydrate an absent shared address",async()=>{
+    const f=fixture();
+    const local=library.upsertPropertyFromStop(library.emptyLibrary(date),{id:"a",address:"100 Main St"},{now:date,idFactory:()=>"a"});
+    const dirty=libraryOwner(f,local);
+    dirty.localStorage.setItem("fmr_manual_work_observed_v1",f.files.manualWork);
+    assert.equal((await dirty.syncManualWorkLibrary("Synced",{quiet:true})).saved,false);
+    assert.equal(f.calls.filter(c=>c.options.method==="POST").length,0);
+    assert.equal(dirty.persistCount,0);
+    const clean=libraryOwner(f,library.emptyLibrary(date));
+    clean.localStorage.setItem("fmr_manual_work_observed_v1",f.files.manualWork);
+    f.files.manualWork=JSON.stringify(local);
+    const deferred=await clean.syncManualWorkLibrary("Synced",{quiet:true});
+    assert.equal(deferred.deferred,true);assert.equal(clean.jobs.length,0);assert.equal(clean.persistCount,0);
+    clean.jobs=[{id:"existing",address:"100 Main St"}];
+    assert.equal((await clean.syncManualWorkLibrary("Synced",{quiet:true})).saved,true);
+    assert.equal(clean.persistCount,1);
+    assert.equal(f.calls.filter(c=>c.options.method==="POST").length,0);
 });

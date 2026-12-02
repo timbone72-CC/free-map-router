@@ -247,24 +247,32 @@
         return Object.freeze({enqueue,resume,inspect,resolveRejected,dispose(){disposed=true;}});
     }
     // Reuse authorized startup, connection and foreground events, including
-    // focus and explicit page navigation. No polling or background retries.
-    function attachLifecycle({queue,connection,document,window,pageMenu,onError=()=>{}}={}) {
+    // focus, page navigation and one bounded visible-document refresh timer.
+    function attachLifecycle({queue,connection,document,window,pageMenu,periodic,onError=()=>{}}={}) {
         if(typeof queue?.resume!=="function" || typeof connection?.subscribe!=="function" ||
             typeof connection?.isConnected!=="function" || !document?.addEventListener) throw fail("SYNC_CONFIGURATION_INVALID");
-        let disposed=false, pending=false;
-        const resume=()=>{
-            if(disposed || pending || !connection.isConnected()) return;
-            pending=true;
-            Promise.resolve().then(()=>queue.resume()).catch(e=>{try{onError(e);}catch{}}).finally(()=>{pending=false;});
+        let disposed=false,pending=false,periodicPending=false,followup=false;
+        const resume=(run=()=>queue.resume(),isPeriodic=false)=>{
+            if(disposed||!connection.isConnected())return;
+            if(pending){if(!isPeriodic&&periodicPending)followup=true;return;}
+            pending=true;periodicPending=isPeriodic;
+            Promise.resolve().then(()=>{if(!disposed&&connection.isConnected())return run();})
+                .catch(e=>{try{onError(e);}catch{}}).finally(()=>{
+                    pending=false;periodicPending=false;
+                    if(followup){followup=false;resume();}
+                });
         };
         const unsubscribe=connection.subscribe(connected=>{if(connected) resume();});
         const visible=()=>{if(document.visibilityState==="visible") resume();};
         document.addEventListener("visibilitychange",visible);
         window?.addEventListener("focus",visible);
         pageMenu?.addEventListener("change",visible);
+        const timer=typeof periodic==="function"?window.setInterval(()=>{
+            if(document.visibilityState==="visible")resume(periodic,true);
+        },30000):null;
         resume();
         return ()=>{
-            disposed=true;unsubscribe();document.removeEventListener("visibilitychange",visible);
+            disposed=true;if(timer!==null)window.clearInterval(timer);unsubscribe();document.removeEventListener("visibilitychange",visible);
             window?.removeEventListener("focus",visible);
             pageMenu?.removeEventListener("change",visible);
         };
