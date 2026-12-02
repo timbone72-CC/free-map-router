@@ -26,6 +26,8 @@
         CANDIDATE_DATA_DISABLED: "This operation is not enabled on the candidate.",
         DRIVE_SAVE_STALE: "The shared record changed. Reload and review before saving again.",
         DRIVE_SAVE_RECOVERY_REQUIRED: "A previous save needs verification. Keep local work.",
+        SHARED_RECOVERY_REQUIRED: "A previous shared-data save needs server verification. Keep local work; do not clear it.",
+        SHARED_RECORD_CHANGED: "Shared data changed during verification. Keep local work and review before retrying.",
         BACKUP_STALE: "The backup changed. Review the latest backup before replacing it.",
         BACKUP_RECOVERY_REQUIRED: "The shared backup needs verification. Keep local work.",
         HANDOFF_PARTIAL: "The gig handoff may be saved; verify the route order before retrying.",
@@ -33,6 +35,18 @@
         HOME_BY_CONFLICT: "The route cannot meet the selected Home by time.",
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
     };
+    const offlineMessages = Object.freeze({
+        OFFLINE_LEASE_INVALID: "The offline authorization was invalid.",
+        OFFLINE_SIGNATURE_INVALID: "The offline signature could not be verified.",
+        OFFLINE_DEVICE_STORAGE_UNAVAILABLE: "This device's registration could not be read.",
+        OFFLINE_CLOCK_BEHIND: "This device's clock is behind the server. Check automatic date and time.",
+        OFFLINE_LEASE_EXPIRED: "The offline authorization has expired.",
+        OFFLINE_DEVICE_MISMATCH: "The offline authorization does not match this device.",
+        OFFLINE_STORAGE_UNAVAILABLE: "The browser could not save offline authorization.",
+        OFFLINE_SCOPE_MISMATCH: "The offline authorization does not match this workspace.",
+        OFFLINE_VERIFICATION_REQUIRED: "Offline verification failed."
+    });
+    const offlineCode = code => Object.hasOwn(offlineMessages,code) ? code : "OFFLINE_VERIFICATION_REQUIRED";
     const diagnosticCodes = new Set(["DEVICE_UNREGISTERED","DEVICE_PENDING","DEVICE_APPROVED","DEVICE_REVOKED","DEVICE_EXPIRED",
         "DEVICE_SETUP_REQUIRED","DEVICE_REQUIRED","IDENTITY_REQUIRED","SESSION_REQUIRED","REGISTERED_SIGN_IN_REQUIRED",
         "INSTALLATION_STORAGE_UNAVAILABLE","INSTALLATION_STORAGE_INVALID","AUTH_RATE_LIMITED","AUTH_UNAVAILABLE",
@@ -56,7 +70,7 @@
     function createBridge({ controller, online, leaseStore = null, managed = false, onUnavailable = () => {}, clock = Date.now } = {}) {
         let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
             renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
-        let syncScope = null, onlineVerifiedOnce = false;
+        let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null;
         const sameScope = (a,b) => a && b && ["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
         const validScope = s => s && Object.keys(s).length===4 && s.environment==="candidate" &&
             ["workspaceId","subject","deviceId"].every(k=>typeof s[k]==="string"&&s[k].length>0);
@@ -123,10 +137,12 @@
                     try {
                         offlineExpiresAt = await leaseStore.save(entry.offlineLease);
                         if (!Number.isSafeInteger(offlineExpiresAt) || offlineExpiresAt <= clock())
-                            throw Error("Offline lease expired.");
-                        if(syncScope&&!sameScope(syncScope,leaseStore.scope?.()))throw Error("Offline scope mismatch.");
+                            throw Object.assign(Error("Offline lease expired."),{code:"OFFLINE_LEASE_EXPIRED"});
+                        if(syncScope&&!sameScope(syncScope,leaseStore.scope?.()))throw Object.assign(Error("Offline scope mismatch."),{code:"OFFLINE_SCOPE_MISMATCH"});
                         offlineLeaseUnavailable = false;
-                    } catch {
+                        offlineDiagnostic = null;
+                    } catch (error) {
+                        offlineDiagnostic = offlineCode(error?.code);
                         // A verified online owner session is not an offline lease.
                         // Discard any previous lease before permitting online-only work.
                         // If removal fails, the outer failure path still blocks entry.
@@ -196,6 +212,7 @@
         return Object.freeze({ request, isConnected, subscribe(fn) { listeners.add(fn); fn(isConnected()); return () => listeners.delete(fn); },
             verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal,
             offlineLeaseUnavailable: () => offlineLeaseUnavailable,
+            offlineLeaseDiagnostic: () => offlineDiagnostic,
             sharedScope: () => canUseLocal() ? (isConnected()?syncScope:leaseStore?.scope?.()??null) : null, suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
@@ -227,7 +244,8 @@
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });
             const status = root.document.getElementById("fmrWorkspaceRouteStatus");
             const display = () => { if (status) status.textContent = bridge.isConnected() ?
-                (bridge.offlineLeaseUnavailable() ? "Connected — online work only; offline authorization unavailable." :
+                (bridge.offlineLeaseUnavailable() ? "Connected — online work only; offline authorization unavailable. " +
+                    offlineMessages[bridge.offlineLeaseDiagnostic()] + " (" + bridge.offlineLeaseDiagnostic() + ")" :
                     "Connected — routine work uses this approved device.") : "Offline — local work only."; };
             bridge.subscribe(display);
             if (leaseStore && bridge.isConnected() && !bridge.offlineLeaseUnavailable() && root.navigator.serviceWorker) {

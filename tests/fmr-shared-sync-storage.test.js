@@ -48,10 +48,12 @@ function fixture() {
             if (duringPatch) await duringPatch();
             if (failure === "before") throw Error("response unavailable");
             contents = options.body; version++;
-            if (failure === "after") throw Error("response lost");
+            if (["after","after-unverified"].includes(failure)) throw Error("response lost");
+            if (failure === "metadata-lag") return Response.json({...meta(),version:String(version-1)});
             return Response.json(meta());
         }
         assert.equal(options.method, "GET");
+        if (failure === "after-unverified" && writes > 0) throw Error("readback unavailable");
         if (u.pathname === "/drive/v3/files/" + folderId) return Response.json({ id: folderId, name: "Free Map Router",
             mimeType: "application/vnd.google-apps.folder", trashed: false });
         if (u.pathname === "/drive/v3/files") {
@@ -150,17 +152,29 @@ test("concurrent instances cannot dispatch another save or expose unverified sta
     assert.equal(f.row().pending, null);
 });
 
-test("lost response retains reservation; authorized quiescent reconciliation permits receipt replay", async () => {
+test("lost response or stale update metadata can be confirmed by one pinned exact-target read without a second PATCH", async () => {
+    for (const mode of ["after","metadata-lag"]) {
+        const f = fixture(), service = f.storage(), request = op(f.initial);
+        f.fail(mode);
+        const saved = await service.save(auth,request);
+        assert.equal(saved.receipt.revision,1);
+        assert.equal(f.row().pending,null);
+        assert.equal(f.writes(),1);
+        assert.equal((await service.save(auth,request)).replay,true);
+        assert.equal(f.writes(),1);
+    }
+});
+test("lost response and unavailable readback retain reservation; authorized quiescent reconciliation permits receipt replay", async () => {
     const f = fixture(), service = f.storage(), request = op(f.initial);
-    f.fail("after");
+    f.fail("after-unverified");
     await assert.rejects(service.save(auth, request), { code: "SHARED_RECOVERY_REQUIRED" });
     const operationId = f.row().pending.id;
     await assert.rejects(service.save(auth, request), { code: "SHARED_RECOVERY_REQUIRED" });
     await assert.rejects(service.reconcile(auth, { operationId }), { code: "SHARED_RECOVERY_REQUIRED" });
     await assert.rejects(service.reconcile(async () => ({ ...decision, recoveryAuthorized: false }),
         { operationId, confirmedQuiescent: true }), { code: "SHARED_ACCESS_DENIED" });
-    assert.deepEqual(await service.reconcile(auth, { operationId, confirmedQuiescent: true }), { saved: true });
     f.fail("");
+    assert.deepEqual(await service.reconcile(auth, { operationId, confirmedQuiescent: true }), { saved: true });
     assert.equal((await service.save(auth, request)).replay, true);
     assert.equal(f.writes(), 1);
 });

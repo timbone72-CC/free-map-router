@@ -37,3 +37,17 @@ test("offline signature tampering, time rollback and invalid duration fail close
     assert.throws(() => createOfflineLeaseSigner({ privateKey, durationMs: MAX_MS + 1 }));
     assert.throws(() => f.issue({ decision: { ...actor, role: "user", deviceId: credential.deviceId, entitlementExpiresAt: start + 120000 } }));
 });
+test("offline validation reports clock, signature, device and expiry without relaxing authorization", async () => {
+    const f = fixture(), lease = f.issue();
+    f.time(start - 1);
+    await assert.rejects(f.store.save(lease), { code:"OFFLINE_CLOCK_BEHIND" });
+    assert.equal(f.rows.has(KEY),false);
+    f.time(start);
+    await assert.rejects(f.store.save({...lease,signature:"bad"}), {code:"OFFLINE_SIGNATURE_INVALID"});
+    f.device({...credential,secret:"b".repeat(43)});
+    await assert.rejects(f.store.save(lease), {code:"OFFLINE_DEVICE_MISMATCH"});
+    f.device(credential);
+    f.time(start+120000);
+    await assert.rejects(f.store.save(lease), {code:"OFFLINE_LEASE_EXPIRED"});
+    assert.equal(f.rows.has(KEY),false);
+});

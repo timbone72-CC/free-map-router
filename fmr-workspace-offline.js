@@ -12,31 +12,41 @@
         if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value) || value.length > 8192) throw Error("Invalid offline lease.");
         return Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
     };
+    const failure = code => Object.assign(Error(code), { code });
     function clear(storage) { storage.removeItem(KEY); }
     function createLeaseStore({ storage, vault, crypto, origin, publicKey, clock = Date.now } = {}) {
         async function validate(lease) {
             const time = clock();
-            if (!exact(lease, ["payload","signature"]) || !Number.isSafeInteger(time)) throw Error("Invalid offline lease.");
-            const key = await crypto.subtle.importKey("spki", decode(publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-            if (!await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, decode(lease.signature),
-                new TextEncoder().encode(lease.payload))) throw Error("Invalid offline signature.");
-            const c = JSON.parse(new TextDecoder().decode(decode(lease.payload))), device = await vault.read();
+            if (!exact(lease, ["payload","signature"]) || !Number.isSafeInteger(time)) throw failure("OFFLINE_LEASE_INVALID");
+            try {
+                const key = await crypto.subtle.importKey("spki", decode(publicKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+                if (!await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, decode(lease.signature),
+                    new TextEncoder().encode(lease.payload))) throw Error();
+            } catch { throw failure("OFFLINE_SIGNATURE_INVALID"); }
+            let c, device;
+            try { c = JSON.parse(new TextDecoder().decode(decode(lease.payload))); }
+            catch { throw failure("OFFLINE_LEASE_INVALID"); }
+            try { device = await vault.read(); }
+            catch { throw failure("OFFLINE_DEVICE_STORAGE_UNAVAILABLE"); }
             if (!exact(c, ["schema","origin","workspaceId","subject","deviceId","deviceDigest","issuedAt","expiresAt"]) ||
                 c.schema !== 1 || c.origin !== origin || typeof c.workspaceId !== "string" || !c.workspaceId ||
                 typeof c.subject !== "string" || !c.subject || !device || c.deviceId !== device.deviceId ||
                 !Number.isSafeInteger(c.issuedAt) || !Number.isSafeInteger(c.expiresAt) ||
-                c.expiresAt <= c.issuedAt || c.expiresAt - c.issuedAt > MAX_MS || time < c.issuedAt || time >= c.expiresAt)
-                throw Error("Offline authorization expired or belongs to another device.");
+                c.expiresAt <= c.issuedAt || c.expiresAt - c.issuedAt > MAX_MS)
+                throw failure("OFFLINE_LEASE_INVALID");
+            if (time < c.issuedAt) throw failure("OFFLINE_CLOCK_BEHIND");
+            if (time >= c.expiresAt) throw failure("OFFLINE_LEASE_EXPIRED");
             const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(device.secret))),
                 x => x.toString(16).padStart(2, "0")).join("");
-            if (c.deviceDigest !== digest) throw Error("Offline device mismatch.");
+            if (c.deviceDigest !== digest) throw failure("OFFLINE_DEVICE_MISMATCH");
             return { expiresAt: c.expiresAt, time, scope: { environment: "candidate",
                 workspaceId: c.workspaceId, subject: c.subject, deviceId: c.deviceId } };
         }
         let verifiedScope = null;
         async function save(lease) {
             const result = await validate(lease);
-            storage.setItem(KEY, JSON.stringify({ lease, lastSeen: result.time }));
+            try { storage.setItem(KEY, JSON.stringify({ lease, lastSeen: result.time })); }
+            catch { throw failure("OFFLINE_STORAGE_UNAVAILABLE"); }
             verifiedScope = Object.freeze(result.scope);
             return result.expiresAt;
         }

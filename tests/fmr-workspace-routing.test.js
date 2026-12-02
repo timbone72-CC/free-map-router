@@ -282,3 +282,28 @@ test("late diagnostic after disposal cannot display or restore authority", async
     assert.deepEqual(reports,["SESSION_REQUIRED"]);
     assert.equal(bridge.canUseLocal(),false);
 });
+test("online-only bridge preserves safe offline failure code and clears it after valid authorization",async()=>{
+    let valid=false,online=true;
+    const bridge=createBridge({online:()=>online,clock:()=>1000,
+        leaseStore:{async save(){if(!valid)throw Object.assign(Error("private"),{code:"OFFLINE_CLOCK_BEHIND"});return 9000;},async read(){return 9000;},clear(){}},
+        controller:{async status(){return {connected:true,expiresAt:10000};},
+            async businessOperation(){return {authorized:true,offlineLease:{}};},dispose(){}}});
+    assert.equal(await bridge.verify(),true);
+    assert.equal(bridge.offlineLeaseDiagnostic(),"OFFLINE_CLOCK_BEHIND");
+    assert.equal(bridge.canUseLocal(),true);
+    valid=true;
+    assert.equal(await bridge.verify(),true);
+    assert.equal(bridge.offlineLeaseDiagnostic(),null);
+    online=false;
+    assert.equal(await bridge.offline(),true);
+});
+test("shared server recovery is reported as recovery rather than an unknown operation",async()=>{
+    const bridge=createBridge({online:()=>true,clock:()=>1000,
+        controller:{async status(){return {connected:true,expiresAt:10000};},async businessOperation(name){
+            if(name==="appEntry")return {authorized:true};
+            throw Object.assign(Error("private"),{code:"SHARED_RECOVERY_REQUIRED",statusCode:503});
+        },dispose(){}}});
+    assert.equal(await bridge.verify(),true);
+    await assert.rejects(bridge.request("sharedSync"),{code:"SHARED_RECOVERY_REQUIRED",message:"A previous shared-data save needs server verification. Keep local work; do not clear it."});
+    assert.equal(bridge.isConnected(),true);
+});
