@@ -23,7 +23,7 @@
     // Explicit mount only. The trusted startup composition must select
     // this panel, never enable it based on a URL flag or client role claim.
     function mountWorkspaceControls({ document, container, controller, window, onConnected = () => {}, onDisconnected = () => {},
-        resumeVerifiedIdentity = false, onSignOut = () => {} } = {}) {
+        resumeVerifiedIdentity = false, onSignOut = () => {}, onChecking = () => {} } = {}) {
         if (!document || !container || !controller || typeof window?.addEventListener !== "function")
             throw Error("Workspace controls configuration incomplete.");
         let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false, recovering = false;
@@ -67,7 +67,7 @@
             catch (e) {
                 if (e?.code === "IDENTITY_REQUIRED") say(stage === "codes"
                     ? "Google verification expired. Save your codes first, then use Refresh Google verification. Your device and passkey are retained."
-                    : "Google verification expired. Use Sign in with Google to resume this device; do not register again.");
+                    : "Google verification is required to check this registered device. Use Sign in with Google to resume; do not register again.");
                 else say(Object.hasOwn(messages, e?.code) ? messages[e.code] : "Action could not be confirmed. Check status before trying again.");
             }
             finally {
@@ -78,17 +78,18 @@
         function connected(result) {
             if (!active) return;
             stage = "connected"; clearSecrets(); render();
-            say("Connected. Normal work does not need another sign-in.");
-            onConnected(result);
+            say("Device session connected. Normal work does not need another sign-in.");
+            return onConnected(result);
         }
         async function check() {
             if (codesVisible) { say("Save and confirm your recovery codes before leaving this step."); return; }
+            onChecking();
             const result = await controller.status();
             if (!active) return;
             if (result.connected) return connected(result);
             onDisconnected();
             if (!result.installationRegistered) {
-                stage = "unregistered"; render(); say("Sign in with Google, then register this device."); return;
+                stage = "unregistered"; render(); say("This browser has no device registration. Sign in with Google, then register this device."); return;
             }
             stage = "unknown"; render();
             const inspected = await controller.inspectInstallation();
@@ -107,7 +108,7 @@
             if (stage === "approved" && resumeVerifiedIdentity) {
                 resumeVerifiedIdentity = false;
                 const connectedDevice = await controller.connectSession();
-                if (active && connectedDevice.connected) connected(connectedDevice);
+                if (active && connectedDevice.connected) await connected(connectedDevice);
             }
         }
         async function register(label) {
@@ -135,6 +136,7 @@
             if (!active) return;
             clear(actions); clear(details);
             if (stage === "connected") {
+                button(actions, "Check status", check);
                 button(actions, "Sign out", async () => {
                     onSignOut();
                     await controller.signOut();
@@ -158,7 +160,7 @@
             } else if (stage === "approved") {
                 button(actions, "Connect device", async () => {
                     const result = await controller.connectSession();
-                    if (result.connected) connected(result); else await check();
+                    if (result.connected) await connected(result); else await check();
                 });
             } else if (stage === "recovery" && !recovering) {
                 button(actions, "Recover lost owner access", async () => {
@@ -191,7 +193,7 @@
                     say("Recovery codes confirmed. Connecting this device…");
                     try {
                         const result = await controller.connectSession();
-                        if (active && result.connected) connected(result);
+                        if (active && result.connected) await connected(result);
                         else if (active) say("Recovery codes confirmed. Select Connect device to finish.");
                     } catch (e) {
                         if (active) say(e?.code === "IDENTITY_REQUIRED" ? "Recovery codes confirmed. Sign in with Google once to connect; no need to enter codes again."

@@ -33,6 +33,26 @@
         HOME_BY_CONFLICT: "The route cannot meet the selected Home by time.",
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
     };
+    const diagnosticCodes = new Set(["DEVICE_UNREGISTERED","DEVICE_PENDING","DEVICE_APPROVED","DEVICE_REVOKED","DEVICE_EXPIRED",
+        "DEVICE_SETUP_REQUIRED","DEVICE_REQUIRED","IDENTITY_REQUIRED","SESSION_REQUIRED","REGISTERED_SIGN_IN_REQUIRED",
+        "INSTALLATION_STORAGE_UNAVAILABLE","INSTALLATION_STORAGE_INVALID","AUTH_RATE_LIMITED","AUTH_UNAVAILABLE",
+        "BUSINESS_DENIED","MANAGEMENT_DENIED","ENTITLEMENT_FEATURE","ENTITLEMENT_INACTIVE","ENTITLEMENT_LIMIT",
+        "WORKSPACE_POLICY_STALE","CANDIDATE_DATA_DISABLED","OFFLINE_VERIFICATION_REQUIRED","APP_ENTRY_DENIED",
+        "APP_SCOPE_CHANGED","APP_STARTUP_UNAVAILABLE","APP_UPDATE_REQUIRED","OFFLINE_STORAGE_UNAVAILABLE"]);
+    function diagnosticCode(code) { return diagnosticCodes.has(code) ? code : "AUTH_UNAVAILABLE"; }
+    async function disconnectedCode(controller, status) {
+        if (status.installationRegistered === false) return "DEVICE_UNREGISTERED";
+        if (status.installationRegistered !== true) return "SESSION_REQUIRED";
+        if (typeof controller.inspectInstallation !== "function") return "REGISTERED_SIGN_IN_REQUIRED";
+        try {
+            const result = await controller.inspectInstallation();
+            return ({ pending: "DEVICE_PENDING", approved: "DEVICE_APPROVED", revoked: "DEVICE_REVOKED",
+                expired: "DEVICE_EXPIRED", bootstrap: "DEVICE_SETUP_REQUIRED", recovery: "DEVICE_SETUP_REQUIRED",
+                codes: "DEVICE_SETUP_REQUIRED" })[result.stage] || "AUTH_UNAVAILABLE";
+        } catch (e) {
+            return e?.code === "IDENTITY_REQUIRED" ? "REGISTERED_SIGN_IN_REQUIRED" : diagnosticCode(e?.code);
+        }
+    }
     function createBridge({ controller, online, leaseStore = null, managed = false, onUnavailable = () => {}, clock = Date.now } = {}) {
         let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
             renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
@@ -43,11 +63,12 @@
         const listeners = new Set();
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
-        function suspend() {
-            if (!active || blocked) return;
+        function suspend(code = "SESSION_REQUIRED") {
+            if (!active || blocked) return false;
             blocked = true; verified = false; offlineExpiresAt = 0; syncScope = null;
             try { leaseStore?.clear(); } catch {}
-            publish(); onUnavailable();
+            publish(); onUnavailable(diagnosticCode(code));
+            return true;
         }
         const canUseLocal = () => active && !blocked && (isConnected() || !online() && clock() < offlineExpiresAt);
         async function offline() {
@@ -56,15 +77,15 @@
             // Connectivity may have returned while an offline event was
             // queued behind a business operation. Reverify, do not revoke.
             if (online()) return verify();
-            if (!leaseStore || offlineLeaseUnavailable) { suspend(); return false; }
+            if (!leaseStore || offlineLeaseUnavailable) { suspend("OFFLINE_VERIFICATION_REQUIRED"); return false; }
             try { offlineExpiresAt = await leaseStore.read() ?? 0; } catch { offlineExpiresAt = 0; }
             if (!active || blocked) return false;
             if (online()) return verify();
-            if (!canUseLocal()) { suspend(); return false; }
+            if (!canUseLocal()) { suspend("OFFLINE_VERIFICATION_REQUIRED"); return false; }
             const leaseScope = leaseStore?.scope?.();
-            if (syncScope && !sameScope(syncScope,leaseScope)) { suspend(); return false; }
+            if (syncScope && !sameScope(syncScope,leaseScope)) { suspend("APP_SCOPE_CHANGED"); return false; }
             if (!onlineVerifiedOnce) {
-                if (managed&&!validScope(leaseScope)) { suspend(); return false; }
+                if (managed&&!validScope(leaseScope)) { suspend("APP_SCOPE_CHANGED"); return false; }
                 syncScope=managed?Object.freeze({...leaseScope}):null;
                 onlineVerifiedOnce=true;
             }
@@ -75,12 +96,27 @@
             if (!online()) return offline();
             try {
                 const status = await controller.status();
-                if (!status.connected || !Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend(); return false; }
+                if (!status.connected) {
+                    // Denial is final for this document. Conceal the app, clear
+                    // the lease and invalidate local/cloud authority BEFORE any
+                    // asynchronous inspection. Inspection can only refine text.
+                    const registered = status.installationRegistered;
+                    const inspect = registered === true && typeof controller.inspectInstallation === "function";
+                    const immediate = registered === false ? "DEVICE_UNREGISTERED" :
+                        registered === true && !inspect ? "REGISTERED_SIGN_IN_REQUIRED" : "SESSION_REQUIRED";
+                    if (!suspend(immediate)) return false;
+                    if (inspect && active) {
+                        const code = await disconnectedCode(controller, status);
+                        if (active && code !== immediate) onUnavailable(diagnosticCode(code));
+                    }
+                    return false;
+                }
+                if (!Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend("SESSION_REQUIRED"); return false; }
                 const entry = await controller.businessOperation("appEntry");
-                if (entry.authorized !== true || !active || blocked) { suspend(); return false; }
+                if (entry.authorized !== true || !active || blocked) { suspend("APP_ENTRY_DENIED"); return false; }
                 const nextScope=entry.sharedSyncScope??null;
                 if ((nextScope!==null&&!validScope(nextScope)) || (onlineVerifiedOnce&&((syncScope===null)!==(nextScope===null)||syncScope&&!sameScope(syncScope,nextScope)))) {
-                    suspend(); return false;
+                    suspend("APP_SCOPE_CHANGED"); return false;
                 }
                 syncScope=nextScope===null?null:Object.freeze({...nextScope});
                 if (leaseStore) {
@@ -96,7 +132,7 @@
                         // If removal fails, the outer failure path still blocks entry.
                         offlineExpiresAt = 0;
                         offlineLeaseUnavailable = true;
-                        leaseStore.clear();
+                        try { leaseStore.clear(); } catch { suspend("OFFLINE_STORAGE_UNAVAILABLE"); return false; }
                     }
                 }
                 if (!active || blocked) { try { leaseStore?.clear(); } catch {} return false; }
@@ -114,7 +150,7 @@
                 // Explicit server denial never falls back to offline. Only an
                 // actually offline network failure can use an existing lease.
                 if (!online() && !e?.statusCode && leaseStore) return offline();
-                suspend(); return false;
+                suspend(diagnosticCode(e?.code)); return false;
             }
         }
         function enqueue(fn) {
@@ -150,7 +186,7 @@
                 }
                 try { return await controller.businessOperation(name, input); }
                 catch (e) {
-                    if (["SESSION_REQUIRED","IDENTITY_REQUIRED","DEVICE_REQUIRED","ENTITLEMENT_INACTIVE"].includes(e?.code)) suspend();
+                    if (["SESSION_REQUIRED","IDENTITY_REQUIRED","DEVICE_REQUIRED","ENTITLEMENT_INACTIVE"].includes(e?.code)) suspend(e.code);
                     throw Object.assign(Error(Object.hasOwn(messages, e?.code) ? messages[e.code] :
                         "Operation could not be confirmed. Keep local work and verify before retrying."), { code: e?.code, statusCode: e?.statusCode });
                 }
@@ -166,9 +202,11 @@
         const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
         const worker = root.navigator.serviceWorker?.controller;
         const workerUrl = origin + "/fmr-workspace-offline-worker.js";
+        const unavailable = code => { onUnavailable(diagnosticCode(code)); return false; };
         if (root.location.origin !== origin || root.location.pathname !== "/app" ||
-            (worker && (!publicKey || worker.scriptURL !== workerUrl)) ||
-            (!publicKey && root.navigator.onLine === false) || !root.FMRConnectionUI || !root.FMRWorkspaceBrowser) return false;
+            !root.FMRConnectionUI || !root.FMRWorkspaceBrowser) return unavailable("APP_STARTUP_UNAVAILABLE");
+        if (worker && (!publicKey || worker.scriptURL !== workerUrl)) return unavailable("APP_UPDATE_REQUIRED");
+        if (!publicKey && root.navigator.onLine === false) return unavailable("OFFLINE_VERIFICATION_REQUIRED");
         let controller, bridge;
         try {
             const api = root.FMRWorkspaceBrowser, adapters = root.FMRConnectionUI;
@@ -207,7 +245,7 @@
                 if (root.document.visibilityState === "visible") void bridge.verify();
             });
             return true;
-        } catch { if (bridge) bridge.dispose(); else controller?.dispose(); return false; }
+        } catch (e) { if (bridge) bridge.dispose(); else controller?.dispose(); return unavailable(e?.code || "APP_STARTUP_UNAVAILABLE"); }
     }
-    return Object.freeze({ prepare, createBridge });
+    return Object.freeze({ prepare, createBridge, disconnectedCode });
 });

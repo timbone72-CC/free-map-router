@@ -59,7 +59,7 @@ function createWorkspaceApplication({ auth, environment = "candidate", routing =
             let content = await readAsset(asset[0]);
             if (routing && accountEntry) content = Buffer.from(content.toString("utf8").replace(
                 '<p id="workspaceRoutingNotice">Route and shared-record operations are not enabled on this candidate account entry yet.</p>',
-                '<p><a href="/app">Open Field Route Navigator</a></p>'));
+                '<p><a id="workspaceOpenApp" href="/app" hidden>Open Field Route Navigator</a></p>'));
             return respond(response, 200, content, asset[1], request.method === "HEAD");
         }
         catch { return respond(response, 503, { ok: false, code: "AUTH_UNAVAILABLE" }); }

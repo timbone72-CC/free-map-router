@@ -74,3 +74,11 @@ test("confirmed codes are not requested again if session connection fails", asyn
     assert.equal(f.button("Confirm saved codes"), undefined);
     assert.match(f.container.querySelectorAll("p")[0].textContent, /Recovery codes confirmed/);
 });
+
+test("account reports missing registration instead of a generic sign-in failure", async () => {
+    const f = fixture({status:async()=>({connected:false,installationRegistered:false}),dispose(){}});
+    await f.mount.ready;
+    assert.match(f.container.querySelectorAll("p")[0].textContent,/no device registration/);
+    assert.ok(f.button("Register device"));
+    assert.equal(f.button("Connect device"),undefined);
+});

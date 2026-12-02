@@ -41,6 +41,41 @@
             failed(error);
         }
     }
+    function workspaceDiagnostic(code) {
+        const account = (message, action) => ({ message, action, account: true });
+        const retry = message => ({ message, action: "Retry verification", account: false });
+        const rows = {
+            DEVICE_UNREGISTERED: account("This browser has no device registration. Sign in and register this device.", "Register device"),
+            DEVICE_PENDING: account("Device registration is waiting for administrator approval.", "Check approval"),
+            DEVICE_APPROVED: account("Device approved. Connect this device to continue.", "Connect device"),
+            DEVICE_REVOKED: account("Device access was revoked. Contact your administrator.", "View workspace account"),
+            DEVICE_EXPIRED: account("Device registration expired. Contact your administrator.", "View workspace account"),
+            DEVICE_SETUP_REQUIRED: account("Device setup is incomplete. Finish setup in the workspace.", "Continue setup"),
+            DEVICE_REQUIRED: account("The device credential was not accepted. Check device status before registering again.", "Check device status"),
+            REGISTERED_SIGN_IN_REQUIRED: account("This browser has a device registration. Google verification is required to check its current status.", "Sign in to check device"),
+            IDENTITY_REQUIRED: account("Google verification is required.", "Sign in"),
+            SESSION_REQUIRED: account("The workspace session is no longer verified.", "Reconnect device"),
+            APP_UPDATE_REQUIRED: account("An older app version is preventing verification. Open the workspace to update.", "Open workspace account"),
+            INSTALLATION_STORAGE_UNAVAILABLE: retry("Browser device storage is unavailable. Do not register again or clear site data."),
+            INSTALLATION_STORAGE_INVALID: retry("The stored device credential is invalid. Contact your administrator before registering again."),
+            OFFLINE_VERIFICATION_REQUIRED: retry("Offline access is unavailable. Connect to the internet to verify this device."),
+            OFFLINE_STORAGE_UNAVAILABLE: retry("Offline authorization storage could not be verified."),
+            AUTH_RATE_LIMITED: retry("Too many verification requests. Try again later."),
+            BUSINESS_DENIED: retry("The workspace denied routing access. Check permissions with your administrator."),
+            MANAGEMENT_DENIED: retry("The workspace denied this operation."),
+            ENTITLEMENT_FEATURE: retry("Routing or required workspace access is not enabled."),
+            ENTITLEMENT_INACTIVE: retry("Workspace access is inactive. Contact your administrator."),
+            ENTITLEMENT_LIMIT: retry("The workspace has reached an access limit. Contact your administrator."),
+            WORKSPACE_POLICY_STALE: retry("Workspace permissions changed. Verify again."),
+            CANDIDATE_DATA_DISABLED: retry("Routing access is not enabled in this environment."),
+            APP_ENTRY_DENIED: retry("The server did not authorize entry to FNR."),
+            APP_SCOPE_CHANGED: retry("Workspace access changed. Reload to verify the current workspace."),
+            APP_STARTUP_UNAVAILABLE: retry("The application could not initialize its secure connection."),
+            AUTH_UNAVAILABLE: retry("Device verification could not be completed. Try again.")
+        };
+        const key = Object.hasOwn(rows, code) ? code : "AUTH_UNAVAILABLE";
+        return { ...rows[key], code: key };
+    }
     function mount(root) {
         const doc = root.document;
         const panel = doc.getElementById("fmrStartupPanel");
@@ -242,14 +277,19 @@
             if (root.location.pathname === "/app" && !workspaceRouting) {
                 conceal(); blocked("Workspace startup is unavailable. Saved work was not changed."); return;
             }
-            if (workspaceRouting && !await workspaceRouting.prepare(root, () => {
-                workspaceBlocked = true;
-                conceal(); blocked("Workspace connection is no longer verified. Saved work is kept. Open the account page to reconnect.");
-                retry.textContent = "Open workspace account"; retry.onclick = () => root.location.assign("/");
-            })) {
-                conceal(); blocked("Verify your owner device online before opening saved work.");
-                retry.textContent = "Open workspace account"; retry.onclick = () => root.location.assign("/");
-                return;
+            if (workspaceRouting) {
+                let diagnosed = false;
+                const report = code => {
+                    diagnosed = true; workspaceBlocked = true; conceal();
+                    const result = workspaceDiagnostic(code);
+                    blocked(result.message + " Saved work is kept. (" + result.code + ")");
+                    retry.textContent = result.action;
+                    retry.onclick = result.account ? () => root.location.assign("/") : () => root.location.reload();
+                };
+                if (!await workspaceRouting.prepare(root, report)) {
+                    if (!diagnosed) report("APP_STARTUP_UNAVAILABLE");
+                    return;
+                }
             }
             await action();
         }
@@ -269,5 +309,5 @@
             blocked("Browser storage is unavailable. Do not clear it. Retry after allowing browser storage.");
         }
     }
-    return Object.freeze({ LOCK, MARKER, RECOVERY_HASH, DEPENDENCIES, coordinate, mount });
+    return Object.freeze({ LOCK, MARKER, RECOVERY_HASH, DEPENDENCIES, coordinate, workspaceDiagnostic, mount });
 });
