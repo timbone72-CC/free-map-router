@@ -53,3 +53,27 @@ test("uncontrolled hard-reload detects old root worker and retires only after ex
     confirmed = true; await clicked();
     assert.equal(removed, 1); assert.deepEqual(f.calls, ["/?update=1#workspace-identity=VERIFIED"]);
 });
+
+test("account link is hidden until server routing access is verified and hides again on recheck", async () => {
+    const f = fixture();
+    f.nodes.workspaceOpenApp = {hidden:false};
+    let allowed = false, calls = 0;
+    const factory = f.root.FMRWorkspaceBrowser.createWorkspaceBrowserAuth;
+    f.root.FMRWorkspaceBrowser.createWorkspaceBrowserAuth = () => {
+        const controller = factory();
+        controller.businessOperation = async name => { assert.equal(name,"appEntry"); calls++; return {authorized:allowed}; };
+        return controller;
+    };
+    await mount(f.root);
+    assert.equal(f.nodes.workspaceOpenApp.hidden,true);
+    await f.root.options.onConnected();
+    assert.equal(f.nodes.workspaceOpenApp.hidden,true);
+    assert.match(f.nodes.workspaceStartupStatus.textContent,/APP_ENTRY_DENIED/);
+    allowed=true;
+    await f.root.options.onConnected();
+    assert.equal(f.nodes.workspaceOpenApp.hidden,false);
+    assert.match(f.nodes.workspaceStartupStatus.textContent,/routing access verified/);
+    f.root.options.onChecking();
+    assert.equal(f.nodes.workspaceOpenApp.hidden,true);
+    assert.equal(calls,2);
+});
