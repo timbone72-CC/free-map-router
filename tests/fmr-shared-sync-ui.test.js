@@ -17,14 +17,14 @@ function fixture({initial=false,conflicts=[],routeBlocked=false,cancelClear=fals
         reviewPending:async()=>({entries:[],resolvable:false}),dispose(){calls.push("dispose");}};
     const root={localStorage:storage,document:doc,navigator:{locks:{}},crypto:{},indexedDB:{},confirm:()=>true,
         FMRRouteConnection:{isConnected:()=>connected,canUseLocal:()=>true,sharedScope:()=>currentScope,request(){}},
-        FMRSharedAddressControls:{local:{},getProjectionBlock:()=>({reason:"Protected route assignments",addresses:["100 Test St"],canClearPlan:true}),openSyncReview(){calls.push("review");},clearEntireLocalPlan(){if(cancelClear)return false;paused=false;calls.push("clear");return true;},bind(){calls.push("bind");},refreshCorrections:async()=>true},
+        FMRSharedAddressControls:{local:{},getProjectionBlock:()=>({reason:"Protected route assignments",addresses:["100 Test St"],canClearPlan:true}),openSyncReview(){calls.push("review");},clearEntireLocalPlan(){if(cancelClear)return false;paused=false;calls.push("clear");return true;},bind(bound){root.boundController=bound;calls.push("bind");},refreshCorrections:async()=>true},
         FMRSharedAddressSync:{createController:()=>controller},FMRDeviceRecovery:recovery,
         FMRConnectionUI:{createCorrectionQueue:()=>({})},FMRAddressCorrections:{parseCorrectionRecord(){}},FMRPermanentRecords:{},
         FMRSharedSyncQueue:{createIndexedDBStore:()=>({}),attachLifecycle({queue}){calls.push("lifecycle");if(routeBlocked)void queue.resume();return()=>calls.push("stop");}},
         FMRManualGigs:{reviewSharedLibrary:async()=>({local:{properties:[]},remote:{record:{properties:[]}},conflicts:[],differences:[]}),
             adoptReviewedLibrary:async()=>calls.push("library"),syncManualWork:async()=>({saved:true})},
         addEventListener(k,f){events.push([k,f]);}};
-    return {root,storage,nodes,calls,online:v=>{connected=v;},scope:v=>{currentScope=v;},
+    return {root,storage,nodes,calls,controller,online:v=>{connected=v;},scope:v=>{currentScope=v;},
         blocked:msg=>calls.push("blocked:"+msg),opened:()=>calls.push("opened")};
 }
 test("workspace startup binds existing shared controller and never silently reverts a managed device",async()=>{
@@ -58,7 +58,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.2":"?v=1.0.0");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
@@ -83,4 +83,23 @@ test("route pause identifies affected addresses and offers confirmed local clear
         assert.equal(f.calls.includes("clear"),!cancelClear);
         assert.equal(resolve.hidden,!cancelClear);
     }
+});
+
+test("workbook preflight returns actual synchronization status and post-import retry waits for a fresh pass",async()=>{
+    const f=fixture({initial:true});
+    let release,passes=0;
+    f.controller.resume=async()=>{
+        passes++;
+        if(passes===1)return new Promise(resolve=>{release=resolve;});
+        return {pending:0,paused:false};
+    };
+    await ui.mount(f.root,f);
+    const first=f.root.boundController.resume();
+    const after=f.root.boundController.resumeAfterImport();
+    assert.equal(passes,1);
+    release({pending:0,paused:true,code:"SYNC_ROUTE_REVIEW"});
+    assert.equal((await first).paused,true);
+    assert.equal((await after).paused,false);
+    assert.equal(passes,2);
+    assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
 });
