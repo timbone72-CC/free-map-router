@@ -147,3 +147,20 @@ test("normal startup registers offline shell online without blocking saved work 
         assert.deepEqual(replacements, online ? [[null, "", "/"]] : []);
     }
 });
+
+test("workspace startup diagnostics give registration actions and keep non-registration failures on retry", () => {
+    const { workspaceDiagnostic } = require("../fmr-startup.js");
+    for (const [code, action] of [["DEVICE_UNREGISTERED","Register device"],["DEVICE_PENDING","Check approval"],
+        ["DEVICE_APPROVED","Connect device"],["DEVICE_REVOKED","View workspace account"]]) {
+        const result = workspaceDiagnostic(code);
+        assert.equal(result.action,action);
+        assert.equal(result.account,true);
+        assert.equal(result.code,code);
+    }
+    for (const code of ["BUSINESS_DENIED","APP_STARTUP_UNAVAILABLE","OFFLINE_VERIFICATION_REQUIRED","private-token"]) {
+        const result = workspaceDiagnostic(code);
+        assert.equal(result.account,false);
+        assert.equal(result.action,"Retry verification");
+        assert.equal(result.code,code==="private-token"?"AUTH_UNAVAILABLE":code);
+    }
+});
