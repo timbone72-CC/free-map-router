@@ -1,0 +1,223 @@
+(function attach(root, factory) {
+    "use strict";
+    const api = factory();
+    if (typeof module === "object" && module.exports) module.exports = api;
+    else root.FMRSharedSyncQueue = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function build() {
+    "use strict";
+    const DB = "fmr-shared-sync-v1", STORE = "pending";
+    const MAX_ENTRIES = 100, MAX_BYTES = 8 * 1024 * 1024;
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    const HASH = /^[0-9a-f]{64}$/;
+    const ID = /^[A-Za-z0-9_-]{1,128}$/;
+    const exact = (v, keys) => v && typeof v === "object" && !Array.isArray(v) &&
+        Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k));
+    const fail = code => Object.assign(Error(code), { code });
+    const clone = v => JSON.parse(JSON.stringify(v));
+    const bytes = v => new TextEncoder().encode(JSON.stringify(v)).length;
+    const revision = v => Number.isSafeInteger(v) && v >= 0;
+    const safeId = v => typeof v === "string" && ID.test(v) &&
+        !Object.hasOwn(Object.prototype,v) && v !== "prototype";
+    const canonical = v => Array.isArray(v) ? v.map(canonical) :
+        v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map(k => [k,canonical(v[k])])) : v;
+    function scopeKey(scope) {
+        if (!exact(scope,["environment","workspaceId","subject","deviceId"]) ||
+            scope.environment !== "candidate" || !safeId(scope.workspaceId) ||
+            !safeId(scope.subject) || typeof scope.deviceId !== "string" || !UUID.test(scope.deviceId))
+            throw fail("SYNC_SCOPE_INVALID");
+        return JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
+    }
+    const fields=["identity","pin","label","source","notes"];
+    const text=v=>typeof v==="string";
+    const identity=v=>exact(v,["address","addressAliases"]) && text(v.address) &&
+        Array.isArray(v.addressAliases) && v.addressAliases.every(text);
+    const pin=v=>exact(v,["latitude","longitude","placeId","pinStatus"]) &&
+        (v.latitude===null && v.longitude===null || Number.isFinite(v.latitude) && Number.isFinite(v.longitude)) &&
+        text(v.placeId) && ["unverified","geocoded","manual"].includes(v.pinStatus);
+    const validField=(f,v)=>f==="identity"?identity(v):f==="pin"?pin(v):text(v);
+    const proofToken=v=>typeof v==="string" && HASH.test(v);
+    function validChange(c,p) {
+        if(c.kind==="create") return exact(c,["kind","localId",...fields]) && safeId(c.localId) &&
+            fields.every(f=>validField(f,c[f])) && exact(p,[]);
+        if(c.kind==="private") return exact(c,["kind","field","baseFieldRevision","value"]) &&
+            c.field==="home" && revision(c.baseFieldRevision) &&
+            (c.value===null || exact(c.value,["identity","pin"]) && identity(c.value.identity) && pin(c.value.pin)) &&
+            exact(p,["home"]) && proofToken(p.home);
+        if(c.kind==="edit") {
+            if(!exact(c,["kind","id","generation","fields"]) || !safeId(c.id) ||
+                !revision(c.generation) || c.generation===0 || !c.fields || typeof c.fields!=="object" ||
+                Array.isArray(c.fields)) return false;
+            const names=Object.keys(c.fields);
+            return names.length>0 && names.every(f=>fields.includes(f) &&
+                exact(c.fields[f],["baseFieldRevision","value"]) && revision(c.fields[f].baseFieldRevision) &&
+                validField(f,c.fields[f].value)) && exact(p,names) && names.every(f=>proofToken(p[f]));
+        }
+        return false;
+    }
+    function validateEnvelope(e) {
+        const o = e?.operation, p = e?.proof;
+        if (!exact(e,["operation","proof"]) || !exact(o,["schemaVersion","epoch","operationId","baseRevision","changes"]) ||
+            o.schemaVersion !== 1 || typeof o.epoch !== "string" || !UUID.test(o.epoch) ||
+            typeof o.operationId !== "string" || !UUID.test(o.operationId) || !revision(o.baseRevision) ||
+            !Array.isArray(o.changes) || !o.changes.length || o.changes.length > 100 ||
+            o.changes.some(c => !["create","edit","private"].includes(c?.kind)) ||
+            !exact(p,["root","changes"]) || typeof p.root !== "string" || !HASH.test(p.root) ||
+            !Array.isArray(p.changes) || p.changes.length !== o.changes.length ||
+            !o.changes.every((c,i)=>validChange(c,p.changes[i])) ||
+            bytes(o) > 65536 || bytes(e) > 131072) throw fail("SYNC_OPERATION_INVALID");
+    }
+    async function digest(crypto, op) {
+        const value = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(op))));
+        return Array.from(new Uint8Array(value),b=>b.toString(16).padStart(2,"0")).join("");
+    }
+    function validReceipt(r, entry) {
+        const keys = ["requestDigest","revision","outcome",...(r && Object.hasOwn(r,"idRemap")?["idRemap"]:[])];
+        if (!exact(r,keys) || r.requestDigest !== entry.digest || !revision(r.revision) ||
+            r.revision < entry.envelope.operation.baseRevision ||
+            !["applied","unchanged"].includes(r.outcome)) return false;
+        const creates = entry.envelope.operation.changes.filter(c=>c.kind==="create").map(c=>c.localId);
+        return creates.length ? new Set(creates).size === creates.length &&
+            exact(r.idRemap,creates) && Object.values(r.idRemap).every(safeId) : !Object.hasOwn(r,"idRemap");
+    }
+    // Separate origin-local business queue. Never include session/device secrets.
+    // The caller serializes read/replace under one origin-wide Web Lock.
+    function createIndexedDBStore(indexedDB) {
+        if (typeof indexedDB?.open !== "function") throw fail("SYNC_STORAGE_UNAVAILABLE");
+        let opening;
+        function open() {
+            if (!opening) opening = new Promise((resolve,reject)=>{
+                const req=indexedDB.open(DB,1);
+                req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);};
+                req.onerror=req.onblocked=()=>reject(fail("SYNC_STORAGE_UNAVAILABLE"));
+                req.onsuccess=()=>{const db=req.result; db.onversionchange=()=>{db.close();opening=null;}; resolve(db);};
+            }).catch(e=>{opening=null;throw e;});
+            return opening;
+        }
+        async function run(mode, action) {
+            const db=await open();
+            return new Promise((resolve,reject)=>{
+                try {
+                    const tx=db.transaction(STORE,mode), req=action(tx.objectStore(STORE));
+                    tx.oncomplete=()=>resolve(req.result);
+                    tx.onerror=tx.onabort=()=>reject(fail("SYNC_STORAGE_UNAVAILABLE"));
+                } catch {reject(fail("SYNC_STORAGE_UNAVAILABLE"));}
+            });
+        }
+        return Object.freeze({read:async key=>(await run("readonly",s=>s.get(key)))??null,
+            replace:(key,value)=>run("readwrite",s=>s.put(value,key))});
+    }
+    function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,onState=()=>{}}={}) {
+        const key=scopeKey(scope), lockName="fnr-shared-sync:"+key;
+        if (typeof store?.read!=="function" || typeof store?.replace!=="function" ||
+            typeof locks?.request!=="function" || typeof crypto?.subtle?.digest!=="function" ||
+            [canUseLocal,isConnected,request,applyIntent,applyReceipt,onState].some(f=>typeof f!=="function"))
+            throw fail("SYNC_CONFIGURATION_INVALID");
+        let disposed=false, running=null;
+        const locked=fn=>locks.request(lockName,{mode:"exclusive"},fn);
+        const local=()=>{if(disposed || canUseLocal()!==true) throw fail("SYNC_LOCAL_DENIED");};
+        const emit=(status,count,code)=>{try{onState({status,count,...(code?{code}:{})});}catch{}};
+        async function read() {
+            const q=await store.read(key);
+            if(q===null) return {version:1,scope:key,entries:[]};
+            if(!exact(q,["version","scope","entries"]) || q.version!==1 || q.scope!==key ||
+                !Array.isArray(q.entries) || q.entries.length>MAX_ENTRIES || bytes(q)>MAX_BYTES)
+                throw fail("SYNC_STORAGE_INVALID");
+            const seen=new Set();
+            for(const e of q.entries) {
+                if(!exact(e,["envelope","digest","receipt","intentApplied"]) || typeof e.digest!=="string" || !HASH.test(e.digest) || typeof e.intentApplied!=="boolean" || (e.receipt!==null && !e.intentApplied)) throw fail("SYNC_STORAGE_INVALID");
+                validateEnvelope(e.envelope);
+                const id=e.envelope.operation.operationId;
+                if(seen.has(id) || await digest(crypto,e.envelope.operation)!==e.digest ||
+                    (e.receipt!==null && !validReceipt(e.receipt,e))) throw fail("SYNC_STORAGE_INVALID");
+                seen.add(id);
+            }
+            return q;
+        }
+        async function persist(q) {
+            if(q.entries.length>MAX_ENTRIES || bytes(q)>MAX_BYTES) throw fail("SYNC_QUEUE_FULL");
+            await store.replace(key,clone(q));
+        }
+        async function ensureIntent(q,e) {
+            if(e.intentApplied) return;
+            local();
+            if(await applyIntent(clone(e.envelope))!==true) throw fail("SYNC_LOCAL_INTENT_REQUIRED");
+            e.intentApplied=true;
+            await persist(q);
+        }
+        async function enqueue(envelope) {
+            local(); const input=clone(envelope);validateEnvelope(input);
+            const hash=await digest(crypto,input.operation);
+            const count=await locked(async()=>{
+                local();const q=await read();
+                const existing=q.entries.find(e=>e.envelope.operation.operationId===input.operation.operationId);
+                if(existing) {
+                    if(existing.digest!==hash || JSON.stringify(canonical(existing.envelope))!==JSON.stringify(canonical(input)))
+                        throw fail("SYNC_OPERATION_ID_REUSED");
+                    await ensureIntent(q,existing);
+                    return q.entries.length;
+                }
+                const entry={envelope:input,digest:hash,receipt:null,intentApplied:false};
+                q.entries.push(entry);
+                await persist(q);
+                await ensureIntent(q,entry);
+                return q.entries.length;
+            });
+            emit("pending",count);
+            // Local intent is committed under the same queue lock before dispatch.
+            return count;
+        }
+        function resume() {
+            if(running) return running;
+            running=locked(async()=>{
+                local();const q=await read();
+                // At most the entries present at invocation, no spin or timer.
+                while(q.entries.length && !disposed && canUseLocal()===true) {
+                    const e=q.entries[0];
+                    try {
+                        await ensureIntent(q,e);
+                        if(disposed || isConnected()!==true || canUseLocal()!==true) break;
+                        if(!e.receipt) {
+                            const result=await request("sharedSync",clone(e.envelope));
+                            if(!exact(result,["receipt","replay"]) || typeof result.replay!=="boolean" ||
+                                !validReceipt(result.receipt,e)) throw fail("SYNC_RECEIPT_INVALID");
+                            e.receipt=clone(result.receipt);
+                            await persist(q);
+                        }
+                        if(disposed || canUseLocal()!==true || isConnected()!==true) break;
+                        // Must be idempotent after crash between application and
+                        // removal; true only after all local remaps are durable.
+                        if(await applyReceipt(clone(e.envelope),clone(e.receipt))!==true)
+                            throw fail("SYNC_LOCAL_APPLY_REQUIRED");
+                        q.entries.shift(); await persist(q);
+                    } catch(e) {
+                        emit("paused",q.entries.length,e?.code||"SYNC_UNCONFIRMED");
+                        return {pending:q.entries.length,paused:true,code:e?.code||"SYNC_UNCONFIRMED"};
+                    }
+                }
+                emit(q.entries.length?"pending":"idle",q.entries.length);
+                return {pending:q.entries.length,paused:false};
+            }).finally(()=>{running=null;});
+            return running;
+        }
+        const inspect=()=>locked(async()=>{local();return clone((await read()).entries);});
+        return Object.freeze({enqueue,resume,inspect,dispose(){disposed=true;}});
+    }
+    // Reuse established connection notifications, startup and foreground event.
+    // No polling. Caller mounts only after authorized scope and local state load.
+    function attachLifecycle({queue,connection,document,onError=()=>{}}={}) {
+        if(typeof queue?.resume!=="function" || typeof connection?.subscribe!=="function" ||
+            typeof connection?.isConnected!=="function" || !document?.addEventListener) throw fail("SYNC_CONFIGURATION_INVALID");
+        let disposed=false, pending=false;
+        const resume=()=>{
+            if(disposed || pending || !connection.isConnected()) return;
+            pending=true;
+            Promise.resolve().then(()=>queue.resume()).catch(e=>{try{onError(e);}catch{}}).finally(()=>{pending=false;});
+        };
+        const unsubscribe=connection.subscribe(connected=>{if(connected) resume();});
+        const visible=()=>{if(document.visibilityState==="visible") resume();};
+        document.addEventListener("visibilitychange",visible);
+        resume();
+        return ()=>{disposed=true;unsubscribe();document.removeEventListener("visibilitychange",visible);};
+    }
+    return Object.freeze({createIndexedDBStore,createQueue,attachLifecycle});
+});

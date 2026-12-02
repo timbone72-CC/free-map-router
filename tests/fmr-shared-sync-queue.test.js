@@ -1,0 +1,94 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {webcrypto,randomUUID}=require("node:crypto");
+const {createQueue,attachLifecycle}=require("../fmr-shared-sync-queue.js");
+const {createRecord,applyOperation}=require("../fmr-shared-sync.js");
+const {createSharedSyncProof}=require("../fmr-shared-sync-proof.js");
+const scope={environment:"candidate",workspaceId:"first",subject:"owner",deviceId:randomUUID()};
+const proof=createSharedSyncProof({workspaceId:scope.workspaceId,subject:scope.subject,fileId:"file",key:"a".repeat(64)});
+function fixture(){
+    const rows=new Map(), calls=[], intents=[], applied=[];
+    let tail=Promise.resolve(), online=false, allowed=true, lose=false, bad=false, localFail=false,intentFail=false,storageFail=false;
+    let record=createRecord(scope);
+    const store={async read(k){return structuredClone(rows.get(k)??null);},
+        async replace(k,v){if(storageFail) throw Error("disk full");rows.set(k,structuredClone(v));}};
+    const locks={request(_name,_opts,fn){const task=tail.catch(()=>{}).then(fn);tail=task;return task;}};
+    const request=async(kind,e)=>{
+        assert.equal(kind,"sharedSync"); calls.push(structuredClone(e));
+        proof.verify(e.operation,e.proof,scope.deviceId);
+        const result=applyOperation(record,e.operation,{...scope,authorize:()=>true,canDelete:()=>true});
+        record=result.record;
+        if(lose) throw Error("network lost");
+        return {receipt:bad?{...result.receipt,requestDigest:"b".repeat(64)}:result.receipt,replay:result.replay};
+    };
+    const queue=(override={})=>createQueue({scope,store,locks,crypto:webcrypto,canUseLocal:()=>allowed,isConnected:()=>online,request,
+        applyIntent:async e=>{intents.push(e.operation.operationId);return !intentFail;},
+        applyReceipt:async(e,r)=>{applied.push({id:e.operation.operationId,receipt:r});return !localFail;},...override});
+    const envelope=(address="1 Example St")=>({operation:{schemaVersion:1,epoch:record.epoch,operationId:randomUUID(),
+        baseRevision:record.revision,changes:[{kind:"create",localId:randomUUID(),identity:{address,addressAliases:[]},
+            pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},label:"",source:"",notes:""}]},
+        proof:{root:proof.issue(record,scope.deviceId).root,changes:[{}]}});
+    return {queue,envelope,calls,intents,applied,rows,record:()=>record,online:v=>{online=v;},allowed:v=>{allowed=v;},
+        lose:v=>{lose=v;},bad:v=>{bad=v;},localFail:v=>{localFail=v;},intentFail:v=>{intentFail=v;},storageFail:v=>{storageFail=v;}};
+}
+test("offline intent persists, survives reconstruction and sends exact original operation on reconnect",async()=>{
+    const f=fixture(),q=f.queue(),e=f.envelope();
+    await q.enqueue(e); assert.equal(f.intents.length,1); assert.equal((await q.resume()).pending,1);
+    assert.equal(f.calls.length,0);q.dispose();
+    f.online(true);const next=f.queue();assert.equal((await next.resume()).pending,0);
+    assert.deepEqual(f.calls,[e]);assert.equal(f.applied.length,1);
+    assert.equal(Object.keys(f.record().stops).length,1);
+});
+test("lost response retains original operation; retry returns receipt without duplicate records",async()=>{
+    const f=fixture(),q=f.queue(),e=f.envelope();await q.enqueue(e);f.online(true);f.lose(true);
+    assert.equal((await q.resume()).paused,true);assert.equal((await q.inspect()).length,1);
+    f.lose(false);assert.equal((await f.queue().resume()).pending,0);
+    assert.deepEqual(f.calls,[e,e]);assert.equal(Object.keys(f.record().stops).length,1);
+});
+test("verified receipt survives local apply failure and is not sent again",async()=>{
+    const f=fixture(),q=f.queue();await q.enqueue(f.envelope());f.online(true);f.localFail(true);
+    assert.equal((await q.resume()).code,"SYNC_LOCAL_APPLY_REQUIRED");
+    assert.ok((await q.inspect())[0].receipt);f.localFail(false);
+    assert.equal((await f.queue().resume()).pending,0);assert.equal(f.calls.length,1);
+});
+test("failed local intent cannot dispatch; recovery retries exact durable intent",async()=>{
+    const f=fixture(),q=f.queue(),e=f.envelope();f.intentFail(true);
+    await assert.rejects(q.enqueue(e),{code:"SYNC_LOCAL_INTENT_REQUIRED"});
+    f.online(true);assert.equal((await q.resume()).paused,true);assert.equal(f.calls.length,0);
+    f.intentFail(false);assert.equal((await f.queue().resume()).pending,0);assert.deepEqual(f.calls,[e]);
+});
+test("scope isolation, invalid receipt, revoked local authority and storage failure preserve pending data",async()=>{
+    const f=fixture(),q=f.queue(),e=f.envelope();await q.enqueue(e);
+    const other=f.queue({scope:{...scope,deviceId:randomUUID()}});
+    assert.deepEqual(await other.inspect(),[]);
+    f.online(true);f.bad(true);assert.equal((await q.resume()).code,"SYNC_RECEIPT_INVALID");
+    assert.equal((await q.inspect())[0].receipt,null);
+    f.allowed(false);await assert.rejects(q.resume(),{code:"SYNC_LOCAL_DENIED"});
+    f.allowed(true);f.storageFail(true);await assert.rejects(q.enqueue(f.envelope("2 Example St")));
+    assert.equal((await q.inspect()).length,1);
+});
+test("concurrent queue instances serialize and duplicate enqueue preserves exact original request",async()=>{
+    const f=fixture(),a=f.queue(),b=f.queue(),e=f.envelope();
+    await Promise.all([a.enqueue(e),b.enqueue(e)]);assert.equal((await a.inspect()).length,1);
+    const changed=structuredClone(e);changed.operation.changes[0].notes="other";
+    await assert.rejects(b.enqueue(changed),{code:"SYNC_OPERATION_ID_REUSED"});
+    f.online(true);await Promise.all([a.resume(),b.resume()]);assert.equal(f.calls.length,1);
+});
+test("lifecycle coalesces connection and foreground events and stops after disposal",async()=>{
+    let connected=false,subscriber,visible,resumes=0,unsubscribed=false;
+    const document={visibilityState:"visible",addEventListener(_k,fn){visible=fn;},removeEventListener(){visible=null;}};
+    const stop=attachLifecycle({queue:{async resume(){resumes++;}},connection:{isConnected:()=>connected,
+        subscribe(fn){subscriber=fn;fn(connected);return()=>{unsubscribed=true;};}},document});
+    assert.equal(resumes,0);connected=true;subscriber(true);visible();subscriber(true);
+    await new Promise(setImmediate);assert.equal(resumes,1);stop();subscriber(true);
+    await new Promise(setImmediate);assert.equal(resumes,1);assert.equal(unsubscribed,true);
+});
+test("queue rejects unknown fields, credentials, and unsupported deletion before local persistence",async()=>{
+    const f=fixture(),q=f.queue();
+    const a=f.envelope();a.operation.changes[0].deviceSecret="fixture";
+    await assert.rejects(q.enqueue(a),{code:"SYNC_OPERATION_INVALID"});
+    const b=f.envelope();b.operation.changes[0].kind="delete";
+    await assert.rejects(q.enqueue(b),{code:"SYNC_OPERATION_INVALID"});
+    assert.deepEqual(await q.inspect(),[]);assert.equal(f.intents.length,0);
+});
