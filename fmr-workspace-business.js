@@ -10,6 +10,7 @@ const { FILE_KINDS } = require("./fmr-workspace-access.js");
 const { CATEGORIES } = require("./fmr-workspace-role-policy.js");
 const { createGoogleAuthorization } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
+const { createSharedSyncService } = require("./fmr-shared-sync-http.js");
 
 class BusinessError extends Error {
     constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -24,6 +25,8 @@ const action = name => ({ action: name });
 const shared = (categories, write) => categories.flatMap(category => [{ action: "shared.read", category },
     ...(write ? [{ action: "shared.write", category }] : [])]);
 const specs = Object.freeze({
+    "GET shared-sync": { kind: "sharedSyncRead", sharedSync: true },
+    "POST shared-sync": { kind: "sharedSyncWrite", maxBytes: 128 * 1024, sharedSync: true },
     "GET app-entry": { kind: "appEntry", intents: [action("route.build"), ...shared(CATEGORIES, false)], ownerOnly: true },
     "POST optimize": { kind: "optimize", maxBytes: 256 * 1024, intents: [action("route.optimize")] },
     "GET workbook-inbox": { kind: "inbox", intents: [action("workbook.read")], files: true },
@@ -42,7 +45,7 @@ function businessSpec(path, method) {
     const key = method + " " + path.slice("/workspace-auth/business/".length);
     return Object.hasOwn(specs, key) ? specs[key] : null;
 }
-function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null } = {}) {
+function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null, sharedSync = null } = {}) {
     if (typeof workspaceId !== "string" || typeof workspaceStore?.authorizeBusiness !== "function" ||
         !operations || typeof operations !== "object" || Object.keys(operations).some(k =>
             !Object.values(specs).some(s => s.kind === k) || typeof operations[k] !== "function"))
@@ -50,10 +53,20 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
     if (Object.keys(operations).some(k => Object.values(specs).some(s => s.kind === k && s.files)) &&
         (!fileId(folderId) || !exact(pins, FILE_KINDS) || !FILE_KINDS.every(k => fileId(pins[k]) && pins[k] !== folderId) || new Set(Object.values(pins)).size !== FILE_KINDS.length ||
             typeof grant?.currentBinding !== "function" || typeof grant?.access !== "function")) throw Error("Business resource configuration incomplete.");
+    if (sharedSync !== null && typeof sharedSync.handle !== "function") throw Error("Shared sync configuration incomplete.");
     const fixedPins = pins ? Object.freeze({ ...pins }) : null;
-    async function handle(path, method, { actor, credential, input, sessionExpiresAt } = {}) {
+    async function handle(path, method, { actor, credential, input, sessionExpiresAt, revalidateSession } = {}) {
         const spec = businessSpec(path, method);
-        if (!spec || !Object.hasOwn(operations, spec.kind)) throw disabled();
+        if (!spec) throw disabled();
+        if (spec.sharedSync) {
+            if (!sharedSync) throw disabled();
+            try { return await sharedSync.handle(method, { actor, credential, input, sessionExpiresAt, revalidateSession }); }
+            catch (e) {
+                if (e instanceof DriveRecordError) throw fail(e.status,e.code,"Shared data operation could not be confirmed. Keep local work.");
+                throw e;
+            }
+        }
+        if (!Object.hasOwn(operations, spec.kind)) throw disabled();
         if (!exact(actor, ["environment", "workspaceId", "subject"]) || actor.environment !== "candidate" || actor.workspaceId !== workspaceId) throw deny();
         const authorize = async () => {
             const decision = await workspaceStore.authorizeBusiness(actor, credential, spec.intents, !!spec.ownerOnly);
@@ -130,7 +143,12 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
 }
 function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers = {}, clock = Date.now, offlineSigner = null } = {}) {
     const mode = env.FMR_WORKSPACE_BUSINESS_MODE ?? "disabled";
-    if (mode === "disabled") return null;
+    const syncMode = env.FMR_WORKSPACE_SHARED_SYNC_MODE ?? "disabled";
+    if (!["disabled","owner-sync"].includes(syncMode)) throw Error("Unknown shared synchronization mode.");
+    if (mode === "disabled") {
+        if (syncMode !== "disabled") throw Error("Shared synchronization requires candidate owner migration.");
+        return null;
+    }
     if (mode !== "owner-migration" || env.FMR_WORKSPACE_AUTH_MODE !== "candidate" || env.FMR_AUTH_MODE !== "candidate")
         throw Error("Candidate owner migration mode required.");
     const operations = {};
@@ -146,8 +164,8 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
         if (env.GOOGLE_CLOUD_PROJECT !== "free-map-router" || typeof providers.optimize !== "function") throw Error("Approved optimizer required.");
         operations.optimize = providers.optimize;
     }
-    let pins = null, folderId = null, grant = null;
-    if (modes.slice(0,5).some(([key]) => on(key))) {
+    let pins = null, folderId = null, grant = null, sharedSync = null;
+    if (modes.slice(0,5).some(([key]) => on(key)) || syncMode === "owner-sync") {
         if (env.FMR_WORKSPACE_LEGACY_RESOURCE_ISOLATION !== "confirmed") throw Error("Single-workspace resource isolation must be verified.");
         folderId = env.FMR_WORKSPACE_DRIVE_FOLDER_ID;
         pins = { corrections: env.FMR_AUTH_CORRECTIONS_FILE_ID, manualWork: env.FMR_AUTH_MANUAL_WORK_FILE_ID,
@@ -186,10 +204,17 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
             readClientSecret: () => vault.readClientSecret() });
         grant = createGrantCoordinator({ environment: "candidate", allowedEmail, vault, authorization, clock,
             store: createFirestoreGrantStore({ environment: "candidate", request }) });
+        if (syncMode === "owner-sync") {
+            if (env.FMR_AUTH_LEGACY_WRITERS_QUIESCED !== "confirmed" ||
+                env.FMR_WORKSPACE_SHARED_SYNC_ISOLATION !== "confirmed") throw Error("Shared record writer isolation required.");
+            sharedSync = createSharedSyncService({ workspaceId, subject: env.FMR_WORKSPACE_SHARED_SYNC_OWNER_SUBJECT,
+                folderId, fileId: env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID, existingFileIds: pins,
+                key: env.FMR_WORKSPACE_SHARED_SYNC_KEY, workspaceStore, grant, fetchImpl, request, clock });
+        }
     }
-    if (!Object.keys(operations).length) throw Error("At least one explicitly configured business operation required.");
+    if (!Object.keys(operations).length && !sharedSync) throw Error("At least one explicitly configured business operation required.");
     if (["owner-online","owner-offline"].includes(env.FMR_WORKSPACE_ROUTING_UI) && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
         operations.appEntry = () => ({ authorized: true });
-    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, folderId, grant, offlineSigner });
+    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, folderId, grant, offlineSigner, sharedSync });
 }
 module.exports = { businessSpec, BusinessError, createWorkspaceBusiness, createConfiguredWorkspaceBusiness };

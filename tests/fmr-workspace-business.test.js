@@ -79,3 +79,11 @@ test("candidate inbox uses the exact authorized owner token; live folder cannot 
     assert.throws(() => createWorkspaceBusiness({ workspaceId: "first", folderId: WORKBOOK_FOLDER_ID, pins,
         workspaceStore: { authorizeBusiness() {} }, operations: { inbox() {} }, grant: { currentBinding() {}, access() {} } }));
 });
+
+test("shared sync endpoint rejects dispatch unless its isolated service is explicitly configured", async () => {
+    const f = createWorkspaceBusiness({ workspaceId: "first", workspaceStore: { authorizeBusiness() {} }, operations: {} });
+    await assert.rejects(f.handle("/workspace-auth/business/shared-sync", "GET", { actor, credential }),
+        { code: "CANDIDATE_DATA_DISABLED" });
+    assert.throws(() => createConfiguredWorkspaceBusiness({ FMR_WORKSPACE_SHARED_SYNC_MODE: "owner-sync" }));
+    assert.throws(() => createConfiguredWorkspaceBusiness({ FMR_WORKSPACE_SHARED_SYNC_MODE: "unknown" }));
+});

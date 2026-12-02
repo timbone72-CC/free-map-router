@@ -20,10 +20,12 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
 
     // Binding a session does not cache an authorization. Each gate checks the
     // approved device, current license/role and globally claimed file again.
-    function bind({ actor, credential, sessionExpiresAt } = {}) {
+    function bind({ actor, credential, sessionExpiresAt, revalidateSession = null, verifyOperation = null } = {}) {
         if (actor?.environment !== "candidate" || actor.workspaceId !== workspaceId || actor.subject !== subject ||
             !nonempty(credential?.deviceId) || !nonempty(credential?.secret) ||
-            !Number.isSafeInteger(sessionExpiresAt)) throw deny();
+            !Number.isSafeInteger(sessionExpiresAt) ||
+            (revalidateSession !== null && typeof revalidateSession !== "function") ||
+            (verifyOperation !== null && typeof verifyOperation !== "function")) throw deny();
         const identity = Object.freeze({ ...actor }), device = Object.freeze({ ...credential });
         function expiry() { if (clock() >= sessionExpiresAt) throw deny(); }
         function check(d) {
@@ -34,12 +36,16 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
                 !FILE_KINDS.every(k => d.fileIds[k] === pins[k])) throw deny();
             return d;
         }
-        return async ({ action } = {}) => {
-            // Actual observed-baseline issuance and reference validation are
-            // not wired in this batch. Do not synthesize write authorization.
-            if (action !== "read") throw deny();
+        return async ({ action, operation } = {}) => {
+            if (!["read","write"].includes(action)) throw deny();
+            const write = action === "write";
+            if (write && (!verifyOperation || !revalidateSession ||
+                !Array.isArray(operation?.changes) ||
+                operation.changes.some(c => ["delete","readd"].includes(c.kind)) ||
+                verifyOperation(operation) !== true)) throw deny();
             expiry();
-            const first = check(await workspaceStore.authorizeSharedSync(identity, device, "read"));
+            if (revalidateSession && await revalidateSession() !== true) throw deny();
+            const first = check(await workspaceStore.authorizeSharedSync(identity, device, action));
             const binding = await grant.currentBinding();
             if (binding?.subject !== subject || !nonempty(binding.generation)) throw deny();
             const access = await grant.access(binding);
@@ -47,13 +53,15 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
                 !nonempty(access.accessToken)) throw deny();
             const latestBinding = await grant.currentBinding();
             if (latestBinding?.subject !== subject || latestBinding.generation !== binding.generation) throw deny();
-            const last = check(await workspaceStore.authorizeSharedSync(identity, device, "read"));
+            const last = check(await workspaceStore.authorizeSharedSync(identity, device, action));
+            if (revalidateSession && await revalidateSession() !== true) throw deny();
             expiry();
             if (first.version !== last.version) throw deny();
             return { environment: "candidate", workspaceId, subject, role: last.role,
                 deviceId: last.deviceId, fullOwnerScope: true, folderId, fileId,
                 grantSubject: subject, policyVersion: last.version,
-                grantGeneration: binding.generation, accessToken: access.accessToken };
+                grantGeneration: binding.generation, accessToken: access.accessToken,
+                ...(write ? { observedBasesVerified: true } : {}) };
         };
     }
     return Object.freeze({ bind });
