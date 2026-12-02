@@ -7,7 +7,7 @@ const { ORIGINS } = require("./fmr-google-authorization.js");
 
 // Exact public assets only. Never resolve a request path against the repository.
 const PUBLIC_FILES = Object.freeze([
-    "index.html", "manifest.webmanifest", "icons/frn-icon.svg", "about.html", "privacy.html", "terms.html", "styles.css",
+    "index.html", "manifest.webmanifest", "icons/frn-icon.svg", "icons/frn-icon-192.png", "icons/frn-icon-512.png", "about.html", "privacy.html", "terms.html", "styles.css",
     "contract.js", "gig-contract.js", "work-item-planning.js", "route-work-planning.js",
     "manual-work-library.js", "geocoder.js", "settings.js", "route-plan.js",
     "route-plan-days.js", "route-history.js", "workday-context.js", "route-work-clear.js",
@@ -27,6 +27,7 @@ const TYPES = Object.freeze({
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
     ".webmanifest": "application/manifest+json",
 });
 const SETTINGS_MARKER = "<h2>Settings</h2>";
@@ -89,6 +90,7 @@ function documentPolicy(html) {
         "base-uri 'none'",
         "form-action 'self'",
         "worker-src 'self'",
+        "manifest-src 'self'",
     ].join("; ");
 }
 

@@ -11,7 +11,7 @@ async function send(handler, url, { method = "GET", requestHost = host } = {}) {
     const result = {};
     await handler({ url, method, headers: { host: requestHost } }, {
         writeHead(status, headers) { Object.assign(result, { status, headers }); },
-        end(body) { result.body = body?.toString(); },
+        end(body) { result.body = body?.toString(); result.bytes = Buffer.isBuffer(body) ? body : Buffer.from(body || ""); },
     });
     return result;
 }
@@ -106,6 +106,20 @@ test("offline manifest preserves installed identity and launches routing, numeri
     const manifest = await send(app, "/fmr-workspace.webmanifest");
     assert.equal(manifest.status, 200);
     assert.deepEqual([JSON.parse(manifest.body).id, JSON.parse(manifest.body).start_url, JSON.parse(manifest.body).scope], ["/","/app","/"]);
+    assert.ok(route.headers["content-security-policy"].split("; ").includes("manifest-src 'self'"));
+    assert.ok(route.headers["content-security-policy"].split("; ").includes("default-src 'none'"));
+    for (const size of [192, 512]) {
+        const icon = JSON.parse(manifest.body).icons.find(icon => icon.sizes === size + "x" + size);
+        assert.equal(icon.type, "image/png");
+        assert.equal(icon.purpose, "any");
+        const response = await send(app, "/" + icon.src);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers["content-type"], "image/png");
+        assert.equal(response.bytes.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+        assert.equal(response.bytes.readUInt32BE(16), size);
+        assert.equal(response.bytes.readUInt32BE(20), size);
+    }
+    assert.equal((await send(app, "/icons/unlisted.png")).status, 404);
     const old = JSON.parse((await send(app, "/manifest.webmanifest")).body);
     assert.equal(old.start_url, "./"); assert.equal(old.id, undefined);
     assert.equal((await send(app, "/?update=123")).status, 200);
