@@ -32,7 +32,7 @@ async function fixture(t, candidate = true, origin = ORIGINS.candidate) {
             headers: { host, ...headers } }, res => {
             const chunks = [];
             res.on("data", chunk => chunks.push(chunk));
-            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+            res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, bytes: Buffer.concat(chunks), body: Buffer.concat(chunks).toString("utf8") }));
         });
         req.on("error", reject);
         req.end();
@@ -77,6 +77,7 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
     const connect = policy.split("; ").find(x => x.startsWith("connect-src "));
     assert.doesNotMatch(script, /unsafe-inline|google|https:|\*/);
     assert.equal(connect, "connect-src 'self' https://nominatim.openstreetmap.org https://api.geoapify.com");
+    assert.ok(policy.split("; ").includes("manifest-src 'self'"));
     assert.match(policy, /frame-src 'none'; frame-ancestors 'none'/);
     for (const m of res.body.matchAll(/<script>([\s\S]*?)<\/script>/gi)) {
         const digest = createHash("sha256").update(m[1].replace(/\r\n?/g, "\n")).digest("base64");
@@ -85,8 +86,8 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
     for (const file of PUBLIC_FILES.filter(x => !x.endsWith(".html"))) {
         const result = await f.request("/" + file + (file.endsWith(".js") || file.endsWith(".css") ? "?v=1.0" : ""));
         assert.equal(result.status, 200, file);
-        assert.equal(result.body, fs.readFileSync(path.join(root, file), "utf8"), file);
-        assert.match(result.headers["content-type"], file.endsWith(".js") ? /javascript/ : file.endsWith(".css") ? /text\/css/ : file.endsWith(".svg") ? /image\/svg\+xml/ : /application\/manifest\+json/);
+        assert.deepEqual(result.bytes, fs.readFileSync(path.join(root, file)), file);
+        assert.match(result.headers["content-type"], file.endsWith(".js") ? /javascript/ : file.endsWith(".css") ? /text\/css/ : file.endsWith(".svg") ? /image\/svg\+xml/ : file.endsWith(".png") ? /image\/png/ : /application\/manifest\+json/);
     }
     assert.equal((await f.request("/?update=1700000000000")).status, 200);
     assert.equal((await f.request("/index.html?update=1700000000000")).status, 200);
