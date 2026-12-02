@@ -787,6 +787,25 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     // Private operator migration. Input must be obtained from verified Drive
     // metadata and the owner grant; no browser handler or auto-provisioning.
+    // Preflight does not reserve or write anything.
+    async function inspectSharedSyncProvisioning(input) {
+        if (!allowProvisioning || environment !== "candidate" ||
+            !exact(input, ["workspaceId","ownerSubject","folderId","fileIds"]) ||
+            !id(input.workspaceId) || !subject(input.ownerSubject) ||
+            !exact(input.fileIds, FILE_KINDS)) throw denied();
+        const row = await readState(input.workspaceId);
+        if (!row) throw denied();
+        const state = row.state;
+        if (state.workspace.ownerSubject !== input.ownerSubject ||
+            state.resources.folderId !== input.folderId ||
+            FILE_KINDS.some(k => state.resources.fileIds[k] !== input.fileIds[k])) throw denied();
+        requireFeature(state, now(), "shared.read");
+        if (!state.memberships.some(m => m.subject === input.ownerSubject && m.role === "owner" && m.status === "active") ||
+            state.memberships.some(m => m.subject !== input.ownerSubject && m.status === "active") ||
+            Object.hasOwn(state, "sharedSyncFileId")) throw denied();
+        return { version: row.version };
+    }
+
     // The workspace revision and globally unique claim commit together.
     async function registerSharedSyncResource(input) {
         if (!allowProvisioning || environment !== "candidate" ||
@@ -1205,7 +1224,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, inspectCandidateProvisioning, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
-        authorizeLicensedAction, authorizeBusiness, authorizeSharedSync, registerSharedSyncResource, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
+        authorizeLicensedAction, authorizeBusiness, authorizeSharedSync, inspectSharedSyncProvisioning, registerSharedSyncResource, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
         beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation, prepareMemberInvitation });
 }
 

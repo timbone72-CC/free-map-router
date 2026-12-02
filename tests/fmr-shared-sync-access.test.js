@@ -173,3 +173,20 @@ test("storage read uses actual workspace decision and scoped grant; revocation d
     revoke = true;
     await assert.rejects(storage.read(f.bind()));
 });
+
+test("private shared provisioning inspection requires exact candidate pins, active licensed owner and no prior registration", async () => {
+    const f = fixture();
+    const input = {workspaceId:"first",ownerSubject:"owner",folderId,fileIds:existingFileIds};
+    await assert.rejects(f.store.inspectSharedSyncProvisioning(input)); // active non-owner
+    f.mutate(s => { s.memberships[1].status = "revoked"; });
+    assert.equal((await f.store.inspectSharedSyncProvisioning(input)).version, f.input().expectedVersion);
+    await assert.rejects(f.store.inspectSharedSyncProvisioning({...input,folderId:"wrong"}));
+    await assert.rejects(f.store.inspectSharedSyncProvisioning({...input,fileIds:{...existingFileIds,backup:"wrong"}}));
+    const disabled = createFirestoreWorkspaceStore({environment:"candidate",request:f.request});
+    await assert.rejects(disabled.inspectSharedSyncProvisioning(input));
+    f.mutate(s => {s.entitlements.features = [];});
+    await assert.rejects(f.store.inspectSharedSyncProvisioning(input));
+    f.mutate(s => {s.entitlements.features = ["permanentSync"];});
+    await f.register();
+    await assert.rejects(f.store.inspectSharedSyncProvisioning(input));
+});
