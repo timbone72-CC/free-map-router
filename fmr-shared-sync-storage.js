@@ -133,10 +133,28 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
             await checkProtected(ready.accessToken,verified.record);
             const dispatch = await gate(authorize, "write", operation, ready);
             dispatched = true;
-            const updated = await transport.update(dispatch.accessToken, verified.file, contents);
-            const after = await snapshot(dispatch.accessToken);
-            if (after.file.version !== updated.version || after.digest !== pending.targetDigest) throw uncertain();
-            await release(pending.id);
+            let confirmationStage = "update";
+            try {
+                const updated = await transport.update(dispatch.accessToken, verified.file, contents);
+                confirmationStage = "readback";
+                const after = await snapshot(dispatch.accessToken);
+                if (after.file.version !== updated.version || after.digest !== pending.targetDigest) throw uncertain();
+            } catch {
+                // Only the current reservation holder may make one additional
+                // pinned read. The unique operation receipt is part of the
+                // target digest. Never retry the PATCH or take over old locks.
+                console.warn("FNR_SHARED_CONFIRMATION_RECHECK", confirmationStage);
+                try {
+                    const confirmed = await snapshot(dispatch.accessToken);
+                    if (confirmed.digest !== pending.targetDigest || confirmed.file.version === pending.baseVersion) throw uncertain();
+                } catch {
+                    console.warn("FNR_SHARED_CONFIRMATION_UNVERIFIED", confirmationStage);
+                    throw uncertain();
+                }
+            }
+            confirmationStage = "release";
+            try { await release(pending.id); }
+            catch { console.warn("FNR_SHARED_CONFIRMATION_UNVERIFIED", confirmationStage); throw uncertain(); }
         } catch (e) {
             if (dispatched) throw uncertain();
             try { await release(pending.id); } catch { throw uncertain(); }
