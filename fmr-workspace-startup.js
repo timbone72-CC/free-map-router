@@ -10,6 +10,8 @@
         const doc = root.document, status = doc.getElementById("workspaceStartupStatus"),
             connection = doc.getElementById("workspaceConnection"), management = doc.getElementById("workspaceManagement");
         if (!status || !connection || !management) return;
+        const openApp = doc.getElementById("workspaceOpenApp");
+        if (openApp) openApp.hidden = true;
         if (root.location.origin !== "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app") {
             status.textContent = "This workspace connection is not available on this address."; return;
         }
@@ -46,7 +48,7 @@
             return;
         }
         let controller, panel, admin, active = true, generation = 0;
-        function disconnected() { generation++; admin?.dispose(); admin = null; management.replaceChildren(); }
+        function disconnected() { generation++; admin?.dispose(); admin = null; management.replaceChildren(); if (openApp) { openApp.hidden = true; status.textContent = ""; } }
         try {
             const verified = root.location.hash === callback;
             const update = /^\?update=[0-9]{1,16}$/.test(root.location.search);
@@ -66,15 +68,32 @@
                     try { root.localStorage.removeItem("fmr_workspace_offline_lease_v1"); } catch {}
                     disconnected();
                 },
-                onConnected: () => {
+                onConnected: async () => {
                     disconnected();
                     const ticket = generation;
-                    // Read-only server role discovery. Non-admins get no
-                    // management UI, no fresh Google login, no fallback.
-                    void controller.managementOverview().then(() => {
+                    if (openApp) {
+                        status.textContent = "Device connected. Checking routing access…";
+                        try {
+                            const entry = await controller.businessOperation("appEntry");
+                            if (!active || ticket !== generation) return;
+                            if (entry.authorized !== true) throw Object.assign(Error(), { code: "APP_ENTRY_DENIED" });
+                            openApp.hidden = false;
+                            status.textContent = "Device approved and routing access verified. Open Field Route Navigator.";
+                        } catch (e) {
+                            if (!active || ticket !== generation) return;
+                            const known = new Set(["APP_ENTRY_DENIED", "BUSINESS_DENIED", "SESSION_REQUIRED", "DEVICE_REQUIRED",
+                                "IDENTITY_REQUIRED", "ENTITLEMENT_FEATURE", "ENTITLEMENT_INACTIVE", "ENTITLEMENT_LIMIT",
+                                "WORKSPACE_POLICY_STALE", "CANDIDATE_DATA_DISABLED", "AUTH_RATE_LIMITED", "AUTH_UNAVAILABLE"]);
+                            const code = known.has(e?.code) ? e.code : "AUTH_UNAVAILABLE";
+                            status.textContent = "Device session exists, but routing access could not be verified. Use Check status to retry or contact your administrator. (" + code + ")";
+                        }
+                    }
+                    // Role discovery is independent of routing permission.
+                    try {
+                        await controller.managementOverview();
                         if (!active || ticket !== generation) return;
                         admin = root.FMRWorkspaceAdmin.mountWorkspaceAdmin({ document: doc, container: management, controller, window: root });
-                    }).catch(() => {});
+                    } catch {}
                 } });
             status.textContent = "";
         } catch {
