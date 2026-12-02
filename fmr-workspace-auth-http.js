@@ -223,8 +223,15 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                     throw fail(403, "CSRF_REQUIRED");
                 const body = method === "POST" ? await jsonBody(request, operation.maxBytes) : null;
                 const actor = Object.freeze({ environment, workspaceId: session.workspaceId, subject: session.subject });
+                const revalidateSession = async () => {
+                    const current = await sessions.authenticate(sessionToken,credential);
+                    return Boolean(current && current.environment === actor.environment &&
+                        current.workspaceId === actor.workspaceId && current.subject === actor.subject &&
+                        current.deviceId === credential.deviceId && same(current.csrfToken,session.csrfToken));
+                };
                 return json(response, 200, await business.handle(url.pathname, method, { actor, credential, input: body,
-                    ...(operation.kind === "appEntry" ? { sessionExpiresAt: session.expiresAt } : {}) }));
+                    ...(operation.kind === "appEntry" || operation.sharedSync ? { sessionExpiresAt: session.expiresAt } : {}),
+                    ...(operation.sharedSync ? { revalidateSession } : {}) }));
             }
             if (managed) {
                 if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))

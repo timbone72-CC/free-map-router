@@ -62,7 +62,7 @@ function fixture() {
         assert.equal(u.pathname, "/drive/v3/files/" + fileId);
         return u.searchParams.get("alt") === "media" ? new Response(contents) : Response.json(meta());
     };
-    return { initial, store, storage: (overrides = {}) => createSharedSyncStorage({ ...config, store, fetchImpl, ...overrides }),
+    return { initial, store, fetchImpl, storage: (overrides = {}) => createSharedSyncStorage({ ...config, store, fetchImpl, ...overrides }),
         writes: () => writes, row: () => structuredClone(row), record: () => JSON.parse(contents),
         fail: v => { failure = v; }, list: v => { list = v; }, pause: v => { duringPatch = v; },
         reserve: v => { afterReserve = v; },
@@ -206,4 +206,98 @@ test("Firestore shared reservation is candidate workspace scoped and stores meta
         baseVersion: "1", baseDigest: "a".repeat(64), targetDigest: "b".repeat(64), startedAt: 1 }), true);
     assert.ok(calls.at(-1).url.includes("currentDocument.exists=false"));
     assert.deepEqual(Object.keys(calls.at(-1).data.fields), ["pending"]);
+});
+
+const { createSharedSyncService } = require("../fmr-shared-sync-http.js");
+const { FILE_KINDS } = require("../fmr-workspace-access.js");
+const { createWorkspaceBusiness } = require("../fmr-workspace-business.js");
+const { createWorkspaceAuthHttpHandler } = require("../fmr-workspace-auth-http.js");
+const { ORIGINS } = require("../fmr-google-authorization.js");
+const { Readable } = require("node:stream");
+
+function httpFixture() {
+    const f = fixture(), origin = ORIGINS.candidate;
+    const actor = { environment: "candidate", workspaceId, subject };
+    const credential = { deviceId: randomUUID(), secret: "a".repeat(43) };
+    const csrf = "b".repeat(64), now = 1800000000000;
+    const pins = Object.fromEntries(FILE_KINDS.map((k,i) => [k,existingFileIds[i]]));
+    let connected = true, writable = true;
+    const workspaceStore = {
+        async authorizeBusiness() { throw Error("Unexpected legacy operation"); },
+        async authorizeSharedSync(who, device, action) {
+            assert.deepEqual(who,actor);
+            if (!connected || (action === "write" && !writable)) throw Object.assign(Error("Denied"),{code:"WORKSPACE_ACTION_DENIED"});
+            return { ...actor, role:"owner", deviceId:device.deviceId, grantSubject:subject, folderId,
+                sharedSyncFileId:fileId,fileIds:pins,version:"v1" };
+        }
+    };
+    const grant = { currentBinding:async()=>({subject,generation:"g1"}),
+        access:async b=>({...b,accessToken:"fixture-token"}) };
+    const sharedSync = createSharedSyncService({ workspaceId,subject,folderId,fileId,existingFileIds:pins,
+        key:"a".repeat(64),workspaceStore,grant,fetchImpl:f.fetchImpl,store:f.store,clock:()=>now });
+    const business = createWorkspaceBusiness({workspaceId,workspaceStore,operations:{},sharedSync});
+    const handler = createWorkspaceAuthHttpHandler({environment:"candidate",business,sourceKey:async()=>"c".repeat(64),
+        rateLimiter:{consumeSource:async()=>{},consumeActor:async()=>{}},
+        identity:{begin(){},finish(){},verifyIdentity(){},clearProofCookie(){}},
+        sessions:{issue(){},revoke(){},async authenticate(_token,device){
+            return connected ? {...actor,deviceId:device.deviceId,csrfToken:csrf,expiresAt:now+100000} : null;
+        }}});
+    async function send(method,input,headers={}) {
+        const req = Readable.from([JSON.stringify(input ?? {})]);
+        Object.assign(req,{method,url:"/workspace-auth/business/shared-sync",headers:{
+            host:new URL(origin).host,origin,"content-type":"application/json",
+            "x-fmr-device-id":credential.deviceId,"x-fmr-device-secret":credential.secret,
+            cookie:"__Host-fmr-workspace-session="+"s".repeat(43),"x-fmr-csrf":csrf,...headers}});
+        const result={};
+        await handler(req,{writeHead(status,headers){Object.assign(result,{status,headers});},
+            end(raw){result.body=JSON.parse(raw);}});
+        return result;
+    }
+    return { ...f, send, connected:v=>{connected=v;}, writable:v=>{writable=v;} };
+}
+const envelope = (snapshot, changes, fieldProofs) => ({operation:op(snapshot.record,changes),
+    proof:{root:snapshot.proofs.root,changes:fieldProofs}});
+
+test("shared sync HTTP issues proofs, applies guarded additions and edits and replays confirmed receipts",async()=>{
+    const f=httpFixture(), first=await f.send("GET");
+    assert.equal(first.status,200);
+    assert.equal(first.headers["cache-control"],"no-store");
+    assert.equal(Object.hasOwn(first.body.record,"receipts"),false);
+    const request=envelope(first.body,[create],[{}]);
+    const saved=await f.send("POST",request);
+    assert.equal(saved.status,200);
+    const id=saved.body.receipt.idRemap["local-a"];
+    assert.equal((await f.send("POST",request)).body.replay,true);
+    assert.equal(f.writes(),1);
+    const a=(await f.send("GET")).body;
+    const edit={kind:"edit",id,generation:1,fields:{notes:{baseFieldRevision:1,value:"note"}}};
+    assert.equal((await f.send("POST",envelope(a,[edit],[{notes:a.proofs.stops[id].label}]))).body.code,"BASELINE_INVALID");
+    assert.equal((await f.send("POST",envelope(a,[edit],[{notes:a.proofs.stops[id].notes}]))).status,200);
+    const conflicting={...edit,fields:{notes:{baseFieldRevision:1,value:"other"}}};
+    assert.equal((await f.send("POST",envelope(a,[conflicting],[{notes:a.proofs.stops[id].notes}]))).body.code,"FIELD_CONFLICT");
+    assert.equal(f.record().stops[id].notes.value,"note");
+    assert.equal(f.writes(),2);
+});
+test("shared sync HTTP rejects missing session, CSRF, wrong origin and write permission",async()=>{
+    const f=httpFixture(), a=(await f.send("GET")).body;
+    const request=envelope(a,[create],[{}]);
+    assert.equal((await f.send("POST",request,{cookie:""})).status,401);
+    assert.equal((await f.send("POST",request,{"x-fmr-csrf":"invalid"})).status,403);
+    assert.equal((await f.send("POST",request,{origin:"https://wrong.example"})).status,403);
+    f.writable(false);
+    assert.equal((await f.send("POST",request)).status,403);
+    assert.equal(f.writes(),0);
+});
+test("shared sync HTTP denies deletion before reference checks and retains receipt on session loss",async()=>{
+    const f=httpFixture(), a=(await f.send("GET")).body, request=envelope(a,[create],[{}]);
+    f.pause(()=>f.connected(false));
+    assert.equal((await f.send("POST",request)).status,403);
+    assert.equal(f.writes(),1);
+    f.connected(true);
+    const retry=await f.send("POST",request);
+    assert.equal(retry.body.replay,true);
+    const id=retry.body.receipt.idRemap["local-a"], b=(await f.send("GET")).body;
+    const del={kind:"delete",id,generation:1,baseRecordRevision:1};
+    assert.equal((await f.send("POST",envelope(b,[del],[{}]))).body.code,"SHARED_REFERENCE_CHECK_REQUIRED");
+    assert.equal(f.writes(),1);
 });
