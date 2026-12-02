@@ -2281,8 +2281,53 @@ function startCurrentStopNavigation() {
 // ============================================================================
 // SECTION 13 — Event Wiring
 // ============================================================================
+// The authorized startup composition owns installation of this controller.
+// The form callbacks use the existing storage owners; receipt mapping never
+// rewrites the local route or gig IDs. No controller means existing behavior.
+let sharedAddressController = null;
+let sharedAddressSaveBusy = false;
+globalThis.FMRSharedAddressControls = Object.freeze({
+    bind(controller) {
+        if (sharedAddressController || !controller ||
+            ["saveStop", "saveHome", "resume"].some(k => typeof controller[k] !== "function"))
+            throw Error("Shared address controller is not available.");
+        sharedAddressController = controller;
+    },
+    local: Object.freeze({
+        readStops: () => readStops(localStorage).stops,
+        readHome: () => readHome(localStorage),
+        writeStops(next) {
+            jobs = writeStops(localStorage, next);
+            return true;
+        },
+        writeHome(next) {
+            home = writeHome(localStorage, next);
+            return true;
+        },
+    }),
+});
+async function saveSharedAddress(form, save) {
+    if (sharedAddressSaveBusy) return false;
+    sharedAddressSaveBusy = true;
+    const enabled = Array.from(form.elements).filter(el => !el.disabled);
+    enabled.forEach(el => { el.disabled = true; });
+    try {
+        await save();
+        const controller = sharedAddressController;
+        void controller.resume().catch(() => {
+            if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+        });
+        return true;
+    } catch (error) {
+        alert(error?.message || "Shared save needs review. Local work is kept.");
+        return false;
+    } finally {
+        enabled.forEach(el => { el.disabled = false; });
+        sharedAddressSaveBusy = false;
+    }
+}
 if (els.homeForm) {
-    els.homeForm.addEventListener("submit", (event) => {
+    els.homeForm.addEventListener("submit", async (event) => {
         event.preventDefault();
         const address = normalizeAddress(els.homeAddress?.value);
 
@@ -2294,13 +2339,19 @@ if (els.homeForm) {
         const samePhysicalHome =
             home && addressKey(home.address) === addressKey(address);
 
-        home = writeHome(localStorage, {
+        const nextHome = globalThis.FMRContract.normalizeHome({
             ...(samePhysicalHome ? home : {}),
             address,
             latitude: homeDraftLatitude,
             longitude: homeDraftLongitude,
             pinStatus: homeDraftPinStatus,
         });
+        if (sharedAddressController) {
+            const previousHome = home;
+            if (!await saveSharedAddress(els.homeForm, () => sharedAddressController.saveHome(nextHome, previousHome))) return;
+        } else {
+            home = writeHome(localStorage, nextHome);
+        }
         renderAll();
     });
 }
@@ -2928,19 +2979,29 @@ if (els.jobForm) {
         if (editingJobId) {
             try {
                 const edited = applyStopEdit(jobs, editingJobId, draft);
-                jobs = writeStops(localStorage, edited.stops);
-                routeHistory = remapRouteStopIds(
-                    routeHistory,
-                    edited.idRemap,
-                    savedJobIds(),
-                );
-                routeHistory = writeRouteHistory(
-                    localStorage,
-                    routeHistory,
-                    savedJobIds(),
-                );
-                routeIds =
-                    routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+                if (sharedAddressController) {
+                    if (Object.keys(edited.idRemap).length) {
+                        alert("Duplicate address merge needs review before a shared save.");
+                        return;
+                    }
+                    const before = jobs.find(job => job.id === editingJobId);
+                    const next = edited.stops.find(job => job.id === editingJobId);
+                    if (!await saveSharedAddress(els.jobForm, () => sharedAddressController.saveStop(next, before))) return;
+                } else {
+                    jobs = writeStops(localStorage, edited.stops);
+                    routeHistory = remapRouteStopIds(
+                        routeHistory,
+                        edited.idRemap,
+                        savedJobIds(),
+                    );
+                    routeHistory = writeRouteHistory(
+                        localStorage,
+                        routeHistory,
+                        savedJobIds(),
+                    );
+                    routeIds =
+                        routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+                }
                 const proposal = proposeStreetCorrection(previousAddress, address);
                 const approvedRule = proposal && confirm(
                     "Also remember this street-name correction for other house numbers " +
@@ -2957,8 +3018,12 @@ if (els.jobForm) {
                 id: uid(),
                 ...draft,
             });
-            jobs.push(job);
-            writeJobs(jobs);
+            if (sharedAddressController) {
+                if (!await saveSharedAddress(els.jobForm, () => sharedAddressController.saveStop(job, null))) return;
+            } else {
+                jobs.push(job);
+                writeJobs(jobs);
+            }
         }
 
         resetForm();
