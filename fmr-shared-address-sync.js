@@ -217,7 +217,108 @@
             await persist({version:3,snapshot,mapping,applied,journal:null});
             return true;
         }
-        const queue=queueApi.createQueue({scope,store,locks,crypto,request,canUseLocal,isConnected,applyIntent,applyReceipt,beforeDispatch,onState});
+        async function applyResolution(envelope,snapshot){
+            const state=await baseline();
+            validateSnapshot(snapshot,scope);checkProgress(state.snapshot,snapshot);
+            checkMappedGenerations(state,snapshot);
+            const current=byId(local.readStops()),home=local.readHome(),preference=local.readPreference();
+            const applied=clone(state.applied);
+            // If a previous attempt already completed local projection but
+            // crashed before queue removal, recognize the exact committed result.
+            if(equal(state.snapshot,snapshot)&&Object.keys(state.mapping).length===Object.keys(snapshot.record.stops).length&&
+                Object.entries(state.mapping).every(([k,v])=>snapshot.record.stops[v]&&
+                    equal(groups(state.applied.stops[k]),remoteGroups(snapshot.record.stops[v])))&&
+                equal(homeValue(state.applied.home),snapshot.record.ownerPrivate.home.value)&&
+                (pref(snapshot.record).value===null||pref(snapshot.record).value===state.applied.homeByEnabled)&&
+                equal(current,state.applied.stops)&&equal(home,state.applied.home)&&preference===state.applied.homeByEnabled)return true;
+            for(const c of envelope.operation.changes){
+                if(c.kind==="private"){
+                    if(c.field==="homeByEnabled")applied.homeByEnabled=c.value;
+                    else applied.home=c.value===null?null:contract.normalizeHome({...c.value.identity,...c.value.pin});
+                }else if(c.kind==="edit"){
+                    const localId=findLocal(state,c.id),remote=snapshot.record.stops[c.id];
+                    requireOk(localId&&remote&&remote.generation===c.generation,"SYNC_DELETION_REVIEW");
+                    const g=groups(applied.stops[localId]);
+                    for(const [f,d] of Object.entries(c.fields))g[f]=d.value;
+                    applied.stops[localId]=contract.normalizeStop({id:localId,...flatten(g)});
+                }else throw fail("SYNC_PENDING_REVIEW");
+            }
+            requireOk(equal(current,applied.stops)&&equal(home,applied.home)&&preference===applied.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+            // The original intent is already durable. Record it as the local
+            // before-image, not a server acknowledgement. Projection journals
+            // the approved shared target before writing any local field.
+            const next={...state,applied};
+            await persist(next);
+            await projectSnapshot(next,snapshot);
+            return true;
+        }
+        const queue=queueApi.createQueue({scope,store,locks,crypto,request,canUseLocal,isConnected,applyIntent,applyReceipt,applyResolution,beforeDispatch,onState});
+        let lastReview=null;
+        async function acceptSharedReview(operationId){
+            return serial(async()=>{
+                requireOk(lastReview?.operationId===operationId,"SYNC_REVIEW_CHANGED");
+                const reviewed=lastReview.snapshot;lastReview=null;
+                return queue.resolveRejected(operationId,reviewed,async snapshot=>{
+                    const fresh=validateSnapshot(await request("sharedSync"),scope);
+                    return equal(snapshot,fresh);
+                });
+            });
+        }
+        function compareInitial(snapshot){
+            validateSnapshot(snapshot,scope);
+            const stops=local.readStops(), mapping={}, conflicts=[], differences=[];
+            const remote=Object.values(snapshot.record.stops);
+            for(const stop of stops){
+                const matches=remote.filter(s=>keys(flatten(remoteGroups(s))).some(k=>keys(stop).includes(k)));
+                if(matches.length!==1 || Object.values(mapping).includes(matches[0]?.id)){
+                    conflicts.push({type:"address",address:stop.address,reason:matches.length===0?"not in shared record":"ambiguous identity"});
+                    continue;
+                }
+                mapping[stop.id]=matches[0].id;
+                const remoteValues=remoteGroups(matches[0]), localValues=groups(stop);
+                if(localValues.pin.pinStatus==="manual"&&remoteValues.pin.pinStatus!=="manual")
+                    conflicts.push({type:"address",address:stop.address,reason:"Shared record would downgrade a manual pin"});
+                for(const f of FIELDS)if(!equal(localValues[f],remoteValues[f]))
+                    differences.push({type:"address",address:stop.address,field:f,local:localValues[f],shared:remoteValues[f]});
+            }
+            if(!equal(homeValue(local.readHome()),snapshot.record.ownerPrivate.home.value)){
+                if(snapshot.record.ownerPrivate.home.value===null)conflicts.push({type:"home",reason:"Shared Home is missing"});
+                else {
+                    const localHome=homeValue(local.readHome()),sharedHome=snapshot.record.ownerPrivate.home.value;
+                    if(localHome?.pin.pinStatus==="manual"&&sharedHome.pin.pinStatus!=="manual"&&
+                        keys(localHome.identity).some(k=>keys(sharedHome.identity).includes(k)))
+                        conflicts.push({type:"home",reason:"Shared Home would downgrade a manual pin"});
+                    differences.push({type:"home",field:"home",local:localHome,shared:sharedHome});
+                }
+            }
+            if(pref(snapshot.record).value===null)conflicts.push({type:"preference",reason:"Shared Home By is uninitialized"});
+            else if(pref(snapshot.record).value!==local.readPreference())
+                differences.push({type:"preference",field:"homeByEnabled",local:local.readPreference(),shared:pref(snapshot.record).value});
+            return {mapping,conflicts,differences,localCount:stops.length,sharedCount:remote.length};
+        }
+        async function onboarding(){
+            return serial(async()=>{
+                authorized();
+                if(await store.read(key)!==null){await baseline();return {initialized:true};}
+                requireOk(isConnected(),"SYNC_CONSOLIDATION_REQUIRED");
+                const snapshot=validateSnapshot(await request("sharedSync"),scope);
+                return {initialized:false,...compareInitial(snapshot),revision:snapshot.record.revision,epoch:snapshot.record.epoch};
+            });
+        }
+        async function joinReviewed(review){
+            return serial(async()=>{
+                authorized();requireOk(isConnected()&&await store.read(key)===null,"SYNC_CONSOLIDATION_REQUIRED");
+                requireOk((await queue.inspect()).length===0,"SYNC_PENDING_REVIEW");
+                const snapshot=validateSnapshot(await request("sharedSync"),scope), current=compareInitial(snapshot);
+                requireOk(review&&review.epoch===snapshot.record.epoch&&review.revision===snapshot.record.revision&&
+                    equal(review.mapping,current.mapping)&&equal(review.differences,current.differences)&&
+                    review.localCount===current.localCount&&review.sharedCount===current.sharedCount&&!current.conflicts.length,"SYNC_CONSOLIDATION_REQUIRED");
+                const applied={stops:byId(local.readStops()),home:local.readHome(),homeByEnabled:local.readPreference()};
+                await persist({version:3,snapshot,mapping:current.mapping,applied,journal:null});
+                // Additional remote addresses are projected on the normal path.
+                return true;
+            });
+        }
         async function initialize(snapshot,mapping){
             snapshot=clone(snapshot);mapping=clone(mapping);
             return serial(async()=>{
@@ -237,7 +338,7 @@
         async function submit(build){
             const result=await serial(async()=>{
                 const state=await recoverProjection(),pending=await queue.inspect();
-                requireOk(pending.every(e=>e.intentApplied&&!isRemoval(e.envelope.operation)),"SYNC_PENDING_REVIEW");
+                requireOk(pending.every(e=>e.intentApplied&&!e.resolution&&!isRemoval(e.envelope.operation)),"SYNC_PENDING_REVIEW");
                 const built=build(state,pending);
                 const changes=Array.isArray(built)?built:built?[built]:[];
                 if(!changes.length)return false;
@@ -498,6 +599,27 @@
             await recoverProjection();
             return {projected:true,changed:ids.length,homeChanged,preferenceChanged};
         }
+        function reviewPending(){
+            return serial(async()=>{
+                const state=await baseline(),entries=await queue.inspect();
+                requireOk(isConnected(),"SYNC_PENDING_REVIEW");
+                const snapshot=validateSnapshot(await request("sharedSync"),scope);
+                checkProgress(state.snapshot,snapshot);
+                const only=entries.length===1?entries[0]:null;
+                const resolvable=Boolean(only&&only.intentApplied&&!only.receipt&&!only.resolution&&
+                    only.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private"));
+                lastReview=resolvable?{operationId:only.envelope.operation.operationId,snapshot}:null;
+                return {resolvable,entries:entries.map(e=>({operationId:e.envelope.operation.operationId,
+                    confirmed:e.receipt!==null,resolving:Boolean(e.resolution),changes:e.envelope.operation.changes.map(c=>{
+                        const remote=snapshot.record.stops[c.id];
+                        if(c.kind==="edit")return {kind:c.kind,address:remote?.identity.value.address??"Removed address",
+                            fields:Object.entries(c.fields).map(([field,d])=>({field,local:d.value,shared:remote?.[field]?.value??null}))};
+                        if(c.kind==="private")return {kind:c.kind,fields:[{field:c.field,local:c.value,
+                            shared:c.field==="home"?snapshot.record.ownerPrivate.home.value:pref(snapshot.record).value}]};
+                        return {kind:c.kind,address:c.identity?.address??remote?.identity.value.address??"Saved address"};
+                    })})),revision:snapshot.record.revision};
+            });
+        }
         function resume(){
             return serial(async()=>{
                 let result={pending:0,paused:false};
@@ -513,7 +635,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,saveStop,saveStops,saveHome,savePreference,deleteStop,wasDeleted,readdStop,verifyRestore,resume,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,wasDeleted,readdStop,verifyRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

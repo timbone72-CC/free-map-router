@@ -30,14 +30,18 @@
             const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(device.secret))),
                 x => x.toString(16).padStart(2, "0")).join("");
             if (c.deviceDigest !== digest) throw Error("Offline device mismatch.");
-            return { expiresAt: c.expiresAt, time };
+            return { expiresAt: c.expiresAt, time, scope: { environment: "candidate",
+                workspaceId: c.workspaceId, subject: c.subject, deviceId: c.deviceId } };
         }
+        let verifiedScope = null;
         async function save(lease) {
             const result = await validate(lease);
             storage.setItem(KEY, JSON.stringify({ lease, lastSeen: result.time }));
+            verifiedScope = Object.freeze(result.scope);
             return result.expiresAt;
         }
         async function read() {
+            verifiedScope = null;
             const raw = storage.getItem(KEY);
             if (!raw || raw.length > 16384) return null;
             try {
@@ -46,10 +50,11 @@
                 const result = await validate(row.lease);
                 if (result.time < row.lastSeen || storage.getItem(KEY) !== raw) throw Error();
                 storage.setItem(KEY, JSON.stringify({ lease: row.lease, lastSeen: result.time }));
+                verifiedScope = Object.freeze(result.scope);
                 return result.expiresAt;
             } catch { clear(storage); return null; }
         }
-        return Object.freeze({ save, read, clear: () => clear(storage) });
+        return Object.freeze({ save, read, scope: () => verifiedScope, clear: () => { verifiedScope = null; clear(storage); } });
     }
     return Object.freeze({ KEY, clear, createLeaseStore });
 });

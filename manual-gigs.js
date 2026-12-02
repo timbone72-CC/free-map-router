@@ -1232,6 +1232,40 @@
             return manualWorkLibrary.templates.map((template) => ({ ...template }));
         },
         render: renderManualGigsList,
+        async reviewSharedLibrary() {
+            const api=root.FMRPermanentRecords;
+            if (!api) throw Error("Shared library connection unavailable.");
+            const local=readManualWork(localStorage);
+            const remote=await api.read("manualWork",parseManualWorkRecord);
+            const conflicts=[],differences=[];
+            for(const [field,key] of [["properties","propertyId"],["templates","templateId"]]){
+                for(const row of local[field]){
+                    const shared=remote.record[field].find(x=>x[key]===row[key]);
+                    if(!shared)conflicts.push({type:"library",address:row.address??row[key],reason:"Local library entry missing from consolidated record"});
+                    else if(JSON.stringify(row)!==JSON.stringify(shared))
+                        differences.push({type:"library",address:row.address??row[key],field,local:row,shared});
+                }
+            }
+            return {local,remote,conflicts,differences};
+        },
+        async adoptReviewedLibrary(review) {
+            const api=root.FMRPermanentRecords;
+            if(!api||!review||review.conflicts.length)throw Error("Library consolidation needs review.");
+            const fresh=await api.read("manualWork",parseManualWorkRecord);
+            if(fresh.digest!==review.remote.digest||
+                JSON.stringify(readManualWork(localStorage))!==JSON.stringify(review.local))
+                throw Error("Library changed since review. Retry the shared setup.");
+            // Approved first-use adoption only. Do not upload or change local gigs,
+            // route membership, property IDs or template IDs.
+            persistManualWork(fresh.record);
+            if(JSON.stringify(readManualWork(localStorage))!==JSON.stringify(fresh.record))
+                throw Error("Reviewed library could not be saved on this device.");
+            localStorage.setItem("fmr_manual_work_observed_v1",JSON.stringify(fresh.record));
+            if(localStorage.getItem("fmr_manual_work_observed_v1")!==JSON.stringify(fresh.record))
+                throw Error("Reviewed library baseline could not be saved.");
+            renderManualWorkList();renderHomeDueSummary();
+            return true;
+        },
         syncManualWork() {
             return syncManualWorkLibrary(
                 "Manual Work Library is synced with Google Drive.",

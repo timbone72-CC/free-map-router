@@ -101,6 +101,8 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             let result;
             if (spec.kind === "appEntry") {
                 result = { authorized: true };
+                if (sharedSync) result.sharedSyncScope = { environment: actor.environment,
+                    workspaceId: actor.workspaceId, subject: actor.subject, deviceId: credential.deviceId };
                 if (offlineSigner) result.offlineLease = offlineSigner.issue({ actor, credential, decision: dispatch, sessionExpiresAt });
             } else if (spec.kind === "optimize") {
                 result = await operation(validated); validateBackendResponse(validated, result);

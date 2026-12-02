@@ -33,15 +33,19 @@
         HOME_BY_CONFLICT: "The route cannot meet the selected Home by time.",
         AUTH_RATE_LIMITED: "Too many requests. Try again later.",
     };
-    function createBridge({ controller, online, leaseStore = null, onUnavailable = () => {}, clock = Date.now } = {}) {
+    function createBridge({ controller, online, leaseStore = null, managed = false, onUnavailable = () => {}, clock = Date.now } = {}) {
         let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
             renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
+        let syncScope = null, onlineVerifiedOnce = false;
+        const sameScope = (a,b) => a && b && ["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
+        const validScope = s => s && Object.keys(s).length===4 && s.environment==="candidate" &&
+            ["workspaceId","subject","deviceId"].every(k=>typeof s[k]==="string"&&s[k].length>0);
         const listeners = new Set();
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
         function suspend() {
             if (!active || blocked) return;
-            blocked = true; verified = false; offlineExpiresAt = 0;
+            blocked = true; verified = false; offlineExpiresAt = 0; syncScope = null;
             try { leaseStore?.clear(); } catch {}
             publish(); onUnavailable();
         }
@@ -57,6 +61,13 @@
             if (!active || blocked) return false;
             if (online()) return verify();
             if (!canUseLocal()) { suspend(); return false; }
+            const leaseScope = leaseStore?.scope?.();
+            if (syncScope && !sameScope(syncScope,leaseScope)) { suspend(); return false; }
+            if (!onlineVerifiedOnce) {
+                if (managed&&!validScope(leaseScope)) { suspend(); return false; }
+                syncScope=managed?Object.freeze({...leaseScope}):null;
+                onlineVerifiedOnce=true;
+            }
             publish(); return true;
         }
         async function verify() {
@@ -67,11 +78,17 @@
                 if (!status.connected || !Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend(); return false; }
                 const entry = await controller.businessOperation("appEntry");
                 if (entry.authorized !== true || !active || blocked) { suspend(); return false; }
+                const nextScope=entry.sharedSyncScope??null;
+                if ((nextScope!==null&&!validScope(nextScope)) || (onlineVerifiedOnce&&((syncScope===null)!==(nextScope===null)||syncScope&&!sameScope(syncScope,nextScope)))) {
+                    suspend(); return false;
+                }
+                syncScope=nextScope===null?null:Object.freeze({...nextScope});
                 if (leaseStore) {
                     try {
                         offlineExpiresAt = await leaseStore.save(entry.offlineLease);
                         if (!Number.isSafeInteger(offlineExpiresAt) || offlineExpiresAt <= clock())
                             throw Error("Offline lease expired.");
+                        if(syncScope&&!sameScope(syncScope,leaseStore.scope?.()))throw Error("Offline scope mismatch.");
                         offlineLeaseUnavailable = false;
                     } catch {
                         // A verified online owner session is not an offline lease.
@@ -92,7 +109,7 @@
                 // before long ones expire. No OAuth interaction is involved.
                 renewAt = deadline - Math.min(300000, Math.floor((deadline - time) / 2));
                 if (offlineLeaseUnavailable) renewAt = Math.min(renewAt, time + 300000);
-                verified = true; publish(); return true;
+                onlineVerifiedOnce = true; verified = true; publish(); return true;
             } catch (e) {
                 // Explicit server denial never falls back to offline. Only an
                 // actually offline network failure can use an existing lease.
@@ -142,7 +159,8 @@
         function dispose() { active = false; verified = false; listeners.clear(); controller.dispose(); }
         return Object.freeze({ request, isConnected, subscribe(fn) { listeners.add(fn); fn(isConnected()); return () => listeners.delete(fn); },
             verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal,
-            offlineLeaseUnavailable: () => offlineLeaseUnavailable, suspend, dispose });
+            offlineLeaseUnavailable: () => offlineLeaseUnavailable,
+            sharedScope: () => canUseLocal() ? (isConnected()?syncScope:leaseStore?.scope?.()??null) : null, suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
         const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
@@ -162,9 +180,10 @@
                 navigate: url => root.location.assign(url),
                 passkeys: api.createNativePasskeys({ credentials: root.navigator.credentials,
                     PublicKeyCredential: root.PublicKeyCredential, hostname: root.location.hostname }) });
-            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, onUnavailable });
+            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, managed:root.localStorage.getItem("fmr_shared_sync_managed_v1")!==null, onUnavailable });
             if (!await bridge.verify()) { bridge.dispose(); return false; }
-            root.FMRRouteConnection = Object.freeze({ request: bridge.request, isConnected: bridge.isConnected, subscribe: bridge.subscribe });
+            root.FMRRouteConnection = Object.freeze({ request: bridge.request, isConnected: bridge.isConnected, subscribe: bridge.subscribe,
+                canUseLocal: bridge.canUseLocal, sharedScope: bridge.sharedScope, suspend: bridge.suspend });
             root.FMRPermanentRecords = adapters.createPermanentRecords({ request: bridge.request, crypto: root.crypto });
             root.FMRWorkbookHandoff = adapters.createWorkbookHandoff({ request: bridge.request });
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });
