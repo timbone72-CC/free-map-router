@@ -136,3 +136,17 @@ test("recovery preserves multi-day completion, exact pending workbook identities
     assert.equal(restored.pending.planningDate, "2026-12-01");
     assert.deepEqual(recovery.inspect(exportFile(dest)).data, recovery.inspect(text).data);
 });
+test("managed device rejects old full recovery and only restores reviewed matching route data",async()=>{
+    const s=source(),text=exportFile(s);
+    recovery.markSharedManaged(s);
+    const before=[...s.map];
+    assert.throws(()=>recovery.restore(s,text,{confirmed:true}),/shared/i);
+    assert.deepEqual([...s.map],before);
+    const parsed={stops:stops.readStops(s).stops,home:stops.readHome(s),gigs:gigs.readGigs(s),
+        planning:require("../work-item-planning.js").readPlanningRecords(s),routes:routes.readRouteHistory(s)};
+    await assert.rejects(recovery.restoreReviewedShared(s,parsed,null),/Verify current shared/);
+    await assert.rejects(recovery.restoreReviewedShared(s,{...parsed,stops:[]},null,async()=>true),/do not match/);
+    await recovery.restoreReviewedShared(s,parsed,null,async()=>true,now);
+    for(const k of [stops.STOPS_STORAGE_KEY,stops.HOME_STORAGE_KEY,library.MANUAL_WORK_STORAGE_KEY,"fmr_home_by_enabled",recovery.SHARED_MANAGED_KEY])
+        assert.equal(s.getItem(k),new Map(before).get(k));
+});

@@ -208,7 +208,10 @@
                 busy=true;owned=true;
                 const current=await api().read(),parsed=await inspectSnapshot(current,crypto);
                 const before=recovery.restoreBasis(storage);
-                if(!confirm("Restore shared backup from "+describe(current)+"?\n"+parsed.stops.length+" addresses. This replaces this device's saved Home, addresses, route, gigs and planning. Permanent library and preferences stay on this device."))return false;
+                const impact=recovery.sharedManaged(storage)
+                    ? "Current shared addresses, Home, library and preferences are protected. Only a matching route/gig/planning backup can be restored."
+                    : "This replaces this device's saved Home, addresses, route, gigs and planning. Permanent library and preferences stay on this device.";
+                if(!confirm("Restore shared backup from "+describe(current)+"?\n"+parsed.stops.length+" addresses. "+impact))return false;
                 const reviewed={...meta(current),basis:await digest(crypto,before)};
                 if(recovery.restoreBasis(storage)!==before)throw Error("Local work changed during review. Review the backup again.");
                 const raw=JSON.stringify(reviewed);
@@ -253,7 +256,7 @@
         return Object.freeze({save,restore,clear,resume:()=>resolvePending(),state:get});
     }
     // Runs in the exclusive startup recovery view, with no normal app writers.
-    async function applyReviewedRestore({storage,sessionStorage,crypto,read}={}) {
+    async function applyReviewedRestore({storage,sessionStorage,crypto,read,verifyPermanent}={}) {
         const raw=sessionStorage.getItem(STAGE);
         let review;
         try{review=JSON.parse(raw);}catch{throw Error("Restore review is unavailable. Review the shared backup again.");}
@@ -264,7 +267,7 @@
         const parsed=await inspectSnapshot(snapshot,crypto);
         if(!same(meta(snapshot),meta(review))||recovery.restoreBasis(storage)!==before)throw Error("Shared backup or local work changed after review. No data was replaced.");
         const state={...readState(storage),baseline:baseline(snapshot,parsed),pending:null};
-        const result=recovery.restoreShared(storage,parsed,JSON.stringify(state));
+        const result=await recovery.restoreReviewedShared(storage,parsed,JSON.stringify(state),verifyPermanent);
         sessionStorage.removeItem(STAGE);
         return result;
     }

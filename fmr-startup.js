@@ -204,6 +204,9 @@
                 if (!rolling || rolling.HASH !== SHARED_RESTORE_HASH) throw Error("Shared restore unavailable.");
                 await rolling.applyReviewedRestore({
                     storage: root.localStorage, sessionStorage: root.sessionStorage, crypto: root.crypto,
+                    // The authenticated startup composition supplies this
+                    // scoped verifier; without it managed restore fails closed.
+                    verifyPermanent: root.FMRSharedRestoreVerifier,
                     async read() {
                         if (workspaceRouting) return root.FMRRouteConnection.request("backupRead");
                         const response = await root.fetch("/api/drive/backup", {

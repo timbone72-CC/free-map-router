@@ -11,6 +11,7 @@ const { CATEGORIES } = require("./fmr-workspace-role-policy.js");
 const { createGoogleAuthorization } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
 const { createSharedSyncService } = require("./fmr-shared-sync-http.js");
+const { createSharedLibraryGuard } = require("./fmr-shared-library-guard.js");
 
 class BusinessError extends Error {
     constructor(status, code, message) { super(message); this.status = status; this.code = code; }
@@ -181,12 +182,18 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
         const common = { fetchImpl, folderId };
         const records = { corrections: pins.corrections, manualWork: pins.manualWork };
         const createStore = () => createFirestoreDriveSaveStore({ environment: "candidate", workspaceId, request });
+        const syncGuard = syncMode === "owner-sync"
+            ? createSharedLibraryGuard({workspaceId,subject:env.FMR_WORKSPACE_SHARED_SYNC_OWNER_SUBJECT,
+                folderId,fileId:env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID,existingFileIds:pins,fetchImpl,reservations:createStore()})
+            : null;
+        if (syncGuard && (!on("FMR_AUTH_PERMANENT_READS") || !on("FMR_AUTH_PERMANENT_WRITES")))
+            throw Error("Shared sync requires exclusive governed library reads and writes.");
         if (on("FMR_AUTH_PERMANENT_READS")) {
             const reads = createGovernedDriveReader({ ...common, fileIds: records });
             operations.corrections = reads.corrections; operations.manualWork = reads.manualWork;
         }
         if (on("FMR_AUTH_PERMANENT_WRITES")) {
-            const writes = createGovernedDriveWriter({ ...common, fileIds: records, store: createStore(), clock });
+            const writes = createGovernedDriveWriter({ ...common, fileIds: records, store: syncGuard?.store ?? createStore(), clock, validateTarget: syncGuard?.validateTarget ?? null });
             operations.saveCorrections = writes.corrections; operations.saveManualWork = writes.manualWork;
         }
         if (on("FMR_AUTH_WORKBOOK_INBOX")) operations.inbox = createIsolatedWorkbookInboxReader({ ...common, fileId: pins.workbookInbox });
@@ -209,7 +216,8 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
                 env.FMR_WORKSPACE_SHARED_SYNC_ISOLATION !== "confirmed") throw Error("Shared record writer isolation required.");
             sharedSync = createSharedSyncService({ workspaceId, subject: env.FMR_WORKSPACE_SHARED_SYNC_OWNER_SUBJECT,
                 folderId, fileId: env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID, existingFileIds: pins,
-                key: env.FMR_WORKSPACE_SHARED_SYNC_KEY, workspaceStore, grant, fetchImpl, request, clock });
+                key: env.FMR_WORKSPACE_SHARED_SYNC_KEY, workspaceStore, grant, fetchImpl, request, clock,
+                store:syncGuard.store,protectedCheck:syncGuard.protectedCheck });
         }
     }
     if (!Object.keys(operations).length && !sharedSync) throw Error("At least one explicitly configured business operation required.");

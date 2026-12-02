@@ -826,7 +826,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
             ...(action === "delete" ? [{ action: "shared.delete", category }] : []),
         ]);
         intents.push({ action: "private.read", category: "home", targetSubject: identity.subject });
-        if (action !== "read") intents.push({ action: "private.write", category: "home", targetSubject: identity.subject });
+        intents.push({ action: "private.read", category: "preferences", targetSubject: identity.subject });
+        if (action !== "read") {
+            intents.push({ action: "private.write", category: "home", targetSubject: identity.subject });
+            intents.push({ action: "private.write", category: "preferences", targetSubject: identity.subject });
+        }
+        if (action === "delete") intents.push({ action: "shared.read", category: "manualWork" });
         const decision = await businessDecision(identity, credential, intents, true, row);
         const fileId = row.state.sharedSyncFileId;
         const documentPath = claimPath(fileId);

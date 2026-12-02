@@ -145,3 +145,14 @@ test("both permanent record actions serialize through the same session without c
     assert.equal(f.calls.filter(c => c.url === "/auth/status").length, 1);
     assert.equal(f.navigation(), 0);
 });
+test("library delta refuses stale edits and does not resend unchanged remote rows",()=>{
+    const f=fixture();
+    const a=library.upsertPropertyFromStop(library.emptyLibrary(date),{id:"a",address:"100 Main St"},{now:date,idFactory:()=>"a"});
+    const b=library.upsertPropertyFromStop(a,{id:"b",address:"200 Main St"},{now:date,idFactory:()=>"b"});
+    const archived=library.setPropertyArchived(a,"a",true,new Date(date.getTime()+1000));
+    const delta=f.api.planDelta("manualWork",a,b,archived);
+    assert.equal(delta.changed,true);
+    assert.deepEqual(delta.record.properties.map(p=>p.propertyId),["b"]);
+    assert.equal(f.api.planDelta("manualWork",a,a,archived).changed,false);
+    assert.throws(()=>f.api.planDelta("manualWork",null,a,archived),{code:"PERMANENT_DELTA_CONFLICT"});
+});

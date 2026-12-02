@@ -26,7 +26,7 @@ function fixture() {
         workspace: { schemaVersion: 1, ...actor, ownerSubject: actor.subject, status: "active" },
         memberships: ["owner","user"].map(subject => ({ workspaceId: "first", subject, role: subject, status: "active" })),
         resources: { environment: "candidate", workspaceId: "first", grantSubject: "owner", folderId, fileIds: existingFileIds },
-        permissions: [{ subject: "owner", grants: ["read:propertyNotes","write:propertyNotes"], ceiling: [] }],
+        permissions: [{ subject: "owner", grants: ["read:propertyNotes","write:propertyNotes","read:manualWork"], ceiling: [] }],
         devices: [[credential,"owner"],[userCredential,"user"]].map(([c, subject]) => ({ deviceId: c.deviceId, subject,
             label: subject, status: "approved", credentialHash: hash(c.secret), createdAt: start, changedAt: start })),
         entitlements: { schemaVersion: 1, status: "active", userAllowance: 2, deviceAllowance: 3,

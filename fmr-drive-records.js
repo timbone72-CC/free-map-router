@@ -194,7 +194,8 @@ function validPending(p) {
 // Requires verified, operator-pinned existing file IDs and exclusive ownership
 // of the Drive writer path. This is cooperative serialization, not Drive CAS.
 // No creation on an empty drive.file search, no automatic lease takeover.
-function createGovernedDriveWriter({ fetchImpl, store, fileIds, folderId = WORKBOOK_FOLDER_ID, clock = Date.now } = {}) {
+function createGovernedDriveWriter({ fetchImpl, store, fileIds, folderId = WORKBOOK_FOLDER_ID, clock = Date.now, validateTarget = null } = {}) {
+    if (validateTarget !== null && typeof validateTarget !== "function") throw Error("Invalid target guard.");
     if (!store || !fileIds || Object.keys(TYPES).some(k =>
         typeof fileIds[k] !== "string" || !ID.test(fileIds[k]) || fileIds[k] === WORKBOOK_FOLDER_ID) ||
         fileIds.corrections === fileIds.manualWork) throw Error("Verified permanent file IDs and save store are required.");
@@ -240,6 +241,7 @@ function createGovernedDriveWriter({ fetchImpl, store, fileIds, folderId = WORKB
         try {
             const verified = await snapshot(kind, token);
             if (verified.file.version !== pending.baseVersion || verified.digest !== pending.baseDigest) throw stale();
+            if (validateTarget) await validateTarget(kind, token, merged);
             if (targetDigest !== pending.baseDigest) {
                 // Once dispatch is possible, even a timeout or rejected response
                 // may be ambiguous. Keep the durable reservation until verified.

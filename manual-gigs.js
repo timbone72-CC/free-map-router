@@ -126,7 +126,7 @@
         return jobs.find((job) => job.addressKey === key) || null;
     }
 
-    function findOrCreateStop(address) {
+    async function findOrCreateStop(address) {
         const normalizedAddress = normalizeAddress(address);
         if (!normalizedAddress) {
             throw new Error("Address is required.");
@@ -145,8 +145,13 @@
             throw new Error("The manual gig address could not be saved.");
         }
 
-        writeJobs([...jobs, stop]);
+        await saveLibraryStops([...jobs, stop]);
         return jobs.find((job) => job.id === stop.id) || stop;
+    }
+
+    async function saveLibraryStops(next) {
+        if (root.FMRSharedAddressControls?.active) return root.FMRSharedAddressControls.saveStops(next, jobs);
+        return writeJobs(next);
     }
 
     function captureGigProperties({ touch = false } = {}) {
@@ -192,22 +197,38 @@
                 const local = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
                 const baseline = JSON.stringify(manualWorkLibrary);
                 const storedBaseline = JSON.stringify(readManualWork(localStorage));
-                const result = await api.save("manualWork", local, remote.digest, parseManualWorkRecord);
+                const observedKey = "fmr_manual_work_observed_v1";
+                const observedRaw = localStorage.getItem(observedKey);
+                const observed = observedRaw === null ? null : parseManualWorkRecord(observedRaw);
+                const delta = api.planDelta("manualWork", observed, local, remote.record);
+                const result = delta.changed
+                    ? await api.save("manualWork", delta.record, remote.digest, parseManualWorkRecord)
+                    : remote;
                 const newer = JSON.stringify(manualWorkLibrary) !== baseline ||
                     JSON.stringify(readManualWork(localStorage)) !== storedBaseline;
                 // A save result must not replace work edited while it was in flight.
-                const current = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
-                const verified = newer ? mergeManualWorkLibraries(result.record, current) : result.record;
+                if (newer) {
+                    setManualWorkStatus("Earlier changes saved. Newer changes remain on this device; Sync Library to verify them.");
+                    return { saved: false, restoredCount: 0 };
+                }
+                const verified = result.record;
                 const restored = restoreLibraryPropertiesToStops(verified, jobs);
-                if (restored.restoredCount > 0) writeJobs(restored.stops);
+                if (restored.restoredCount > 0) {
+                    if (root.FMRSharedAddressControls?.active) await root.FMRSharedAddressControls.saveStops(restored.stops, jobs);
+                    else writeJobs(restored.stops);
+                }
+                if (JSON.stringify(manualWorkLibrary) !== baseline ||
+                    JSON.stringify(readManualWork(localStorage)) !== storedBaseline) {
+                    setManualWorkStatus("Newer library changes remain on this device. Sync Library to review.");
+                    return { saved: false, restoredCount: restored.restoredCount };
+                }
+                // Never advance the observed baseline while a local mutation
+                // is still unconfirmed. Persist local data before observation.
                 persistManualWork(verified);
+                if (!newer) localStorage.setItem(observedKey, JSON.stringify(result.record));
                 renderManualWorkList();
                 renderHomeDueSummary();
                 renderJobsList();
-                if (newer) {
-                    setManualWorkStatus("Earlier changes saved. Newer changes remain on this device; Sync Library to verify them.");
-                    return { saved: false, restoredCount: restored.restoredCount };
-                }
                 if (successMessage) setManualWorkStatus(
                     successMessage + (restored.restoredCount > 0 ? " Restored " + restored.restoredCount + " saved addresses from the library." : "")
                 );
@@ -235,7 +256,7 @@
             const merged = mergeManualWorkLibraries(remote, manualWorkLibrary);
             const restored = restoreLibraryPropertiesToStops(merged, jobs);
             if (restored.restoredCount > 0) {
-                writeJobs(restored.stops);
+                await saveLibraryStops(restored.stops);
             }
             persistManualWork(merged);
             await saveManualWorkToDrive(token, manualWorkLibrary);
@@ -691,7 +712,7 @@
 
         try {
             const restored = restoreLibraryPropertiesToStops(manualWorkLibrary, jobs);
-            if (restored.restoredCount > 0) writeJobs(restored.stops);
+            if (restored.restoredCount > 0) await saveLibraryStops(restored.stops);
             const stop = jobs.find((job) => propertyMatchesStop(property, job));
             if (!stop) {
                 throw new Error("The scheduled property could not be restored as a saved address.");
@@ -778,7 +799,7 @@
 
         if (!archived) {
             const restored = restoreLibraryPropertiesToStops(manualWorkLibrary, jobs);
-            if (restored.restoredCount > 0) writeJobs(restored.stops);
+            if (restored.restoredCount > 0) await saveLibraryStops(restored.stops);
         }
 
         renderManualWorkList();
@@ -899,7 +920,7 @@
         }
 
         try {
-            const stop = findOrCreateStop(address);
+            const stop = await findOrCreateStop(address);
             const previous = editingGigId
                 ? manualGigs.find((gig) => gig.id === editingGigId) || null
                 : null;
@@ -1159,7 +1180,10 @@
             },
             true,
         );
-        jobForm?.addEventListener("submit", remapGigsAfterAddressSubmit);
+        root.FMRSharedAddressSaved = remapGigsAfterAddressSubmit;
+        jobForm?.addEventListener("submit", () => {
+            if (!root.FMRSharedAddressControls?.active) remapGigsAfterAddressSubmit();
+        });
 
         document
             .getElementById("jobList")

@@ -8,21 +8,22 @@ const {createRecord,applyOperation}=require("../fmr-shared-sync.js");
 const {createSharedSyncProof}=require("../fmr-shared-sync-proof.js");
 const {createController}=require("../fmr-shared-address-sync.js");
 const scope={environment:"candidate",workspaceId:"first",subject:"owner",deviceId:randomUUID()};
-const proof=createSharedSyncProof({workspaceId:scope.workspaceId,subject:scope.subject,fileId:"file",key:"a".repeat(64)});
+const proof=createSharedSyncProof({workspaceId:scope.workspaceId,subject:scope.subject,fileId:"file",key:"a".repeat(64),allowRemoval:true});
 const stop=(id,address,extra={})=>contract.normalizeStop({id,address,...extra});
 function fixture(){
     const rows=new Map(),calls=[],references={routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]};
     const tails=new Map();
     let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false;
     const projections=[];
-    let stops=[],home=null,record=createRecord(scope);
+    let stops=[],home=null,preference=true,record=createRecord(scope);
     const clone=v=>structuredClone(v);
     const storage={async read(k){return clone(rows.get(k)??null);},async replace(k,v){if(failCommit&&k.startsWith("address-baseline:")&&v.journal===null)throw Error("fixture interrupted commit");rows.set(k,clone(v));}};
     const locks={request(name,_opts,fn){const task=(tails.get(name)||Promise.resolve()).catch(()=>{}).then(fn);tails.set(name,task);return task;}};
     const local={readStops:()=>clone(stops),readHome:()=>clone(home),
         writeStops(next){if(failLocal)return false;stops=clone(next);return true;},
         writeHome(next){if(failLocal||failHome)return false;home=clone(next);return true;},
-        canProject:()=>!protect,onProjection:info=>projections.push(clone(info))};
+        readPreference:()=>preference,writePreference(value){preference=value;return true;},
+        canProject:()=>!protect,canRemove:()=>!protect,onProjection:info=>projections.push(clone(info))};
     const snapshot=()=>{const {receipts,...projection}=record;return {record:clone(projection),proofs:proof.issue(record,scope.deviceId)};};
     const request=async(kind,e)=>{
         assert.equal(kind,"sharedSync");
@@ -172,8 +173,12 @@ test("unexpected local edits, conflicts and tombstones cannot be overwritten by 
     assert.deepEqual(f.local.readStops(),[drift]);
     f.local.writeStops([a]);
     f.remote([{kind:"delete",id:server,generation:1,baseRecordRevision:f.record().revision}]);
-    assert.equal((await c.resume()).code,"SYNC_DELETION_REVIEW");
+    f.protect(true);
+    assert.equal((await c.resume()).code,"SYNC_PROTECTED_REFERENCE");
     assert.deepEqual(f.local.readStops(),[a]);
+    f.protect(false);
+    assert.equal((await c.resume()).projected,true);
+    assert.deepEqual(f.local.readStops(),[]);
 });
 test("journal recovers split local writes and never generates a second identity after restart",async()=>{
     const f=fixture(),c=f.controller();await c.initialize(f.snapshot(),{});
@@ -213,7 +218,7 @@ test("conflicting queued edit stops inbound projection and preserves original pe
 });
 test("app projection callbacks protect stored plan days and render without changing route membership",()=>{
     const source=readFileSync(require.resolve("../app.js"),"utf8");
-    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged })");
+    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged, preferenceChanged })");
     const end=source.indexOf("\n    }),",start);
     assert.ok(start>=0&&end>start);
     const callback=source.slice(start,end);
@@ -221,4 +226,88 @@ test("app projection callbacks protect stored plan days and render without chang
     assert.match(callback,/changedLocalIds\.some\(id => protectedIds\.has\(id\)\)/);
     assert.match(callback,/homeDraftLatitude/);
     assert.doesNotMatch(callback,/writeRouteHistory\(|writeGigs\(|remapRouteStopIds\(/);
+});
+test("multi-address import durably queues one operation and never deletes by omission",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    const next=stop(a.id,a.address,{notes:"updated"}),b=stop("local-b","2 Example St");
+    f.online(false);
+    await assert.rejects(c.saveStops([b],[a]),{code:"SYNC_DELETION_REVIEW"});
+    await c.saveStops([next,b],[a]);
+    assert.equal((await c.inspect()).length,1);
+    assert.deepEqual(f.local.readStops(),[next,b]);
+    f.online(true);
+    assert.equal((await c.resume()).pending,0);
+    assert.equal(f.calls[0].operation.changes.length,2);
+    assert.equal(f.record().stops[server].notes.value,"updated");
+    assert.equal(f.local.readStops()[1].id,b.id);
+});
+test("general Home By preference queues offline and incoming change respects route protection",async()=>{
+    const f=fixture(),c=f.controller();await c.initialize(f.snapshot(),{});
+    f.online(false);await c.savePreference(false,true);
+    assert.equal(f.local.readPreference(),false);
+    f.online(true);assert.equal((await c.resume()).pending,0);
+    assert.equal(f.record().ownerPrivate.preferences.homeByEnabled.value,false);
+    f.remote([{kind:"private",field:"homeByEnabled",baseFieldRevision:f.record().ownerPrivate.preferences.homeByEnabled.revision,value:true}]);
+    f.protect(true);assert.equal((await c.resume()).code,"SYNC_ROUTE_REVIEW");
+    assert.equal(f.local.readPreference(),false);
+    f.protect(false);await c.resume();assert.equal(f.local.readPreference(),true);
+});
+test("explicit removal rechecks references, waits for receipt, and requires explicit re-add",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.protect(true);await assert.rejects(c.deleteStop(a),{code:"SYNC_PROTECTED_REFERENCE"});
+    f.protect(false);await c.deleteStop(a);assert.deepEqual(f.local.readStops(),[a]);
+    f.protect(true);assert.equal((await c.resume()).paused,true);assert.equal(f.calls.length,0);
+    f.protect(false);assert.equal((await c.resume()).pending,0);
+    assert.deepEqual(f.local.readStops(),[]);
+    assert.ok(f.record().tombstones[server+":1"]);
+    const b=stop("local-b",a.address);
+    await assert.rejects(c.saveStops([b],[]),{code:"SYNC_DELETION_REVIEW"});
+    assert.equal(await c.wasDeleted(b),true);
+    await c.readdStop(b);assert.equal((await c.resume()).pending,0);
+    assert.equal(f.record().stops[server].generation,2);
+    assert.equal(f.local.readStops()[0].address,a.address);
+    assert.notEqual(f.local.readStops()[0].id,a.id);
+});
+test("route restoration requires exact current shared records and no pending writes",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    assert.equal(await c.verifyRestore([a],null),true);
+    await assert.rejects(c.verifyRestore([],null),{code:"SYNC_RESTORE_REVIEW"});
+    f.remote([remoteEdit(f.record(),server,"notes","new")]);
+    await assert.rejects(c.verifyRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+    await c.resume();
+    const current=f.local.readStops();
+    f.online(false);await c.saveStop(stop(a.id,a.address,{notes:"pending"}),current[0]);
+    await assert.rejects(c.verifyRestore(current,null),{code:"SYNC_PENDING_REVIEW"});
+});
+test("actual workbook inbox owner stages exact order IDs only after durable shared import",async()=>{
+    const f=fixture(),c=f.controller();await c.initialize(f.snapshot(),{});
+    f.online(false);
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
+    const history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,
+        jobs:[],routeHistory:history.normalizeRouteHistory(null),routeIds:[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
+        loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
+        confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const original=f.local.writeStops;
+    f.local.writeStops=next=>{const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
+    const saveStart=source.indexOf("async function saveSharedStopList("),saveEnd=source.indexOf("\nfunction blockSharedAddressDeletion",saveStart);
+    const importStart=source.indexOf("async function syncWorkbookInboxFrom("),importEnd=source.indexOf("\nasync function checkWorkbookRouteFromDrive",importStart);
+    vm.runInNewContext(source.slice(saveStart,saveEnd)+"\n"+source.slice(importStart,importEnd),context);
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:"2026-12-02T12:00:00.000Z",planningDate:"2026-12-03",addresses:[
+            {address:"100 Example St, Elk City, OK 73644",source:"GIS",orderIds:["100001","100002"],expectedPay:0,expectedPayComplete:false}]};
+    f.failLocal(true);
+    await assert.rejects(context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)));
+    assert.equal(context.routeHistory.pending,null);
+    f.failLocal(false);await c.resume();
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"newer");
+    const stored=history.readRouteHistory(localStorage,new Set(context.jobs.map(s=>s.id)));
+    assert.equal(stored.pending.planningDate,payload.planningDate);
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[context.jobs[0].id]),["100001","100002"]);
+    assert.equal(context.jobs[0].source,"GIS");
+    f.online(true);assert.equal((await c.resume()).pending,0);
 });

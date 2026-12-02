@@ -9,12 +9,14 @@ const exact = (v, keys) => v && typeof v === "object" && !Array.isArray(v) &&
 const fail = (status,code) => new DriveRecordError(status,code,"Shared data operation could not be confirmed. Keep local work.");
 
 function createSharedSyncService({ workspaceId, subject, folderId, fileId, existingFileIds,
-    key, workspaceStore, grant, fetchImpl, request, store, clock = Date.now } = {}) {
+    key, workspaceStore, grant, fetchImpl, request, store, clock = Date.now, protectedCheck = null } = {}) {
+    const allowRemoval = typeof protectedCheck === "function";
+    if (allowRemoval && !store) throw Error("Shared and library writer reservation required.");
     const access = createSharedSyncAccess({ workspaceId, subject, folderId, fileId, existingFileIds,
-        workspaceStore, grant, clock });
-    const proofs = createSharedSyncProof({ key, workspaceId, subject, fileId });
+        workspaceStore, grant, clock, allowRemoval });
+    const proofs = createSharedSyncProof({ key, workspaceId, subject, fileId, allowRemoval });
     const storage = createSharedSyncStorage({ environment: "candidate", workspaceId, subject, folderId, fileId,
-        existingFileIds: Object.values(existingFileIds), exclusiveWriter: true, fetchImpl, request, store, clock });
+        existingFileIds: Object.values(existingFileIds), exclusiveWriter: true, fetchImpl, request, store, clock, protectedCheck });
     async function handle(method, context) {
         const { actor, credential, input, sessionExpiresAt, revalidateSession } = context ?? {};
         if (typeof revalidateSession !== "function") throw fail(403,"SHARED_ACCESS_DENIED");

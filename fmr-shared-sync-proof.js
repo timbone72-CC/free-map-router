@@ -11,7 +11,7 @@ const fail = code => { throw new SyncError(code); };
 // Stable server-only key. Bind proof to the exact owner, device, epoch,
 // snapshot revision, record identity/generation and observed field revision.
 // Proof of server issuance, not proof of a human viewing the field.
-function createSharedSyncProof({ key, workspaceId, subject, fileId } = {}) {
+function createSharedSyncProof({ key, workspaceId, subject, fileId, allowRemoval = false } = {}) {
     if (typeof key !== "string" || !HEX.test(key) ||
         ![workspaceId,subject,fileId].every(v => typeof v === "string" && v.length > 0))
         throw Error("Pinned shared sync proof configuration required.");
@@ -30,24 +30,37 @@ function createSharedSyncProof({ key, workspaceId, subject, fileId } = {}) {
         return {
             root: sign(["root"]),
             home: sign(["home",record.ownerPrivate.home.revision]),
+            preferences: { homeByEnabled: sign(["preference","homeByEnabled",record.ownerPrivate.preferences.homeByEnabled?.revision??0]) },
+            removals: {
+                deletes: Object.fromEntries(Object.values(record.stops).map(s => [s.id,
+                    sign(["delete",s.id,s.generation,Math.max(...FIELDS.map(f=>s[f].revision))])])),
+                readds: Object.fromEntries(Object.entries(record.tombstones).map(([k,t])=>[k,
+                    sign(["readd",t.id,t.generation,t.deletedRevision])]))
+            },
             stops: Object.fromEntries(Object.values(record.stops).map(s => [s.id,
                 Object.fromEntries(FIELDS.map(f => [f,sign(["stop",s.id,s.generation,f,s[f].revision])]))])),
         };
     }
     function verify(operation, proof, deviceId) {
         validateOperation(operation);
-        if (operation.changes.some(c => c.kind === "delete" || c.kind === "readd"))
-            fail("SHARED_REFERENCE_CHECK_REQUIRED");
+        if (operation.changes.some(c => c.kind === "delete" || c.kind === "readd") &&
+            (!allowRemoval || operation.changes.length !== 1)) fail("SHARED_REFERENCE_CHECK_REQUIRED");
         if (!exact(proof, ["root","changes"]) || !Array.isArray(proof.changes) ||
             proof.changes.length !== operation.changes.length) fail("BASELINE_INVALID");
         const sign = selector => mac(deviceId,operation.epoch,operation.baseRevision,selector);
         if (!matches(proof.root,sign(["root"]))) fail("BASELINE_INVALID");
         for (const [i,c] of operation.changes.entries()) {
             const p = proof.changes[i];
-            if (c.kind === "create") {
+            if (c.kind === "delete" || c.kind === "readd") {
+                if (!exact(p,["removal"]) || !matches(p.removal,sign([c.kind,c.id,c.generation,
+                    c.kind === "delete" ? c.baseRecordRevision : c.deletedRevision]))) fail("BASELINE_INVALID");
+            } else if (c.kind === "create") {
                 if (!exact(p,[])) fail("BASELINE_INVALID");
             } else if (c.kind === "private") {
-                if (!exact(p,["home"]) || !matches(p.home,sign(["home",c.baseFieldRevision]))) fail("BASELINE_INVALID");
+                if(c.field==="home"){
+                    if (!exact(p,["home"]) || !matches(p.home,sign(["home",c.baseFieldRevision]))) fail("BASELINE_INVALID");
+                }else if(!exact(p,["homeByEnabled"])||!matches(p.homeByEnabled,sign(["preference","homeByEnabled",c.baseFieldRevision])))
+                    fail("BASELINE_INVALID");
             } else {
                 const fields = Object.keys(c.fields);
                 if (!exact(p,fields)) fail("BASELINE_INVALID");

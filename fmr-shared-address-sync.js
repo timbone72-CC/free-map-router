@@ -29,9 +29,27 @@
         requireOk(exact(snapshot,["record","proofs"])&&r?.schemaVersion===1&&r.workspaceId===scope.workspaceId&&
             r.ownerPrivate?.subject===scope.subject&&uuid(r.epoch)&&rev(r.revision)&&
             r.stops&&typeof r.stops==="object"&&!Array.isArray(r.stops)&&r.tombstones&&
-            exact(p,["root","home","stops"])&&hash(p.root)&&hash(p.home)&&
+            exact(p,["root","home","stops","preferences","removals"])&&hash(p.root)&&hash(p.home)&&
+            exact(p.preferences,["homeByEnabled"])&&hash(p.preferences.homeByEnabled)&&
+            r.ownerPrivate.preferences&&typeof r.ownerPrivate.preferences==="object"&&!Array.isArray(r.ownerPrivate.preferences)&&
+            Object.keys(r.ownerPrivate.preferences).every(k=>k==="homeByEnabled")&&
+            (!Object.hasOwn(r.ownerPrivate.preferences,"homeByEnabled")||
+                (exact(r.ownerPrivate.preferences.homeByEnabled,["revision","value"])&&
+                 typeof r.ownerPrivate.preferences.homeByEnabled.value==="boolean"&&
+                 rev(r.ownerPrivate.preferences.homeByEnabled.revision)&&r.ownerPrivate.preferences.homeByEnabled.revision>0&&
+                 r.ownerPrivate.preferences.homeByEnabled.revision<=r.revision))&&
             rev(r.ownerPrivate.home?.revision)&&r.ownerPrivate.home.revision<=r.revision&&
-            exact(p.stops,Object.keys(r.stops)));
+            exact(p.stops,Object.keys(r.stops))&&exact(p.removals,["deletes","readds"])&&
+            exact(p.removals.deletes,Object.keys(r.stops))&&exact(p.removals.readds,Object.keys(r.tombstones))&&
+            Object.values(p.removals.deletes).every(hash)&&Object.values(p.removals.readds).every(hash));
+        requireOk(typeof r.tombstones==="object"&&!Array.isArray(r.tombstones));
+        for(const [k,t] of Object.entries(r.tombstones)){
+            requireOk(exact(t,["id","generation","addressKeys","deletedRevision"])&&id(t.id)&&
+                rev(t.generation)&&t.generation>0&&k===t.id+":"+t.generation&&
+                rev(t.deletedRevision)&&t.deletedRevision>0&&t.deletedRevision<=r.revision&&
+                Array.isArray(t.addressKeys)&&t.addressKeys.length>0&&
+                t.addressKeys.every(a=>typeof a==="string"&&a&&contract.addressKey(a)===a));
+        }
         for(const [k,s] of Object.entries(r.stops)){
             requireOk(id(k)&&s.id===k&&rev(s.generation)&&s.generation>0&&exact(p.stops[k],FIELDS));
             for(const f of FIELDS)requireOk(rev(s[f]?.revision)&&s[f].revision>0&&s[f].revision<=r.revision&&
@@ -43,9 +61,11 @@
         if(h!==null) requireOk(h&&equal(homeValue(contract.normalizeHome({...h.identity,...h.pin})),h));
         return snapshot;
     }
-    function validateMappings(mapping,snapshot){
+    const pref=r=>r.ownerPrivate.preferences.homeByEnabled??{value:null,revision:0};
+    function validateMappings(mapping,snapshot,allowDeleted=false){
         requireOk(mapping&&typeof mapping==="object"&&!Array.isArray(mapping)&&
-            Object.keys(mapping).every(id)&&Object.values(mapping).every(v=>id(v)&&Object.hasOwn(snapshot.record.stops,v))&&
+            Object.keys(mapping).every(id)&&Object.values(mapping).every(v=>id(v)&&(Object.hasOwn(snapshot.record.stops,v)||
+                allowDeleted&&Object.values(snapshot.record.tombstones).some(t=>t.id===v)))&&
             new Set(Object.values(mapping)).size===Object.keys(mapping).length,"SYNC_MAPPING_REQUIRED");
     }
     // Permanent data is addressed by server ID; device route/gig identifiers
@@ -54,7 +74,7 @@
         requireOk(scope?.environment==="candidate"&&id(scope.workspaceId)&&id(scope.subject)&&uuid(scope.deviceId)&&
             typeof store?.read==="function"&&typeof store?.replace==="function"&&typeof locks?.request==="function"&&
             typeof crypto?.randomUUID==="function"&&typeof request==="function"&&typeof canUseLocal==="function"&&
-            typeof isConnected==="function"&&["readStops","readHome","writeStops","writeHome","canProject"].every(k=>typeof local?.[k]==="function"),
+            typeof isConnected==="function"&&["readStops","readHome","writeStops","writeHome","readPreference","writePreference","canProject","canRemove"].every(k=>typeof local?.[k]==="function"),
             "SYNC_CONFIGURATION_INVALID");
         scope=Object.freeze({...scope});
         const key="address-baseline:"+JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
@@ -63,82 +83,141 @@
         async function baseline(){
             authorized();
             const state=await store.read(key);
-            requireOk(exact(state,["version","snapshot","mapping","applied","journal"])&&state.version===2);
-            validateSnapshot(state.snapshot,scope);validateMappings(state.mapping,state.snapshot);
-            requireOk(exact(state.applied,["stops","home"])&&exact(state.applied.stops,Object.keys(state.mapping))&&
+            requireOk(exact(state,["version","snapshot","mapping","applied","journal"])&&state.version===3);
+            validateSnapshot(state.snapshot,scope);validateMappings(state.mapping,state.snapshot,true);
+            requireOk(exact(state.applied,["stops","home","homeByEnabled"])&&typeof state.applied.homeByEnabled==="boolean"&&exact(state.applied.stops,Object.keys(state.mapping))&&
                 Object.entries(state.applied.stops).every(([k,v])=>v?.id===k&&equal(contract.normalizeStop(v),v))&&
                 (state.applied.home===null||equal(contract.normalizeHome(state.applied.home),state.applied.home)));
+            checkDeletedMappings(state.mapping,state.snapshot,state.applied);
             return state;
+        }
+        function checkDeletedMappings(mapping,snapshot,applied){
+            for(const [k,v] of Object.entries(mapping))if(!snapshot.record.stops[v]){
+                const history=Object.values(snapshot.record.tombstones).filter(t=>t.id===v);
+                requireOk(history.some(t=>keys(applied.stops[k]).every(key=>t.addressKeys.includes(key))),
+                    "SYNC_DELETION_REVIEW");
+            }
+        }
+        function checkMappedGenerations(state,snapshot){
+            for(const v of Object.values(state.mapping))if(!state.snapshot.record.stops[v]&&snapshot.record.stops[v])
+                throw fail("SYNC_DELETION_REVIEW");
         }
         async function persist(state){authorized();await store.replace(key,clone(state));}
         const assertUnique=(stops,stop,exclude)=>requireOk(!stops.some(s=>s.id!==exclude&&
             keys(s).some(k=>keys(stop).includes(k))),"SYNC_DUPLICATE_REVIEW");
+        function rejectTombstone(snapshot,stop){
+            const history=Object.values(snapshot.record.tombstones);
+            requireOk(!history.some(t=>t.addressKeys.some(k=>keys(stop).includes(k))),"SYNC_DELETION_REVIEW");
+        }
+        const isRemoval=op=>op.changes.some(c=>["delete","readd"].includes(c.kind));
+        const findLocal=(state,serverId)=>Object.keys(state.mapping).find(k=>state.mapping[k]===serverId);
+        function checkRemoval(state,change){
+            if(change.kind==="delete"){
+                const localId=findLocal(state,change.id);
+                const stop=local.readStops().find(s=>s.id===localId);
+                requireOk(stop&&equal(stop,state.applied.stops[localId])&&local.canRemove(stop)===true,
+                    "SYNC_PROTECTED_REFERENCE");
+            }else{
+                requireOk(!findLocal(state,change.id),"SYNC_DELETION_REVIEW");
+                const next=contract.normalizeStop({id:change.id,...flatten(change)});
+                assertUnique(local.readStops(),next,next.id);
+                requireOk(!local.readStops().some(s=>s.id===next.id),"SYNC_MAPPING_REQUIRED");
+            }
+            return true;
+        }
+        async function beforeDispatch(envelope){
+            if(!isRemoval(envelope.operation))return true;
+            return checkRemoval(await baseline(),envelope.operation.changes[0]);
+        }
         async function applyIntent(envelope){
             const state=await baseline(),r=state.snapshot.record;
-            requireOk(envelope.operation.epoch===r.epoch&&envelope.operation.changes.length===1);
-            const c=envelope.operation.changes[0];
-            if(c.kind==="private"){
+            requireOk(envelope.operation.epoch===r.epoch);
+            const changes=envelope.operation.changes;
+            if(isRemoval(envelope.operation))return checkRemoval(state,changes[0]);
+            if(changes.some(c=>c.kind==="private")){
+                requireOk(changes.length===1,"SYNC_OPERATION_INVALID");
+                const c=changes[0];
+                if(c.field==="homeByEnabled"){
+                    const current=local.readPreference();
+                    if(current===c.value)return true;
+                    requireOk(c.baseFieldRevision===pref(r).revision&&
+                        current===state.applied.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+                    authorized();return await local.writePreference(c.value)===true;
+                }
                 const current=local.readHome();
                 if(equal(homeValue(current),c.value))return true;
                 requireOk(c.baseFieldRevision===r.ownerPrivate.home.revision&&equal(homeValue(current),r.ownerPrivate.home.value)&&c.value!==null,"SYNC_LOCAL_CONFLICT");
                 const next=contract.normalizeHome({...c.value.identity,...c.value.pin});
                 authorized();return await local.writeHome(next)===true;
             }
-            const stops=local.readStops();
-            if(c.kind==="create"){
-                const next=contract.normalizeStop({id:c.localId,...flatten(c)});
-                requireOk(next&&equal(groups(next),Object.fromEntries(FIELDS.map(f=>[f,c[f]]))),"SYNC_LOCAL_CONFLICT");
-                const old=stops.find(s=>s.id===c.localId);
-                if(old){requireOk(equal(groups(old),groups(next)),"SYNC_LOCAL_CONFLICT");return true;}
-                assertUnique(stops,next,c.localId);
-                authorized();return await local.writeStops([...stops,next])===true;
+            const before=local.readStops(),stops=clone(before);
+            for(const c of changes){
+                if(c.kind==="create"){
+                    const next=contract.normalizeStop({id:c.localId,...flatten(c)});
+                    requireOk(next&&equal(groups(next),Object.fromEntries(FIELDS.map(f=>[f,c[f]]))),"SYNC_LOCAL_CONFLICT");
+                    rejectTombstone(state.snapshot,next);
+                    const old=stops.find(s=>s.id===c.localId);
+                    if(old){requireOk(equal(groups(old),groups(next)),"SYNC_LOCAL_CONFLICT");continue;}
+                    assertUnique(stops,next,c.localId);
+                    stops.push(next);continue;
+                }
+                requireOk(c.kind==="edit","SYNC_OPERATION_INVALID");
+                const localId=Object.keys(state.mapping).find(k=>state.mapping[k]===c.id);
+                const i=stops.findIndex(s=>s.id===localId),old=stops[i],remote=r.stops[c.id];
+                requireOk(old&&remote?.generation===c.generation,"SYNC_LOCAL_CONFLICT");
+                const nextGroups=groups(old);
+                for(const [f,d] of Object.entries(c.fields)){
+                    if(equal(nextGroups[f],d.value))continue;
+                    requireOk(remote[f].revision===d.baseFieldRevision&&equal(nextGroups[f],remote[f].value),"SYNC_LOCAL_CONFLICT");
+                    nextGroups[f]=d.value;
+                }
+                const next=contract.normalizeStop({id:localId,...flatten(nextGroups)});
+                requireOk(next&&equal(groups(next),nextGroups),"SYNC_LOCAL_CONFLICT");
+                assertUnique(stops,next,localId);
+                stops[i]=next;
             }
-            requireOk(c.kind==="edit","SYNC_OPERATION_INVALID");
-            const localId=Object.keys(state.mapping).find(k=>state.mapping[k]===c.id);
-            const old=stops.find(s=>s.id===localId),remote=r.stops[c.id];
-            requireOk(old&&remote?.generation===c.generation,"SYNC_LOCAL_CONFLICT");
-            const nextGroups=groups(old);
-            for(const [f,d] of Object.entries(c.fields)){
-                if(equal(nextGroups[f],d.value))continue;
-                requireOk(remote[f].revision===d.baseFieldRevision&&equal(nextGroups[f],remote[f].value),"SYNC_LOCAL_CONFLICT");
-                nextGroups[f]=d.value;
-            }
-            const next=contract.normalizeStop({id:localId,...flatten(nextGroups)});
-            requireOk(next&&equal(groups(next),nextGroups),"SYNC_LOCAL_CONFLICT");
-            assertUnique(stops,next,localId);
-            if(equal(old,next))return true;
-            authorized();return await local.writeStops(stops.map(s=>s.id===localId?next:s))===true;
+            if(equal(before,stops))return true;
+            authorized();return await local.writeStops(stops)===true;
         }
         async function applyReceipt(envelope,receipt){
             const state=await baseline();
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
             requireOk(snapshot.record.epoch===envelope.operation.epoch&&snapshot.record.revision>=receipt.revision,"SYNC_BASELINE_REQUIRED");
+            if(isRemoval(envelope.operation)){
+                await projectSnapshot(state,snapshot);
+                return true;
+            }
             const mapping={...state.mapping};
             for(const [localId,serverId] of Object.entries(receipt.idRemap??{})){
                 requireOk(local.readStops().some(s=>s.id===localId)&&(!Object.hasOwn(mapping,localId)||mapping[localId]===serverId),
                     "SYNC_MAPPING_REQUIRED");
                 mapping[localId]=serverId;
             }
-            validateMappings(mapping,snapshot);
+            validateMappings(mapping,snapshot,true);
             checkProgress(state.snapshot,snapshot);
-            const applied=clone(state.applied),c=envelope.operation.changes[0];
-            if(c.kind==="create"){
-                applied.stops[c.localId]=contract.normalizeStop({id:c.localId,...flatten(c)});
-            }else if(c.kind==="private"){
-                applied.home=contract.normalizeHome({...c.value.identity,...c.value.pin});
-            }else{
-                const localId=Object.keys(mapping).find(k=>mapping[k]===c.id);
-                requireOk(localId&&applied.stops[localId],"SYNC_MAPPING_REQUIRED");
-                const g=groups(applied.stops[localId]);
-                for(const [f,d] of Object.entries(c.fields))g[f]=d.value;
-                applied.stops[localId]=contract.normalizeStop({id:localId,...flatten(g)});
+            checkMappedGenerations(state,snapshot);
+            const applied=clone(state.applied);
+            for(const c of envelope.operation.changes){
+                if(c.kind==="create"){
+                    applied.stops[c.localId]=contract.normalizeStop({id:c.localId,...flatten(c)});
+                }else if(c.kind==="private"){
+                    if(c.field==="homeByEnabled")applied.homeByEnabled=c.value;
+                    else applied.home=contract.normalizeHome({...c.value.identity,...c.value.pin});
+                }else{
+                    const localId=Object.keys(mapping).find(k=>mapping[k]===c.id);
+                    requireOk(localId&&applied.stops[localId],"SYNC_MAPPING_REQUIRED");
+                    const g=groups(applied.stops[localId]);
+                    for(const [f,d] of Object.entries(c.fields))g[f]=d.value;
+                    applied.stops[localId]=contract.normalizeStop({id:localId,...flatten(g)});
+                }
             }
+            checkDeletedMappings(mapping,snapshot,applied);
             // Keep the acknowledged local values separate from the latest
             // server snapshot, which may include other devices' changes.
-            await persist({version:2,snapshot,mapping,applied,journal:null});
+            await persist({version:3,snapshot,mapping,applied,journal:null});
             return true;
         }
-        const queue=queueApi.createQueue({scope,store,locks,crypto,request,canUseLocal,isConnected,applyIntent,applyReceipt,onState});
+        const queue=queueApi.createQueue({scope,store,locks,crypto,request,canUseLocal,isConnected,applyIntent,applyReceipt,beforeDispatch,onState});
         async function initialize(snapshot,mapping){
             snapshot=clone(snapshot);mapping=clone(mapping);
             return serial(async()=>{
@@ -148,33 +227,39 @@
                 const stops=local.readStops();
                 requireOk(stops.length===Object.keys(mapping).length&&Object.keys(mapping).length===Object.keys(snapshot.record.stops).length&&
                     stops.every(s=>Object.hasOwn(mapping,s.id)&&equal(groups(s),remoteGroups(snapshot.record.stops[mapping[s.id]])))&&
-                    equal(homeValue(local.readHome()),snapshot.record.ownerPrivate.home.value),"SYNC_CONSOLIDATION_REQUIRED");
-                await persist({version:2,snapshot,mapping,applied:{stops:Object.fromEntries(stops.map(s=>[s.id,s])),home:local.readHome()},journal:null});
+                    equal(homeValue(local.readHome()),snapshot.record.ownerPrivate.home.value)&&
+                    typeof local.readPreference()==="boolean"&&
+                    (pref(snapshot.record).value===null||pref(snapshot.record).value===local.readPreference()),"SYNC_CONSOLIDATION_REQUIRED");
+                await persist({version:3,snapshot,mapping,applied:{stops:Object.fromEntries(stops.map(s=>[s.id,s])),home:local.readHome(),homeByEnabled:local.readPreference()},journal:null});
                 return true;
             });
         }
         async function submit(build){
             const result=await serial(async()=>{
                 const state=await recoverProjection(),pending=await queue.inspect();
-                requireOk(pending.every(e=>e.intentApplied),"SYNC_PENDING_REVIEW");
-                const change=build(state,pending);
-                if(!change)return false;
+                requireOk(pending.every(e=>e.intentApplied&&!isRemoval(e.envelope.operation)),"SYNC_PENDING_REVIEW");
+                const built=build(state,pending);
+                const changes=Array.isArray(built)?built:built?[built]:[];
+                if(!changes.length)return false;
                 const {record:r,proofs:p}=state.snapshot;
-                const envelope={operation:{schemaVersion:1,epoch:r.epoch,operationId:crypto.randomUUID(),baseRevision:r.revision,changes:[change.change]},
-                    proof:{root:p.root,changes:[change.proof]}};
+                // Validate all rows before any local mutation; the engine's
+                // bounded operation limit applies to each actual import batch.
+                requireOk(changes.length<=100,"SYNC_IMPORT_LIMIT");
+                const envelope={operation:{schemaVersion:1,epoch:r.epoch,operationId:crypto.randomUUID(),baseRevision:r.revision,changes:changes.map(x=>x.change)},
+                    proof:{root:p.root,changes:changes.map(x=>x.proof)}};
                 await queue.enqueue(envelope);return true;
             });
             return result;
         }
-        function saveStop(next,expected){
-            next=clone(next);expected=expected?clone(expected):null;
-            return submit((state,pending)=>{
-                const stops=local.readStops(),old=stops.find(s=>s.id===next.id)||null;
+        function buildStop(next,expected,state,pending,stops){
+                const old=stops.find(s=>s.id===next.id)||null;
                 requireOk(equal(old,expected),"SYNC_LOCAL_CONFLICT");
                 requireOk(equal(contract.normalizeStop(next),next),"SYNC_OPERATION_INVALID");
                 assertUnique(stops,next,next.id);
+                if(old?.pinStatus==="manual" && next.pinStatus!=="manual")throw fail("MANUAL_PIN_PROTECTED");
                 const g=groups(next),serverId=state.mapping[next.id],r=state.snapshot.record,p=state.snapshot.proofs;
                 if(!old){
+                    rejectTombstone(state.snapshot,next);
                     requireOk(!serverId&&!Object.values(r.stops).some(s=>keys(flatten(remoteGroups(s))).some(k=>keys(next).includes(k))),
                         "SYNC_DUPLICATE_REVIEW");
                     return {change:{kind:"create",localId:next.id,...g},proof:{}};
@@ -188,6 +273,43 @@
                     fields[f]={baseFieldRevision:remote[f].revision,value:g[f]};evidence[f]=p.stops[serverId][f];
                 }
                 return Object.keys(fields).length?{change:{kind:"edit",id:serverId,generation:remote.generation,fields},proof:evidence}:null;
+        }
+        function saveStop(next,expected){
+            next=clone(next);expected=expected?clone(expected):null;
+            return submit((state,pending)=>buildStop(next,expected,state,pending,local.readStops()));
+        }
+        function saveStops(next,expected){
+            next=clone(next);expected=clone(expected);
+            return submit((state,pending)=>{
+                const current=local.readStops(),before=byId(expected),after=byId(next);
+                requireOk(equal(byId(current),before),"SYNC_LOCAL_CONFLICT");
+                requireOk(Object.keys(before).every(k=>Object.hasOwn(after,k)),"SYNC_DELETION_REVIEW");
+                const claimed=new Set();
+                for(const stop of next)for(const k of keys(stop)){
+                    requireOk(!claimed.has(k),"SYNC_DUPLICATE_REVIEW");claimed.add(k);
+                }
+                return next.filter(s=>!equal(s,before[s.id]??null)).map(s=>
+                    buildStop(s,before[s.id]??null,state,pending,current)).filter(Boolean);
+            });
+        }
+        // A route backup may carry obsolete permanent data. A synchronized
+        // restore must not replace it, silently remap it, or revive a tombstone.
+        async function verifyRestore(stops,home){
+            return serial(async()=>{
+                const state=await recoverProjection();
+                requireOk((await queue.inspect()).length===0&&isConnected(),"SYNC_PENDING_REVIEW");
+                const fresh=validateSnapshot(await request("sharedSync"),scope);
+                authorized();checkProgress(state.snapshot,fresh);
+                requireOk(equal(fresh.record,state.snapshot.record)&&
+                    equal(byId(stops),state.applied.stops)&&equal(home,state.applied.home)&&
+                    equal(byId(local.readStops()),state.applied.stops)&&equal(local.readHome(),state.applied.home)&&
+                    Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length&&
+                    Object.entries(state.mapping).every(([k,v])=>equal(groups(state.applied.stops[k]),remoteGroups(fresh.record.stops[v])))&&
+                    equal(homeValue(state.applied.home),fresh.record.ownerPrivate.home.value)&&
+                    local.readPreference()===state.applied.homeByEnabled&&
+                    (pref(fresh.record).value===null||pref(fresh.record).value===state.applied.homeByEnabled),
+                    "SYNC_RESTORE_REVIEW");
+                return true;
             });
         }
         function saveHome(next,expected){
@@ -197,8 +319,57 @@
                 const value=homeValue(next),before=homeValue(expected),h=state.snapshot.record.ownerPrivate.home;
                 if(equal(value,before))return null;
                 requireOk(next&&equal(contract.normalizeHome(next),next)&&equal(before,h.value)&&
-                    !pending.some(e=>e.envelope.operation.changes.some(c=>c.kind==="private")),"SYNC_PENDING_REVIEW");
+                    !pending.some(e=>e.envelope.operation.changes.some(c=>c.kind==="private"&&c.field==="home")),"SYNC_PENDING_REVIEW");
                 return {change:{kind:"private",field:"home",baseFieldRevision:h.revision,value},proof:{home:state.snapshot.proofs.home}};
+            });
+        }
+        function savePreference(value,expected){
+            return submit((state,pending)=>{
+                requireOk(typeof value==="boolean"&&typeof expected==="boolean"&&local.readPreference()===expected,
+                    "SYNC_LOCAL_CONFLICT");
+                const old=pref(state.snapshot.record);
+                if(old.value===value&&expected===value)return null;
+                requireOk(expected===state.applied.homeByEnabled&&(old.value===null||old.value===expected)&&
+                    !pending.some(e=>e.envelope.operation.changes.some(c=>c.kind==="private"&&c.field==="homeByEnabled")),
+                    "SYNC_PENDING_REVIEW");
+                return {change:{kind:"private",field:"homeByEnabled",baseFieldRevision:old.revision,value},
+                    proof:{homeByEnabled:state.snapshot.proofs.preferences.homeByEnabled}};
+            });
+        }
+        function deleteStop(stop){
+            stop=clone(stop);
+            return submit((state,pending)=>{
+                requireOk(isConnected()&&pending.length===0,"SYNC_PENDING_REVIEW");
+                const r=state.snapshot.record,serverId=state.mapping[stop.id],remote=r.stops[serverId];
+                requireOk(remote&&equal(state.applied.stops[stop.id],stop)&&
+                    equal(groups(stop),remoteGroups(remote)),"SYNC_LOCAL_CONFLICT");
+                const change={kind:"delete",id:serverId,generation:remote.generation,
+                    baseRecordRevision:Math.max(...FIELDS.map(f=>remote[f].revision))};
+                checkRemoval(state,change);
+                return {change,proof:{removal:state.snapshot.proofs.removals.deletes[serverId]}};
+            });
+        }
+        function deletedMatch(state,stop){
+            const matching=Object.values(state.snapshot.record.tombstones).filter(t=>
+                t.addressKeys.some(k=>keys(stop).includes(k)));
+            if(!matching.length)return null;
+            requireOk(new Set(matching.map(t=>t.id)).size===1,"SYNC_DELETION_REVIEW");
+            const latest=Object.values(state.snapshot.record.tombstones).filter(t=>t.id===matching[0].id)
+                .sort((a,b)=>b.generation-a.generation)[0];
+            requireOk(!state.snapshot.record.stops[latest.id]&&latest.addressKeys.some(k=>keys(stop).includes(k)),
+                "SYNC_DELETION_REVIEW");
+            return latest;
+        }
+        function wasDeleted(stop){return serial(async()=>Boolean(deletedMatch(await recoverProjection(),stop)));}
+        function readdStop(stop){
+            stop=clone(stop);
+            return submit((state,pending)=>{
+                requireOk(isConnected()&&pending.length===0,"SYNC_PENDING_REVIEW");
+                const tomb=deletedMatch(state,stop);
+                requireOk(tomb,"SYNC_DELETION_REVIEW");
+                const change={kind:"readd",id:tomb.id,generation:tomb.generation,deletedRevision:tomb.deletedRevision,...groups(stop)};
+                checkRemoval(state,change);
+                return {change,proof:{removal:state.snapshot.proofs.removals.readds[tomb.id+":"+tomb.generation]}};
             });
         }
         function checkProgress(before,after){
@@ -207,13 +378,23 @@
             requireOk(b.revision!==a.revision||equal(a,b),"SYNC_SNAPSHOT_CONFLICT");
             for(const [k,old] of Object.entries(a.stops)){
                 const next=b.stops[k];
-                requireOk(next&&next.generation===old.generation,"SYNC_DELETION_REVIEW");
+                if(!next){
+                    const tomb=b.tombstones[k+":"+old.generation];
+                    requireOk(tomb&&tomb.deletedRevision>a.revision&&
+                        keys(flatten(remoteGroups(old))).every(key=>tomb.addressKeys.includes(key)),"SYNC_DELETION_REVIEW");
+                    continue;
+                }
+                // A delete followed by re-add before this device sees the
+                // deletion must be reviewed; never reuse its old local ID.
+                requireOk(next.generation===old.generation,"SYNC_DELETION_REVIEW");
                 for(const f of FIELDS)requireOk(next[f].revision>=old[f].revision&&
                     (next[f].revision!==old[f].revision||equal(next[f].value,old[f].value)),"SYNC_SNAPSHOT_CONFLICT");
             }
             requireOk(b.ownerPrivate.home.revision>=a.ownerPrivate.home.revision&&
                 (b.ownerPrivate.home.revision!==a.ownerPrivate.home.revision||
                 equal(a.ownerPrivate.home.value,b.ownerPrivate.home.value)),"SYNC_SNAPSHOT_CONFLICT");
+            requireOk(pref(b).revision>=pref(a).revision&&(pref(b).revision!==pref(a).revision||pref(b).value===pref(a).value),
+                "SYNC_SNAPSHOT_CONFLICT");
             for(const [k,v] of Object.entries(a.tombstones))
                 requireOk(equal(b.tombstones[k],v),"SYNC_DELETION_REVIEW");
         }
@@ -221,7 +402,8 @@
             requireOk(Array.isArray(stops)&&stops.every(s=>id(s.id))&&new Set(stops.map(s=>s.id)).size===stops.length,"SYNC_LOCAL_CONFLICT");
             return Object.fromEntries(stops.map(s=>[s.id,s]));
         };
-        const changedIds=(before,after)=>Object.keys(after).filter(k=>!equal(before[k]??null,after[k]));
+        const changedIds=(before,after)=>Array.from(new Set([...Object.keys(before),...Object.keys(after)]))
+            .filter(k=>!equal(before[k]??null,after[k]??null));
         // The journal is persisted before touching separate localStorage keys.
         // A restart accepts only the exact before or target of each write.
         // No external local edits are overwritten, including during recovery.
@@ -229,47 +411,63 @@
             const state=await baseline();
             if(!state.journal)return state;
             const j=state.journal;
-            requireOk(exact(j,["snapshot","mapping","target"])&&exact(j.target,["stops","home"]),"SYNC_PROJECTION_REVIEW");
+            requireOk(exact(j,["snapshot","mapping","target"])&&exact(j.target,["stops","home","homeByEnabled"])&&typeof j.target.homeByEnabled==="boolean","SYNC_PROJECTION_REVIEW");
             validateSnapshot(j.snapshot,scope);validateMappings(j.mapping,j.snapshot);
             checkProgress(state.snapshot,j.snapshot);
+            checkMappedGenerations(state,j.snapshot);
             requireOk(Object.keys(j.mapping).length===Object.keys(j.snapshot.record.stops).length&&
                 exact(j.target.stops,Object.keys(j.mapping))&&
-                Object.keys(state.mapping).every(k=>j.mapping[k]===state.mapping[k])&&
+                Object.keys(state.mapping).every(k=>j.snapshot.record.stops[state.mapping[k]]
+                    ? j.mapping[k]===state.mapping[k] : !Object.hasOwn(j.mapping,k))&&
                 Object.entries(j.target.stops).every(([k,v])=>v?.id===k&&
                     equal(groups(v),remoteGroups(j.snapshot.record.stops[j.mapping[k]])))&&
-                equal(homeValue(j.target.home),j.snapshot.record.ownerPrivate.home.value),"SYNC_PROJECTION_REVIEW");
+                equal(homeValue(j.target.home),j.snapshot.record.ownerPrivate.home.value)&&
+                j.target.homeByEnabled===(pref(j.snapshot.record).value??state.applied.homeByEnabled),"SYNC_PROJECTION_REVIEW");
             const before=state.applied,target=j.target;
-            const current=byId(local.readStops()),h=local.readHome();
+            const current=byId(local.readStops()),h=local.readHome(),preference=local.readPreference();
             requireOk(equal(current,before.stops)||equal(current,target.stops),"SYNC_LOCAL_CONFLICT");
             requireOk(equal(h,before.home)||equal(h,target.home),"SYNC_LOCAL_CONFLICT");
+            requireOk(preference===before.homeByEnabled||preference===target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
-            const needsStops=!equal(current,target.stops),needsHome=!equal(h,target.home);
-            if(needsStops||needsHome){
+            const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
+            const needsStops=!equal(current,target.stops),needsHome=!equal(h,target.home),needsPreference=preference!==target.homeByEnabled;
+            if(needsStops||needsHome||needsPreference){
                 authorized();
-                requireOk(local.canProject({changedLocalIds:ids,homeChanged})===true,"SYNC_ROUTE_REVIEW");
+                requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged})===true,"SYNC_ROUTE_REVIEW");
+                for(const k of Object.keys(before.stops))if(!Object.hasOwn(target.stops,k))
+                    requireOk(local.canRemove(before.stops[k])===true,"SYNC_PROTECTED_REFERENCE");
                 // Existing app persistence callbacks are synchronous. No
                 // await between the safety check and the two local writes.
                 if(needsStops)requireOk(local.writeStops(Object.values(target.stops))===true,"SYNC_LOCAL_APPLY_REQUIRED");
                 if(needsHome)requireOk(local.writeHome(target.home)===true,"SYNC_LOCAL_APPLY_REQUIRED");
+                if(needsPreference)requireOk(local.writePreference(target.homeByEnabled)===true,"SYNC_LOCAL_APPLY_REQUIRED");
             }
-            requireOk(equal(byId(local.readStops()),target.stops)&&equal(local.readHome(),target.home),"SYNC_LOCAL_APPLY_REQUIRED");
-            const next={version:2,snapshot:j.snapshot,mapping:j.mapping,applied:target,journal:null};
+            requireOk(equal(byId(local.readStops()),target.stops)&&equal(local.readHome(),target.home)&&local.readPreference()===target.homeByEnabled,"SYNC_LOCAL_APPLY_REQUIRED");
+            const next={version:3,snapshot:j.snapshot,mapping:j.mapping,applied:target,journal:null};
             await persist(next);
-            if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged});
+            if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged,preferenceChanged});
             return next;
         }
         async function pull(){
             const state=await recoverProjection();
             if(!isConnected())return {projected:false,code:"OFFLINE"};
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
+            return projectSnapshot(state,snapshot);
+        }
+        async function projectSnapshot(state,snapshot){
             authorized();checkProgress(state.snapshot,snapshot);
+            checkMappedGenerations(state,snapshot);
             const current=local.readStops(),before=state.applied;
-            requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home),"SYNC_LOCAL_CONFLICT");
+            requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home)&&
+                local.readPreference()===before.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const mapping={...state.mapping},reverse=new Map(Object.entries(mapping).map(([k,v])=>[v,k]));
-            const target={stops:{},home:null};
+            const target={stops:{},home:null,homeByEnabled:pref(snapshot.record).value??before.homeByEnabled};
             for(const old of current){
                 const remote=snapshot.record.stops[mapping[old.id]];
-                requireOk(remote,"SYNC_DELETION_REVIEW");
+                if(!remote){
+                    requireOk(local.canRemove(old)===true,"SYNC_PROTECTED_REFERENCE");
+                    delete mapping[old.id];continue;
+                }
                 target.stops[old.id]=contract.normalizeStop({id:old.id,...flatten(remoteGroups(remote))});
             }
             for(const remote of Object.values(snapshot.record.stops)){
@@ -290,14 +488,15 @@
             target.home=h===null?null:contract.normalizeHome({...h.identity,...h.pin});
             validateMappings(mapping,snapshot);
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
-            if(!ids.length&&!homeChanged){
+            const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
+            if(!ids.length&&!homeChanged&&!preferenceChanged){
                 if(!equal(state.snapshot,snapshot))await persist({...state,snapshot});
                 return {projected:false};
             }
-            requireOk(local.canProject({changedLocalIds:ids,homeChanged})===true,"SYNC_ROUTE_REVIEW");
+            requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged})===true,"SYNC_ROUTE_REVIEW");
             await persist({...state,journal:{snapshot,mapping,target}});
             await recoverProjection();
-            return {projected:true,changed:ids.length,homeChanged};
+            return {projected:true,changed:ids.length,homeChanged,preferenceChanged};
         }
         function resume(){
             return serial(async()=>{
@@ -314,7 +513,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,saveStop,saveHome,resume,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,saveStop,saveStops,saveHome,savePreference,deleteStop,wasDeleted,readdStop,verifyRestore,resume,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

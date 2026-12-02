@@ -106,6 +106,26 @@
         };
     }
 
+    function readHomeByPreference(storage) {
+        return storage?.getItem?.(HOME_BY_ENABLED_KEY) !== "false";
+    }
+
+    function refreshHomeByPreference(document, storage) {
+        const enabled=readHomeByPreference(storage);
+        const toggle=document?.getElementById?.("routeHomeByEnabled");
+        const time=document?.getElementById?.("routeHomeByTime");
+        const state=document?.getElementById?.("routeHomeBySwitchState");
+        if(toggle)toggle.checked=enabled;
+        if(time)time.disabled=!enabled;
+        if(state)state.textContent=enabled?"ON":"OFF";
+    }
+
+    function writeHomeByPreference(storage,value) {
+        if(typeof value!=="boolean")throw Error("Invalid Home By preference.");
+        storage.setItem(HOME_BY_ENABLED_KEY,String(value));
+        if(storage.getItem(HOME_BY_ENABLED_KEY)!==String(value))throw Error("Home By preference could not be saved.");
+    }
+
     function homeByRestrictionEnabled(
         document = root?.document,
         storage = root?.localStorage,
@@ -218,12 +238,14 @@
             input.addEventListener("change", save);
         }
 
-        homeByEnabled.addEventListener("change", () => {
+        homeByEnabled.addEventListener("change", async () => {
             try {
-                storage.setItem(
-                    HOME_BY_ENABLED_KEY,
-                    String(homeByEnabled.checked === true),
-                );
+                const desired=homeByEnabled.checked===true;
+                if(root.FMRSharedAddressControls?.active){
+                    homeByEnabled.disabled=true;
+                    try{await root.FMRSharedAddressControls.savePreference(desired,readHomeByPreference(storage));}
+                    finally{homeByEnabled.disabled=false;}
+                }else writeHomeByPreference(storage,desired);
                 syncHomeByToggle();
                 setStatus(
                     homeByEnabled.checked
@@ -261,6 +283,9 @@
         defaultHomeByTime,
         displayContext,
         homeByRestrictionEnabled,
+        readHomeByPreference,
+        writeHomeByPreference,
+        refreshHomeByPreference,
         resolvedTimeZone,
     };
 });

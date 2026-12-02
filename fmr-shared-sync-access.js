@@ -8,7 +8,7 @@ const deny = () => new DriveRecordError(403, "SHARED_ACCESS_DENIED", "Shared dat
 const nonempty = v => typeof v === "string" && v.length > 0;
 
 function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, folderId, fileId, existingFileIds,
-    clock = Date.now } = {}) {
+    clock = Date.now, allowRemoval = false } = {}) {
     if (typeof workspaceStore?.authorizeSharedSync !== "function" ||
         typeof grant?.currentBinding !== "function" || typeof grant?.access !== "function" ||
         ![workspaceId, subject, folderId, fileId].every(nonempty) ||
@@ -39,13 +39,15 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
         return async ({ action, operation } = {}) => {
             if (!["read","write"].includes(action)) throw deny();
             const write = action === "write";
+            const removal = write && operation?.changes?.some(c => ["delete","readd"].includes(c.kind));
             if (write && (!verifyOperation || !revalidateSession ||
                 !Array.isArray(operation?.changes) ||
-                operation.changes.some(c => ["delete","readd"].includes(c.kind)) ||
+                (removal && (!allowRemoval || operation.changes.length!==1)) ||
                 verifyOperation(operation) !== true)) throw deny();
+            const intent = removal ? "delete" : action;
             expiry();
             if (revalidateSession && await revalidateSession() !== true) throw deny();
-            const first = check(await workspaceStore.authorizeSharedSync(identity, device, action));
+            const first = check(await workspaceStore.authorizeSharedSync(identity, device, intent));
             const binding = await grant.currentBinding();
             if (binding?.subject !== subject || !nonempty(binding.generation)) throw deny();
             const access = await grant.access(binding);
@@ -53,7 +55,7 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
                 !nonempty(access.accessToken)) throw deny();
             const latestBinding = await grant.currentBinding();
             if (latestBinding?.subject !== subject || latestBinding.generation !== binding.generation) throw deny();
-            const last = check(await workspaceStore.authorizeSharedSync(identity, device, action));
+            const last = check(await workspaceStore.authorizeSharedSync(identity, device, intent));
             if (revalidateSession && await revalidateSession() !== true) throw deny();
             expiry();
             if (first.version !== last.version) throw deny();

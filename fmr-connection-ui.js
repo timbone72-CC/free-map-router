@@ -173,6 +173,12 @@
     }
 
     function createPermanentRecords({ request, crypto } = {}) {
+        const observations = new Map();
+        const copy = value => JSON.parse(JSON.stringify(value));
+        const remember = (kind, result) => {
+            observations.set(kind, copy(result));
+            return result;
+        };
         async function digest(contents) {
             const bytes = new TextEncoder().encode(contents);
             const hash = await crypto.subtle.digest("SHA-256", bytes);
@@ -181,13 +187,13 @@
         async function read(kind, parse) {
             const result = await request(kind);
             if (typeof result?.contents !== "string") throw Error("The existing shared file could not be verified. No duplicate was created.");
-            return { record: parse(result.contents), digest: await digest(result.contents) };
+            return remember(kind, { record: parse(result.contents), digest: await digest(result.contents) });
         }
         async function save(kind, record, expectedDigest, parse) {
             if (typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/.test(expectedDigest)) throw Error("Load the shared record before saving.");
             const result = await request(kind, { expectedDigest, record });
             if (typeof result?.contents !== "string" || result.digest !== await digest(result.contents)) throw Error("The shared save could not be verified. Keep local work and reload before retrying.");
-            return { record: parse(result.contents), digest: result.digest };
+            return remember(kind, { record: parse(result.contents), digest: result.digest });
         }
         // Without an observed baseline, an address change may add a new key,
         // but must never overwrite a different already-shared correction.
@@ -200,7 +206,76 @@
                 }
             }
         }
-        return Object.freeze({ read, save, checkNewCorrections });
+        // Compute a row-level delta from the last actually observed record.
+        // A new read supplies CAS, not authority to overwrite an old row.
+        const stable = v => Array.isArray(v) ? v.map(stable) : v && typeof v === "object"
+            ? Object.fromEntries(Object.keys(v).sort().map(k => [k,stable(v[k])])) : v;
+        const same = (a,b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
+        const semantic = v => v && Object.fromEntries(Object.entries(v).filter(([k]) => k !== "updatedAt"));
+        const sameRow = (a,b) => same(semantic(a),semantic(b));
+        const review = () => Object.assign(Error("Another device changed this permanent record. Review the conflicting entry before saving. Local work was kept."), {code:"PERMANENT_DELTA_CONFLICT"});
+        function planDelta(kind, observed, local, remote) {
+            if (!["corrections","manualWork"].includes(kind) || !local || !remote) throw review();
+            const fields = kind === "corrections" ? [["corrections","originalAddressKey"],["streetRules","id"]] :
+                [["properties","propertyId"],["templates","templateId"]];
+            const delta = {...local}, changed = new Set();
+            for (const [field,key] of fields) {
+                const base = new Map((observed?.[field] || []).map(x => [x[key],x]));
+                const current = new Map((remote[field] || []).map(x => [x[key],x]));
+                delta[field] = [];
+                for (const row of local[field] || []) {
+                    const old = base.get(row[key]), latest = current.get(row[key]);
+                    if (sameRow(row,old) || sameRow(row,latest)) continue;
+                    if (old ? !same(old,latest) : latest !== undefined) throw review();
+                    // Old clocks must never make a confirmed edit silently lose.
+                    if (kind === "manualWork" && latest &&
+                        Date.parse(row.updatedAt) <= Date.parse(latest.updatedAt)) throw review();
+                    delta[field].push(row); changed.add(field);
+                }
+            }
+            if (kind === "corrections") {
+                const old = new Set(observed?.removedStreetRuleIds || []);
+                const latest = new Set(remote.removedStreetRuleIds || []);
+                delta.removedStreetRuleIds = (local.removedStreetRuleIds || []).filter(k => !old.has(k) && !latest.has(k));
+                for (const key of delta.removedStreetRuleIds) {
+                    const a = (observed?.streetRules || []).find(r => r.id === key);
+                    const b = (remote.streetRules || []).find(r => r.id === key);
+                    if (!observed || !same(a,b)) throw review();
+                }
+                if (delta.removedStreetRuleIds.length) changed.add("removedStreetRuleIds");
+                // Keep the existing governed version-1 canonical file shape.
+                if (delta.correctionsVersion === 1) {
+                    delete delta.streetRules;
+                    delete delta.removedStreetRuleIds;
+                }
+            } else {
+                // The existing parser requires each template's property. Add
+                // only its currently verified remote parent when unchanged.
+                const properties = new Map((remote.properties || []).map(p=>[p.propertyId,p]));
+                const normalizeKey = globalThis.FMRContract?.addressKey;
+                if (typeof normalizeKey !== "function") throw review();
+                const propertyKeys = p => [p.address,...(p.addressAliases||[])].map(normalizeKey);
+                for (const p of delta.properties) {
+                    if ((remote.properties||[]).some(other=>other.propertyId!==p.propertyId&&
+                        propertyKeys(other).some(k=>propertyKeys(p).includes(k)))) throw review();
+                }
+                for (const p of delta.properties) properties.set(p.propertyId,p);
+                for (const template of delta.templates) {
+                    const parent = properties.get(template.propertyId);
+                    if (!parent || parent.archived && template.active) throw review();
+                    const competing = (remote.templates || []).find(t=>t.propertyId===template.propertyId&&t.templateId!==template.templateId);
+                    if (competing) throw review();
+                    if (!delta.properties.some(p=>p.propertyId===parent.propertyId)) delta.properties.push(parent);
+                }
+            }
+            return { changed: changed.size>0, record: delta };
+        }
+        function observed(kind, digest) {
+            const row = observations.get(kind);
+            if (!row || row.digest !== digest) throw review();
+            return copy(row);
+        }
+        return Object.freeze({ read, save, checkNewCorrections, planDelta, observed });
     }
 
     function createWorkbookHandoff({ request } = {}) {
