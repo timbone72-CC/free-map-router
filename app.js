@@ -2304,6 +2304,43 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             home = writeHome(localStorage, next);
             return true;
         },
+        canProject({ changedLocalIds, homeChanged }) {
+            // Keep navigation targets and all saved plan-day references
+            // stable; never replace a draft being edited.
+            if (sharedAddressSaveBusy || editingJobId || routeOrderSendPromise ||
+                driveInboxSyncPromise || googleInsertionBusy || pendingAssumedRouteLocation) return false;
+            const storedHistory = readRouteHistory(localStorage);
+            const protectedIds = new Set(routeIds);
+            for (const snapshot of [storedHistory.google, storedHistory.basic, storedHistory.pending]) {
+                for (const id of snapshot?.routeIds || []) protectedIds.add(id);
+            }
+            for (const item of [...(storedHistory.activePlan?.workItems || []),
+                ...(storedHistory.activePlan?.standaloneStops || [])]) protectedIds.add(item.stopId);
+            for (const day of storedHistory.activePlan?.days || []) {
+                for (const id of [...(day.google?.routeIds || []), ...(day.basic?.routeIds || [])])
+                    protectedIds.add(id);
+            }
+            if (changedLocalIds.some(id => protectedIds.has(id))) return false;
+            if (homeChanged && (protectedIds.size || (els.homeAddress &&
+                (els.homeAddress.value !== (home?.address || "") ||
+                homeDraftLatitude !== (home?.latitude ?? null) ||
+                homeDraftLongitude !== (home?.longitude ?? null) ||
+                homeDraftPinStatus !== (home?.pinStatus || "unverified"))))) return false;
+            return true;
+        },
+        onProjection({ changedLocalIds, homeChanged }) {
+            // Also refresh in-memory state after recovery of an already
+            // committed local write; no route/history writes here.
+            if (homeChanged) {
+                home = readHome(localStorage);
+                renderHome();
+            }
+            if (changedLocalIds.length) {
+                jobs = readStops(localStorage).stops;
+                renderJobsList();
+                refreshAddressSuggestions();
+            }
+        },
     }),
 });
 async function saveSharedAddress(form, save) {
