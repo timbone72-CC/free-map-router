@@ -40,9 +40,16 @@
         if(c.kind==="create") return exact(c,["kind","localId",...fields]) && safeId(c.localId) &&
             fields.every(f=>validField(f,c[f])) && exact(p,[]);
         if(c.kind==="private") return exact(c,["kind","field","baseFieldRevision","value"]) &&
-            c.field==="home" && revision(c.baseFieldRevision) &&
-            (c.value===null || exact(c.value,["identity","pin"]) && identity(c.value.identity) && pin(c.value.pin)) &&
-            exact(p,["home"]) && proofToken(p.home);
+            revision(c.baseFieldRevision) &&
+            (c.field==="home" && (c.value===null || exact(c.value,["identity","pin"]) && identity(c.value.identity) && pin(c.value.pin)) &&
+                exact(p,["home"]) && proofToken(p.home) ||
+             c.field==="homeByEnabled" && typeof c.value==="boolean" && exact(p,["homeByEnabled"]) && proofToken(p.homeByEnabled));
+        if(c.kind==="delete")return exact(c,["kind","id","generation","baseRecordRevision"])&&safeId(c.id)&&
+            revision(c.generation)&&c.generation>0&&revision(c.baseRecordRevision)&&c.baseRecordRevision>0&&
+            exact(p,["removal"])&&proofToken(p.removal);
+        if(c.kind==="readd")return exact(c,["kind","id","generation","deletedRevision",...fields])&&safeId(c.id)&&
+            revision(c.generation)&&c.generation>0&&revision(c.deletedRevision)&&c.deletedRevision>0&&
+            fields.every(f=>validField(f,c[f]))&&exact(p,["removal"])&&proofToken(p.removal);
         if(c.kind==="edit") {
             if(!exact(c,["kind","id","generation","fields"]) || !safeId(c.id) ||
                 !revision(c.generation) || c.generation===0 || !c.fields || typeof c.fields!=="object" ||
@@ -60,10 +67,11 @@
             o.schemaVersion !== 1 || typeof o.epoch !== "string" || !UUID.test(o.epoch) ||
             typeof o.operationId !== "string" || !UUID.test(o.operationId) || !revision(o.baseRevision) ||
             !Array.isArray(o.changes) || !o.changes.length || o.changes.length > 100 ||
-            o.changes.some(c => !["create","edit","private"].includes(c?.kind)) ||
+            o.changes.some(c => !["create","edit","private","delete","readd"].includes(c?.kind)) ||
             !exact(p,["root","changes"]) || typeof p.root !== "string" || !HASH.test(p.root) ||
             !Array.isArray(p.changes) || p.changes.length !== o.changes.length ||
             !o.changes.every((c,i)=>validChange(c,p.changes[i])) ||
+            (o.changes.some(c=>["delete","readd"].includes(c.kind))&&o.changes.length!==1) ||
             bytes(o) > 65536 || bytes(e) > 131072) throw fail("SYNC_OPERATION_INVALID");
     }
     async function digest(crypto, op) {
@@ -106,11 +114,11 @@
         return Object.freeze({read:async key=>(await run("readonly",s=>s.get(key)))??null,
             replace:(key,value)=>run("readwrite",s=>s.put(value,key))});
     }
-    function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,onState=()=>{}}={}) {
+    function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,beforeDispatch=()=>true,onState=()=>{}}={}) {
         const key=scopeKey(scope), lockName="fnr-shared-sync:"+key;
         if (typeof store?.read!=="function" || typeof store?.replace!=="function" ||
             typeof locks?.request!=="function" || typeof crypto?.subtle?.digest!=="function" ||
-            [canUseLocal,isConnected,request,applyIntent,applyReceipt,onState].some(f=>typeof f!=="function"))
+            [canUseLocal,isConnected,request,applyIntent,applyReceipt,beforeDispatch,onState].some(f=>typeof f!=="function"))
             throw fail("SYNC_CONFIGURATION_INVALID");
         let disposed=false, running=null;
         const locked=fn=>locks.request(lockName,{mode:"exclusive"},fn);
@@ -177,6 +185,7 @@
                         await ensureIntent(q,e);
                         if(disposed || isConnected()!==true || canUseLocal()!==true) break;
                         if(!e.receipt) {
+                            if(await beforeDispatch(clone(e.envelope))!==true)throw fail("SYNC_PROTECTED_REFERENCE");
                             const result=await request("sharedSync",clone(e.envelope));
                             if(!exact(result,["receipt","replay"]) || typeof result.replay!=="boolean" ||
                                 !validReceipt(result.receipt,e)) throw fail("SYNC_RECEIPT_INVALID");

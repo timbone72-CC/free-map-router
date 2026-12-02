@@ -22,6 +22,14 @@
     ]);
     const DATA_KEYS = KEYS.slice(0, -1);
     const ROLLING_KEY = "fmr_rolling_backup_state_v1";
+    const SHARED_MANAGED_KEY = "fmr_shared_sync_managed_v1";
+    const MANUAL_OBSERVED_KEY = "fmr_manual_work_observed_v1";
+    const verifiedRouteRestore = Symbol("verified route restore");
+    const sharedManaged = storage => storage.getItem(SHARED_MANAGED_KEY) !== null;
+    function markSharedManaged(storage) {
+        storage.setItem(SHARED_MANAGED_KEY,"1");
+        if(storage.getItem(SHARED_MANAGED_KEY)!=="1")throw Error("Shared data protection could not be saved.");
+    }
     const JOURNAL_KEYS = [...KEYS, ROLLING_KEY];
     const invalid = label => new Error("Device recovery has invalid or noncanonical " + label + ". No data was replaced.");
     const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -138,9 +146,12 @@
     }
     // Caller must stop all app writers, including other tabs, and reload before resuming.
     // This is a local rollback journal, not a cross-tab transaction or a Drive backup.
-    function restore(storage, text, { confirmed = false, sharedState = null } = {}) {
+    function restore(storage, text, { confirmed = false, sharedState = null, routeRestore = null } = {}) {
         const file = inspect(text);
         if (confirmed !== true) throw new Error("Confirm replacement of this device's local data first.");
+        const managed=sharedManaged(storage);
+        if(managed&&routeRestore!==verifiedRouteRestore)
+            throw Error("Shared permanent data is protected. Restore a verified route backup instead; old device recovery files cannot replace shared data.");
         if (storage.getItem(MARKER) !== null) throw new Error("Resolve the pending device recovery before restoring.");
         const previous = storage.getItem(ROLLING_KEY);
         if (previous !== null) {
@@ -151,14 +162,21 @@
         const before = capture(storage, JOURNAL_KEYS);
         const marker = JSON.stringify({ version: 2, before });
         if (new TextEncoder().encode(marker).length > MAX_BYTES) throw invalid("rollback size");
+        // A whole-device recovery is not an observed library edit. Clear
+        // only its comparison metadata so the next sync must review conflicts.
+        if(!managed&&storage.getItem(MANUAL_OBSERVED_KEY)!==null){
+            storage.removeItem(MANUAL_OBSERVED_KEY);
+            if(storage.getItem(MANUAL_OBSERVED_KEY)!==null)throw Error("Could not invalidate the old library observation.");
+        }
         // Never start replacing data if there is not enough space for the journal.
         write(storage, MARKER, marker);
         try {
             for (const key of DATA_KEYS) {
+                if(managed&&![gigs.GIGS_STORAGE_KEY,planning.PLANNING_STORAGE_KEY,routes.STORAGE_KEY].includes(key))continue;
                 const value = file.data[key];
                 write(storage, key, key === "fmr_home_by_enabled" ? value : JSON.stringify(value));
             }
-            write(storage, stops.MIGRATION_MARKER_KEY, new Date(file.createdAt).toISOString());
+            if(!managed)write(storage, stops.MIGRATION_MARKER_KEY, new Date(file.createdAt).toISOString());
             write(storage, ROLLING_KEY, sharedState);
             write(storage, MARKER, null);
         } catch {
@@ -172,7 +190,7 @@
     }
     // Shared restores use the same journal but retain the local permanent
     // library and preference. Only canonical validated replacement data is written.
-    function restoreShared(storage, parsed, sharedState, now = new Date()) {
+    function restoreShared(storage, parsed, sharedState, now = new Date(), routeRestore = null) {
         const s = stops.STOPS_STORAGE_KEY, h = stops.HOME_STORAGE_KEY, g = gigs.GIGS_STORAGE_KEY;
         const p = planning.PLANNING_STORAGE_KEY, r = routes.STORAGE_KEY, l = library.MANUAL_WORK_STORAGE_KEY;
         const saved = stops.normalizeStopList(parsed.stops);
@@ -188,8 +206,20 @@
         };
         validate(data);
         const file = {app:APP,recoveryVersion:VERSION,deviceLabel:"Shared backup",createdAt:now.toISOString(),data};
-        return restore(storage,JSON.stringify(file),{confirmed:true,sharedState});
+        return restore(storage,JSON.stringify(file),{confirmed:true,sharedState,routeRestore});
     }
     const restoreBasis = storage => JSON.stringify(capture(storage, JOURNAL_KEYS));
-    return Object.freeze({ APP, VERSION, MARKER, ROLLING_KEY, MAX_BYTES, create, inspect, filename, restore, restoreShared, restoreBasis, rollback });
+    async function restoreReviewedShared(storage,parsed,sharedState,verifyPermanent,now=new Date()){
+        if(!sharedManaged(storage))return restoreShared(storage,parsed,sharedState,now);
+        if(typeof verifyPermanent!=="function")throw Error("Verify current shared addresses online before restoring a route backup.");
+        const before=restoreBasis(storage);
+        if(await verifyPermanent(parsed.stops,parsed.home)!==true||restoreBasis(storage)!==before)
+            throw Error("Shared or local data changed. Review the backup again.");
+        // Even a successful callback cannot replace permanent fields.
+        if(!same(JSON.parse(storage.getItem(stops.STOPS_STORAGE_KEY)??"[]"),parsed.stops)||!same(JSON.parse(storage.getItem(stops.HOME_STORAGE_KEY)??"null"),parsed.home))
+            throw Error("The backup addresses or Home do not match current shared data. No data was replaced.");
+        return restoreShared(storage,parsed,sharedState,now,verifiedRouteRestore);
+    }
+    return Object.freeze({ APP, VERSION, MARKER, ROLLING_KEY, SHARED_MANAGED_KEY, MAX_BYTES, create, inspect, filename, restore, restoreShared,
+        restoreReviewedShared, sharedManaged,markSharedManaged,restoreBasis, rollback });
 });

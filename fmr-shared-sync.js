@@ -120,7 +120,10 @@ function validateRecord(record) {
     exact(record.ownerPrivate, ["subject", "home", "preferences"]);
     requireValid(id(record.ownerPrivate.subject));
     versioned(record.ownerPrivate.home, record.revision, home);
-    exact(record.ownerPrivate.preferences, []); // no approved preference keys yet
+    exact(record.ownerPrivate.preferences, [], ["homeByEnabled"]);
+    if (Object.hasOwn(record.ownerPrivate.preferences, "homeByEnabled"))
+        versioned(record.ownerPrivate.preferences.homeByEnabled, record.revision,
+            value => requireValid(typeof value === "boolean"), 1);
     map(record.receipts, LIMITS.receipts, k => HASH.test(k), r => {
         exact(r, ["requestDigest", "revision", "outcome"], ["idRemap"]);
         requireValid(typeof r.requestDigest === "string" && HASH.test(r.requestDigest) &&
@@ -164,8 +167,10 @@ function validateOperation(op) {
                 c.baseRecordRevision <= op.baseRevision); break;
         case "private":
             exact(c, ["kind", "field", "baseFieldRevision", "value"]);
-            requireValid(c.field === "home" && rev(c.baseFieldRevision) && c.baseFieldRevision <= op.baseRevision);
-            home(c.value); break;
+            requireValid(["home","homeByEnabled"].includes(c.field) && rev(c.baseFieldRevision) && c.baseFieldRevision <= op.baseRevision);
+            if(c.field==="home")home(c.value);
+            else requireValid(typeof c.value==="boolean");
+            break;
         default: throw new SyncError("INVALID_SHARED_DATA");
         }
     }
@@ -214,10 +219,16 @@ function applyOperation(record, op, context) {
     };
     for (const c of op.changes) {
         if (c.kind === "private") {
-            touch("private:home");
-            const old = next.ownerPrivate.home;
-            if (old.value && c.value) protectedPin(old.value.pin, c.value.pin);
-            next.ownerPrivate.home = version(old, c.baseFieldRevision, c.value);
+            touch("private:"+c.field);
+            if(c.field==="home"){
+                const old = next.ownerPrivate.home;
+                if (old.value && c.value) protectedPin(old.value.pin, c.value.pin);
+                next.ownerPrivate.home = version(old, c.baseFieldRevision, c.value);
+            }else{
+                // Missing value is uninitialized, not the browser default.
+                const old=next.ownerPrivate.preferences.homeByEnabled??{value:null,revision:0};
+                next.ownerPrivate.preferences.homeByEnabled=version(old,c.baseFieldRevision,c.value);
+            }
             continue;
         }
         if (c.kind === "create") {

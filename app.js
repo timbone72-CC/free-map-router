@@ -145,8 +145,27 @@ function uid() {
 }
 
 function writeJobs(nextJobs) {
+    // Once mounted, permanent address mutations must use the queue owner.
+    if (typeof sharedAddressController !== "undefined" && sharedAddressController) {
+        throw Error("Use the shared address save path. Local work was kept.");
+    }
     jobs = writeStops(localStorage, nextJobs);
     return jobs;
+}
+
+async function saveSharedStopList(nextJobs, expectedJobs = jobs) {
+    if (!sharedAddressController) return writeJobs(nextJobs);
+    await sharedAddressController.saveStops(nextJobs, expectedJobs);
+    void sharedAddressController.resume().catch(() => {
+        if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+    });
+    return jobs;
+}
+
+function blockSharedAddressDeletion() {
+    if (!sharedAddressController) return false;
+    alert("Shared address removal requires review of route and manual-work references. No addresses were deleted.");
+    return true;
 }
 
 function toNumberOrNull(v) {
@@ -248,7 +267,7 @@ function buildAddressFromRow(row) {
     return parts.join(", ").trim();
 }
 
-function importJobsFromRows(rows) {
+async function importJobsFromRows(rows) {
     // De-dupe by normalized physical address only.
     const existing = jobs.slice();
     const seen = new Set(existing.map((j) => addressKey(j.address)));
@@ -314,21 +333,24 @@ function importJobsFromRows(rows) {
         added++;
     }
 
-    jobs = existing;
-    writeJobs(jobs);
+    await saveSharedStopList(existing, jobs);
     renderAll();
 
     return added;
 }
 
-function importJobsFromCsvText(csvText) {
+async function importJobsFromCsvText(csvText) {
     const parsed = parseCsvText(csvText);
     if (!parsed.rows.length) {
         alert("No rows found in CSV.");
         return;
     }
-    const added = importJobsFromRows(parsed.rows);
-    alert(`Imported ${added} new addresses (de-duplicated by address).`);
+    try {
+        const added = await importJobsFromRows(parsed.rows);
+        alert(`Imported ${added} new addresses (de-duplicated by address).`);
+    } catch (error) {
+        alert(error?.message || "Import needs review. Saved work is kept.");
+    }
 }
 
 // ============================================================================
@@ -623,6 +645,7 @@ function clearLocalRouteSelection() {
 }
 
 function deleteAllAddresses() {
+    if (blockSharedAddressDeletion()) return;
     if (jobs.length === 0) {
         alert("No saved addresses to delete.");
         return;
@@ -655,6 +678,7 @@ function deleteAllAddresses() {
 }
 
 function deleteSelectedJobs() {
+    if (blockSharedAddressDeletion()) return;
     if (routeIds.length === 0) {
         alert("No addresses selected to delete.");
         return;
@@ -1183,7 +1207,16 @@ function renderJobsList() {
         const delBtn = document.createElement("button");
         delBtn.textContent = "Delete";
         delBtn.style.width = "auto";
-        delBtn.addEventListener("click", () => {
+        delBtn.addEventListener("click", async () => {
+            if (sharedAddressController) {
+                if (!confirm("Remove this saved address from all approved devices? Protected routes and manual work are kept.")) return;
+                try {
+                    await sharedAddressController.deleteStop(job);
+                    const result = await sharedAddressController.resume();
+                    if (result.paused || result.pending) alert("Shared removal is pending review. Local address was kept until confirmed.");
+                } catch (error) { alert(error?.message || "Shared address removal needs review."); }
+                return;
+            }
             const removedFromRoute = routeIds.includes(job.id);
             jobs = jobs.filter((j) => j.id !== job.id);
             routeIds = routeIds.filter((id) => id !== job.id);
@@ -2053,7 +2086,12 @@ async function prepareMissingRouteCoordinates(
         const found = await findAddressWithGeoapify(job.address, apiKey, {
             storage: localStorage,
         });
-        jobs = jobs.map((savedJob) =>
+        const before = jobs;
+        // A lookup in flight cannot overwrite a changed address or manual pin.
+        const current = before.find(savedJob => savedJob.id === job.id);
+        if (!current || current.addressKey !== job.addressKey ||
+            current.pinStatus === "manual" || current.latitude != null || current.longitude != null) continue;
+        const next = before.map(savedJob =>
             savedJob.id === job.id
                 ? normalizeStop({
                       ...savedJob,
@@ -2063,9 +2101,8 @@ async function prepareMissingRouteCoordinates(
                   })
                 : savedJob,
         );
+        await saveSharedStopList(next, before);
     }
-
-    writeJobs(jobs);
     return selectedRouteIds
         .map((id) => jobs.find((job) => job.id === id))
         .filter(Boolean);
@@ -2126,7 +2163,6 @@ async function optimizeSelectedRoute() {
                 basicRouteIds,
             );
         } catch (error) {
-            writeJobs(jobs);
             renderAll();
             writeOptimizationFeedback(
                 error?.message || "A location could not be prepared.",
@@ -2293,6 +2329,17 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             throw Error("Shared address controller is not available.");
         sharedAddressController = controller;
     },
+    get active() { return sharedAddressController !== null; },
+    async saveStops(next, expected) { return saveSharedStopList(next, expected); },
+    async savePreference(value, expected) {
+        if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
+        await sharedAddressController.savePreference(value, expected);
+        void sharedAddressController.resume().catch(() => {});
+    },
+    async verifyRestore(stops, base) {
+        if (!sharedAddressController) return true;
+        return sharedAddressController.verifyRestore(stops, base);
+    },
     local: Object.freeze({
         readStops: () => readStops(localStorage).stops,
         readHome: () => readHome(localStorage),
@@ -2304,7 +2351,14 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             home = writeHome(localStorage, next);
             return true;
         },
-        canProject({ changedLocalIds, homeChanged }) {
+        readPreference() {
+            return globalThis.FMRWorkdayContext.readHomeByPreference(localStorage);
+        },
+        writePreference(value) {
+            globalThis.FMRWorkdayContext.writeHomeByPreference(localStorage, value);
+            return true;
+        },
+        canProject({ changedLocalIds, homeChanged, preferenceChanged }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             if (sharedAddressSaveBusy || editingJobId || routeOrderSendPromise ||
@@ -2321,6 +2375,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                     protectedIds.add(id);
             }
             if (changedLocalIds.some(id => protectedIds.has(id))) return false;
+            if (preferenceChanged && protectedIds.size) return false;
             if (homeChanged && (protectedIds.size || (els.homeAddress &&
                 (els.homeAddress.value !== (home?.address || "") ||
                 homeDraftLatitude !== (home?.latitude ?? null) ||
@@ -2328,7 +2383,16 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                 homeDraftPinStatus !== (home?.pinStatus || "unverified"))))) return false;
             return true;
         },
-        onProjection({ changedLocalIds, homeChanged }) {
+        canRemove(stop) {
+            if (!globalThis.FMRSharedAddressControls.local.canProject({changedLocalIds:[stop.id],homeChanged:false,preferenceChanged:false})) return false;
+            const gigs = readGigs(localStorage);
+            const library = globalThis.FMRManualWorkLibrary;
+            if (!library || gigs.some(gig => gig.stopId === stop.id)) return false;
+            return !library.readManualWork(localStorage).properties.some(property =>
+                !property.archived && library.propertyMatchesStop(property, stop));
+        },
+        onProjection({ changedLocalIds, homeChanged, preferenceChanged }) {
+            if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);
             // Also refresh in-memory state after recovery of an already
             // committed local write; no route/history writes here.
             if (homeChanged) {
@@ -2525,6 +2589,7 @@ if (els.backupFile) {
                 return;
             }
 
+            if (sharedAddressController) await sharedAddressController.verifyRestore(backup.stops, backup.home);
             if (globalThis.FMRStartup) {
                 const api = globalThis.FMRRollingBackupUI;
                 if (!api) throw Error("Shared backup state is unavailable. Refresh and retry.");
@@ -2534,8 +2599,10 @@ if (els.backupFile) {
                 localStorage.removeItem(api.KEY);
                 if (localStorage.getItem(api.KEY) !== null) throw Error("Could not invalidate the prior shared revision.");
             }
-            jobs = writeStops(localStorage, backup.stops);
-            home = writeHome(localStorage, backup.home);
+            if (!sharedAddressController) {
+                jobs = writeStops(localStorage, backup.stops);
+                home = writeHome(localStorage, backup.home);
+            }
             restoreRoutes(backup.routes);
             renderAll();
             if (els.backupStatus) {
@@ -2638,13 +2705,19 @@ function commitCorrectionDelta(localRecord) {
         if (globalThis.FMRStartup) {
             const api = globalThis.FMRPermanentRecords;
             if (!api) throw Error("Google connection is not ready. Retry this action.");
-            let expected = observedDigest;
-            if (!expected) {
-                const current = await api.read("corrections", parseCorrectionRecord);
+            let current, observed;
+            if (observedDigest) {
+                current = api.observed("corrections", observedDigest);
+                observed = current.record;
+            } else {
+                current = await api.read("corrections", parseCorrectionRecord);
                 api.checkNewCorrections(current.record, localRecord);
-                expected = current.digest;
+                observed = null;
             }
-            const verified = await api.save("corrections", localRecord, expected, parseCorrectionRecord);
+            const delta = api.planDelta("corrections", observed, localRecord, current.record);
+            const verified = delta.changed
+                ? await api.save("corrections", delta.record, current.digest, parseCorrectionRecord)
+                : current;
             correctionObservedDigest = verified.digest;
             savedRecord = verified.record;
         } else {
@@ -2814,7 +2887,7 @@ async function syncWorkbookInboxFrom(
         }
 
         const imported = applyAddressInbox(jobs, inbox);
-        jobs = writeStops(localStorage, imported.stops);
+        await saveSharedStopList(imported.stops, jobs);
         const stagedRoute = stageWorkbookRoute(
             routeHistory,
             imported.routeIds,
@@ -2931,6 +3004,7 @@ if (els.restoreGoogleDrive) {
                 await rollingBackupController.restore();
                 return;
             }
+            if (sharedAddressController) throw Error("Use the verified shared backup restore controls.");
             const token = await requestDriveToken();
             await driveSaveQueue.whenIdle();
             const backup = parseBackup(await loadBackupFromDrive(token));
@@ -3045,7 +3119,11 @@ if (els.jobForm) {
                     "in " + proposal.town + ", " + proposal.state + "?\n" +
                     proposal.originalStreet + " → " + proposal.correctedStreet,
                 ) ? proposal : null;
-                void savePermanentAddressCorrections(jobs, approvedRule);
+                if (sharedAddressController) {
+                    void savePermanentAddressCorrections(jobs.filter(job => job.id === editingJobId), approvedRule);
+                } else {
+                    void savePermanentAddressCorrections(jobs, approvedRule);
+                }
             } catch (error) {
                 alert(error?.message || "The address could not be updated.");
                 return;
@@ -3056,13 +3134,22 @@ if (els.jobForm) {
                 ...draft,
             });
             if (sharedAddressController) {
-                if (!await saveSharedAddress(els.jobForm, () => sharedAddressController.saveStop(job, null))) return;
+                if (!await saveSharedAddress(els.jobForm, async () => {
+                    if (typeof sharedAddressController.wasDeleted === "function" && await sharedAddressController.wasDeleted(job)) {
+                        if (!confirm("This address was removed from shared data. Explicitly add it again for all approved devices?"))
+                            throw Error("Address was not re-added.");
+                        await sharedAddressController.readdStop(job);
+                    } else await sharedAddressController.saveStop(job, null);
+                })) return;
             } else {
                 jobs.push(job);
                 writeJobs(jobs);
             }
         }
 
+        if (sharedAddressController && typeof globalThis.FMRSharedAddressSaved === "function") {
+            globalThis.FMRSharedAddressSaved();
+        }
         resetForm();
         renderAll();
         if (returnToRouteStopId) {

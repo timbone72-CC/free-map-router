@@ -29,7 +29,7 @@ function validPending(p, fileId) {
 }
 
 function createSharedSyncStorage({ environment, workspaceId, subject, folderId, fileId,
-    existingFileIds, exclusiveWriter, fetchImpl, request, store, clock = Date.now } = {}) {
+    existingFileIds, exclusiveWriter, fetchImpl, request, store, clock = Date.now, protectedCheck = null } = {}) {
     if (environment !== "candidate" || exclusiveWriter !== true ||
         typeof workspaceId !== "string" || !ID.test(workspaceId) ||
         typeof subject !== "string" || !ID.test(subject))
@@ -39,6 +39,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         if (r.workspaceId !== workspaceId || r.ownerPrivate.subject !== subject) throw deny();
         return r;
     };
+    if (protectedCheck !== null && typeof protectedCheck !== "function") throw Error("Invalid protected-reference checker.");
     const transport = createSharedSyncTransport({ fetchImpl, folderId, fileId, existingFileIds, parse });
     const reservations = store ?? createFirestoreDriveSaveStore({ environment, workspaceId, request });
     if (typeof reservations.read !== "function" || typeof reservations.compareAndSet !== "function")
@@ -57,7 +58,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
             !text(g.policyVersion) || !text(g.grantGeneration) ||
             !text(g.accessToken) || /[\r\n]/.test(g.accessToken) ||
             (action === "write" && (g.observedBasesVerified !== true ||
-                (operation.changes.some(c => ["delete","readd"].includes(c.kind)) && g.protectedReferencesClear !== true))) ||
+                (operation.changes.some(c => ["delete","readd"].includes(c.kind)) && protectedCheck === null && g.protectedReferencesClear !== true))) ||
             (action === "reconcile" && g.recoveryAuthorized !== true)) throw deny();
         if (previous && ["deviceId","policyVersion","grantGeneration"].some(k => g[k] !== previous[k])) throw deny();
         // Capture scalar decision values; do not keep a mutable caller object.
@@ -100,6 +101,13 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         const row = await current();
         if (row?.pending) throw uncertain();
         const before = await snapshot(first.accessToken);
+        const removal = operation.changes.some(c=>["delete","readd"].includes(c.kind));
+        async function checkProtected(token, record) {
+            if (removal && protectedCheck && await protectedCheck(token, record, operation) !== true)
+                throw error(409,"PROTECTED_REFERENCE");
+        }
+        // The configured library writer and this shared writer reserve the
+        // same workspace row. Check again while holding it before dispatch.
         const result = applyOperation(before.record, operation, { workspaceId, subject, deviceId: first.deviceId,
             authorize: () => true, canDelete: () => true }); // entire request explicitly checked by gate
         if (result.replay) {
@@ -108,6 +116,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
             await gate(authorize, "write", operation, first);
             return { receipt: result.receipt, replay: true };
         }
+        await checkProtected(first.accessToken,before.record);
         const contents = JSON.stringify(result.record);
         const pending = { id: randomUUID(), fileId, baseVersion: before.file.version, baseDigest: before.digest,
             targetDigest: digest(contents), startedAt: clock() };
@@ -121,6 +130,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
             const held = await current();
             if (held?.pending?.id !== pending.id) throw uncertain();
             // Recheck authorization as the final async step before dispatch.
+            await checkProtected(ready.accessToken,verified.record);
             const dispatch = await gate(authorize, "write", operation, ready);
             dispatched = true;
             const updated = await transport.update(dispatch.accessToken, verified.file, contents);
