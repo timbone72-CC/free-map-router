@@ -84,7 +84,7 @@ test("offline routing shell manifest matches all served assets and excludes acco
     assert.equal(worker.headers["service-worker-allowed"], "/app");
     const manifest = JSON.parse(worker.body.match(/const FMR_OFFLINE_MANIFEST = ([^\n]+);/)[1]);
     assert.equal(manifest.entryPath, "/app");
-    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v=1.1.1"));
+    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v=1.1.2"));
     assert.ok(!manifest.entries.some(e => e.path === "/" || e.path.startsWith("/workspace-auth/")));
     // send helper decodes to UTF-8, so use only text assets here (all entries
     // are text, including SVG and manifest).

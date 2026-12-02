@@ -5,7 +5,7 @@
     else root.FMRWorkspaceOffline = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function build() {
     "use strict";
-    const KEY = "fmr_workspace_offline_lease_v1", MAX_MS = 86400000;
+    const KEY = "fmr_workspace_offline_lease_v1", MAX_MS = 86400000, MAX_CLOCK_SKEW_MS = 60000;
     const exact = (v, keys) => v && typeof v === "object" && !Array.isArray(v) &&
         Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
     const decode = value => {
@@ -34,12 +34,16 @@
                 !Number.isSafeInteger(c.issuedAt) || !Number.isSafeInteger(c.expiresAt) ||
                 c.expiresAt <= c.issuedAt || c.expiresAt - c.issuedAt > MAX_MS)
                 throw failure("OFFLINE_LEASE_INVALID");
-            if (time < c.issuedAt) throw failure("OFFLINE_CLOCK_BEHIND");
-            if (time >= c.expiresAt) throw failure("OFFLINE_LEASE_EXPIRED");
+            // Accept only bounded clock lag. Reserve the same margin at
+            // expiry, so a slow clock cannot gain an extra minute of access.
+            // The signed duration and persisted rollback checks stay intact.
+            if (c.issuedAt - time > MAX_CLOCK_SKEW_MS) throw failure("OFFLINE_CLOCK_BEHIND");
+            const expiresAt = c.expiresAt - MAX_CLOCK_SKEW_MS;
+            if (time >= expiresAt) throw failure("OFFLINE_LEASE_EXPIRED");
             const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(device.secret))),
                 x => x.toString(16).padStart(2, "0")).join("");
             if (c.deviceDigest !== digest) throw failure("OFFLINE_DEVICE_MISMATCH");
-            return { expiresAt: c.expiresAt, time, scope: { environment: "candidate",
+            return { expiresAt, time, scope: { environment: "candidate",
                 workspaceId: c.workspaceId, subject: c.subject, deviceId: c.deviceId } };
         }
         let verifiedScope = null;
