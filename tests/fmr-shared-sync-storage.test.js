@@ -1,0 +1,209 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { createSharedSyncStorage } = require("../fmr-shared-sync-storage.js");
+const { createRecord } = require("../fmr-shared-sync.js");
+const { createFirestoreDriveSaveStore } = require("../fmr-drive-records.js");
+const { WORKBOOK_FOLDER_ID } = require("../google-drive.js");
+
+const folderId = "isolated-folder", fileId = "shared-record", workspaceId = "workspace-a", subject = "owner-a";
+const existingFileIds = ["corrections", "manual", "inbox", "route", "gig", "backup"];
+const name = "Field Route Navigator Shared Data.json";
+const config = { environment: "candidate", workspaceId, subject, folderId, fileId, existingFileIds, exclusiveWriter: true };
+const decision = { environment: "candidate", workspaceId, subject, role: "owner", folderId, fileId,
+    grantSubject: subject, deviceId: "device-a", policyVersion: "v1", grantGeneration: "g1",
+    accessToken: "fixture-token", fullOwnerScope: true, observedBasesVerified: true,
+    protectedReferencesClear: true, recoveryAuthorized: true };
+const auth = async () => ({ ...decision });
+const create = { kind: "create", localId: "local-a", identity: { address: "1 Example St", addressAliases: [] },
+    pin: { latitude: null, longitude: null, placeId: "", pinStatus: "unverified" }, label: "", notes: "", source: "" };
+const op = (record, changes = [create]) => ({ schemaVersion: 1, epoch: record.epoch,
+    operationId: randomUUID(), baseRevision: record.revision, changes });
+function fixture() {
+    const initial = createRecord({ workspaceId, subject });
+    let contents = JSON.stringify(initial), version = 1, row = null, rowVersion = 0, writes = 0;
+    let failure = "", list = "normal", duringPatch = null, afterReserve = null;
+    const store = {
+        async read(k) { assert.equal(k, "sharedSync"); return structuredClone(row); },
+        async compareAndSet(k, expected, pending) {
+            assert.equal(k, "sharedSync");
+            if ((row?.version ?? null) !== expected) return false;
+            row = { version: String(++rowVersion), pending: structuredClone(pending) };
+            if (pending && afterReserve) await afterReserve();
+            return true;
+        }
+    };
+    const meta = () => ({ id: fileId, name, mimeType: "application/json", parents: [folderId], trashed: false,
+        version: String(version), size: String(Buffer.byteLength(contents)) });
+    const fetchImpl = async (target, options) => {
+        const u = new URL(target);
+        assert.equal(u.origin, "https://www.googleapis.com");
+        assert.equal(options.headers.authorization, "Bearer fixture-token");
+        assert.equal(options.redirect, "error");
+        if (options.method === "PATCH") {
+            assert.equal(u.pathname, "/upload/drive/v3/files/" + fileId);
+            assert.equal(u.searchParams.get("uploadType"), "media");
+            writes++;
+            if (duringPatch) await duringPatch();
+            if (failure === "before") throw Error("response unavailable");
+            contents = options.body; version++;
+            if (failure === "after") throw Error("response lost");
+            return Response.json(meta());
+        }
+        assert.equal(options.method, "GET");
+        if (u.pathname === "/drive/v3/files/" + folderId) return Response.json({ id: folderId, name: "Free Map Router",
+            mimeType: "application/vnd.google-apps.folder", trashed: false });
+        if (u.pathname === "/drive/v3/files") {
+            assert.equal(u.searchParams.get("q"), "name = '" + name + "' and '" + folderId + "' in parents and trashed = false");
+            return Response.json({ files: list === "missing" ? [] : list === "wrong" ? [{ ...meta(), id: "wrong" }] :
+                list === "duplicate" ? [meta(), { ...meta(), id: "duplicate" }] : [meta()] });
+        }
+        assert.equal(u.pathname, "/drive/v3/files/" + fileId);
+        return u.searchParams.get("alt") === "media" ? new Response(contents) : Response.json(meta());
+    };
+    return { initial, store, storage: (overrides = {}) => createSharedSyncStorage({ ...config, store, fetchImpl, ...overrides }),
+        writes: () => writes, row: () => structuredClone(row), record: () => JSON.parse(contents),
+        fail: v => { failure = v; }, list: v => { list = v; }, pause: v => { duringPatch = v; },
+        reserve: v => { afterReserve = v; },
+        external: r => { contents = JSON.stringify(r); version++; } };
+}
+
+test("pinned owner record read and verified save; replay never writes twice or exposes receipt ledger", async () => {
+    const f = fixture(), service = f.storage(), request = op(f.initial);
+    const read = await service.read(auth);
+    assert.equal(read.record.revision, 0);
+    assert.equal(Object.hasOwn(read.record, "receipts"), false);
+    const result = await service.save(auth, request);
+    assert.equal(result.receipt.revision, 1);
+    assert.equal(result.replay, false);
+    assert.equal(f.row().pending, null);
+    assert.equal(f.writes(), 1);
+    assert.equal(f.record().revision, 1);
+    assert.equal(Object.keys(f.record().receipts).length, 1);
+    const retry = await f.storage().save(auth, request);
+    assert.equal(retry.replay, true);
+    assert.deepEqual(retry.receipt, result.receipt);
+    assert.equal(f.writes(), 1);
+    assert.equal((await service.read(auth)).record.stops[result.receipt.idRemap["local-a"]].identity.value.address, "1 Example St");
+});
+
+test("scope, grant, observed baseline and protected reference checks fail closed", async () => {
+    const f = fixture(), service = f.storage();
+    for (const override of [{ subject: "other" }, { workspaceId: "other" }, { role: "admin" },
+        { fullOwnerScope: false }, { grantSubject: "other" }, { fileId: "other" }, { folderId: "other" }]) {
+        await assert.rejects(service.read(async () => ({ ...decision, ...override })), { code: "SHARED_ACCESS_DENIED" });
+    }
+    await assert.rejects(service.save(async () => ({ ...decision, observedBasesVerified: false }), op(f.initial)), { code: "SHARED_ACCESS_DENIED" });
+    assert.equal(f.writes(), 0);
+    const result = await service.save(auth, op(f.initial));
+    const id = result.receipt.idRemap["local-a"];
+    await assert.rejects(service.save(async () => ({ ...decision, protectedReferencesClear: false }),
+        op(f.record(), [{ kind: "delete", id, generation: 1, baseRecordRevision: 1 }])), { code: "SHARED_ACCESS_DENIED" });
+    assert.equal(f.writes(), 1);
+});
+
+test("wrong file identity, duplicate or missing file and wrong record owner never write", async () => {
+    const f = fixture(), service = f.storage();
+    for (const [mode, code] of [["missing","DRIVE_ACCESS_REQUIRED"],["wrong","DRIVE_RECORD_INVALID"],["duplicate","DRIVE_RECORD_DUPLICATE"]]) {
+        f.list(mode);
+        await assert.rejects(service.save(auth, op(f.initial)), { code });
+    }
+    f.list("normal");
+    f.external({ ...f.initial, ownerPrivate: { ...f.initial.ownerPrivate, subject: "other" } });
+    await assert.rejects(service.read(auth), { code: "DRIVE_RECORD_INVALID" });
+    assert.equal(f.writes(), 0);
+    for (const override of [{ environment: "production" }, { exclusiveWriter: false }, { folderId: WORKBOOK_FOLDER_ID },
+        { fileId: "backup" }, { existingFileIds: ["a"] }]) assert.throws(() => f.storage(override));
+});
+
+test("authorization changes before dispatch abort without writing and release the reservation", async () => {
+    const f = fixture();
+    let calls = 0;
+    await assert.rejects(f.storage().save(async () => ({ ...decision, policyVersion: ++calls === 1 ? "v1" : "v2" }), op(f.initial)),
+        { code: "SHARED_ACCESS_DENIED" });
+    assert.equal(f.writes(), 0);
+    assert.equal(f.row().pending, null);
+});
+
+test("changed Drive base after reservation rejects stale write without patch", async () => {
+    const f = fixture();
+    f.reserve(() => f.external(f.initial));
+    await assert.rejects(f.storage().save(auth, op(f.initial)), { code: "SHARED_RECORD_CHANGED" });
+    assert.equal(f.writes(), 0);
+    assert.equal(f.row().pending, null);
+});
+
+test("concurrent instances cannot dispatch another save or expose unverified state", async () => {
+    const f = fixture();
+    let enter, resume;
+    const entered = new Promise(r => { enter = r; });
+    f.pause(() => { enter(); return new Promise(r => { resume = r; }); });
+    const first = f.storage().save(auth, op(f.initial));
+    await entered;
+    try {
+        await assert.rejects(f.storage().save(auth, op(f.initial)), { code: "SHARED_RECOVERY_REQUIRED" });
+        await assert.rejects(f.storage().read(auth), { code: "SHARED_RECOVERY_REQUIRED" });
+        assert.equal(f.writes(), 1);
+    } finally { resume(); }
+    await first;
+    assert.equal(f.row().pending, null);
+});
+
+test("lost response retains reservation; authorized quiescent reconciliation permits receipt replay", async () => {
+    const f = fixture(), service = f.storage(), request = op(f.initial);
+    f.fail("after");
+    await assert.rejects(service.save(auth, request), { code: "SHARED_RECOVERY_REQUIRED" });
+    const operationId = f.row().pending.id;
+    await assert.rejects(service.save(auth, request), { code: "SHARED_RECOVERY_REQUIRED" });
+    await assert.rejects(service.reconcile(auth, { operationId }), { code: "SHARED_RECOVERY_REQUIRED" });
+    await assert.rejects(service.reconcile(async () => ({ ...decision, recoveryAuthorized: false }),
+        { operationId, confirmedQuiescent: true }), { code: "SHARED_ACCESS_DENIED" });
+    assert.deepEqual(await service.reconcile(auth, { operationId, confirmedQuiescent: true }), { saved: true });
+    f.fail("");
+    assert.equal((await service.save(auth, request)).replay, true);
+    assert.equal(f.writes(), 1);
+});
+
+test("reconcile unchanged base permits retry; unexpected content keeps reservation", async () => {
+    const f = fixture(), service = f.storage(), request = op(f.initial);
+    f.fail("before");
+    await assert.rejects(service.save(auth, request), { code: "SHARED_RECOVERY_REQUIRED" });
+    assert.deepEqual(await service.reconcile(auth, { operationId: f.row().pending.id, confirmedQuiescent: true }), { saved: false });
+    f.fail("before");
+    await assert.rejects(service.save(auth, request), { code: "SHARED_RECOVERY_REQUIRED" });
+    f.external(f.initial); // same digest, different provider version
+    await assert.rejects(service.reconcile(auth, { operationId: f.row().pending.id, confirmedQuiescent: true }), { code: "SHARED_RECOVERY_REQUIRED" });
+    assert.ok(f.row().pending);
+});
+
+test("post-dispatch policy change denies receipt without undoing verified write", async () => {
+    const f = fixture(), service = f.storage(), request = op(f.initial);
+    let revoked = false;
+    f.pause(() => { revoked = true; });
+    await assert.rejects(service.save(async () => ({ ...decision, fullOwnerScope: !revoked }), request), { code: "SHARED_ACCESS_DENIED" });
+    assert.equal(f.record().revision, 1);
+    assert.equal(f.row().pending, null);
+    assert.equal((await service.save(auth, request)).replay, true);
+    assert.equal(f.writes(), 1);
+});
+
+test("Firestore shared reservation is candidate workspace scoped and stores metadata only", async () => {
+    const calls = [];
+    const request = async options => {
+        calls.push(options);
+        if (options.method === "GET") throw { response: { data: { error: { status: "NOT_FOUND" } } } };
+        return {};
+    };
+    const first = createFirestoreDriveSaveStore({ environment: "candidate", workspaceId: "first", request });
+    const second = createFirestoreDriveSaveStore({ environment: "candidate", workspaceId: "second", request });
+    assert.equal(await first.read("sharedSync"), null);
+    assert.equal(await second.read("sharedSync"), null);
+    assert.notEqual(calls[0].url, calls[1].url);
+    assert.ok(calls.every(c => c.url.endsWith("-sharedSync")));
+    await assert.rejects(createFirestoreDriveSaveStore({ environment: "production", request }).read("sharedSync"));
+    assert.equal(await first.compareAndSet("sharedSync", null, { id: randomUUID(), fileId,
+        baseVersion: "1", baseDigest: "a".repeat(64), targetDigest: "b".repeat(64), startedAt: 1 }), true);
+    assert.ok(calls.at(-1).url.includes("currentDocument.exists=false"));
+    assert.deepEqual(Object.keys(calls.at(-1).data.fields), ["pending"]);
+});

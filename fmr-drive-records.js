@@ -288,7 +288,7 @@ function createFirestoreDriveSaveStore({ environment, request, workspaceId = nul
         request = async options => (await auth.request({ ...options, timeout: 10000, retry: false })).data;
     }
     function path(kind) {
-        if (!Object.hasOwn(TYPES, kind) && kind !== "handoff") throw Error("Unknown governed write reservation.");
+        if (!Object.hasOwn(TYPES, kind) && kind !== "handoff" && !(kind === "sharedSync" && workspaceId !== null)) throw Error("Unknown governed write reservation.");
         return "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_drive_saves/" + scope + "-" + kind;
     }
     async function call(options, conflicts) {
@@ -515,6 +515,23 @@ function createRollingBackupTransport({ fetchImpl, parse, folderId = WORKBOOK_FO
     });
 }
 
+// Fixed candidate shared-record transport. The new file is never discovered
+// or created by a browser, and cannot alias one of the six existing files.
+function createSharedSyncTransport({ fetchImpl, folderId, fileId, existingFileIds, parse } = {}) {
+    if (typeof parse !== "function" || typeof folderId !== "string" || typeof fileId !== "string" || !ID.test(folderId) || !ID.test(fileId) ||
+        folderId === WORKBOOK_FOLDER_ID || fileId === WORKBOOK_FOLDER_ID || fileId === folderId ||
+        !Array.isArray(existingFileIds) || existingFileIds.length !== 6 ||
+        new Set(existingFileIds).size !== 6 || existingFileIds.some(id =>
+            typeof id !== "string" || !ID.test(id) || id === folderId || id === WORKBOOK_FOLDER_ID || id === fileId))
+        throw Error("Distinct isolated shared record and existing file pins required.");
+    const transport = createTransport({ fetchImpl, folderId, fileIds: { sharedSync: fileId },
+        types: Object.freeze({ sharedSync: Object.freeze({ name: "Field Route Navigator Shared Data.json", parse }) }) });
+    return Object.freeze({
+        read: token => transport.read("sharedSync", token),
+        update: (token, file, contents) => transport.update("sharedSync", token, file, contents),
+    });
+}
+
 // Candidate inbox uses the verified folder/file transport and owner token.
 function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId } = {}) {
     if (folderId === WORKBOOK_FOLDER_ID || !folderId) throw Error("Isolated candidate folder required.");
@@ -523,4 +540,4 @@ function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId } = {})
     return async token => JSON.parse((await transport.read("inbox", token)).contents);
 }
 
-module.exports = { createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+module.exports = { createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
