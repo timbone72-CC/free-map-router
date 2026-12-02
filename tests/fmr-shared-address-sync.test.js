@@ -13,14 +13,16 @@ const stop=(id,address,extra={})=>contract.normalizeStop({id,address,...extra});
 function fixture(){
     const rows=new Map(),calls=[],references={routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]};
     const tails=new Map();
-    let online=true,allowed=true,lose=false,failLocal=false;
+    let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false;
+    const projections=[];
     let stops=[],home=null,record=createRecord(scope);
     const clone=v=>structuredClone(v);
-    const storage={async read(k){return clone(rows.get(k)??null);},async replace(k,v){rows.set(k,clone(v));}};
+    const storage={async read(k){return clone(rows.get(k)??null);},async replace(k,v){if(failCommit&&k.startsWith("address-baseline:")&&v.journal===null)throw Error("fixture interrupted commit");rows.set(k,clone(v));}};
     const locks={request(name,_opts,fn){const task=(tails.get(name)||Promise.resolve()).catch(()=>{}).then(fn);tails.set(name,task);return task;}};
     const local={readStops:()=>clone(stops),readHome:()=>clone(home),
         writeStops(next){if(failLocal)return false;stops=clone(next);return true;},
-        writeHome(next){if(failLocal)return false;home=clone(next);return true;}};
+        writeHome(next){if(failLocal||failHome)return false;home=clone(next);return true;},
+        canProject:()=>!protect,onProjection:info=>projections.push(clone(info))};
     const snapshot=()=>{const {receipts,...projection}=record;return {record:clone(projection),proofs:proof.issue(record,scope.deviceId)};};
     const request=async(kind,e)=>{
         assert.equal(kind,"sharedSync");
@@ -41,7 +43,13 @@ function fixture(){
         const result=applyOperation(record,operation,{...scope,authorize:()=>true,canDelete:()=>true});
         record=result.record;stops.push(clone(s));return result.receipt.idRemap[s.id];
     }
-    return {controller,snapshot,seed,local,calls,references,record:()=>record,rows,online:v=>{online=v;},
+    function remote(changes){
+        const operation={schemaVersion:1,epoch:record.epoch,operationId:randomUUID(),baseRevision:record.revision,changes};
+        const result=applyOperation(record,operation,{...scope,deviceId:randomUUID(),authorize:()=>true,canDelete:()=>true});
+        record=result.record;return result.receipt;
+    }
+    return {controller,snapshot,seed,local,calls,references,remote,projections,record:()=>record,rows,online:v=>{online=v;},
+        protect:v=>{protect=v;},failHome:v=>{failHome=v;},failCommit:v=>{failCommit=v;},
         allowed:v=>{allowed=v;},lose:v=>{lose=v;},failLocal:v=>{failLocal=v;}};
 }
 test("initial baseline requires exact approved local/server match; never overwrites existing data",async()=>{
@@ -111,4 +119,106 @@ test("actual existing Home and address form owners call shared controller with f
     assert.match(source,/globalThis\.FMRSharedAddressControls = Object\.freeze/);
     assert.match(source,/Object\.keys\(edited\.idRemap\)\.length/);
     assert.match(source,/home = writeHome\(localStorage, nextHome\)/);
+});
+const remoteEdit=(record,id,field,value)=>({kind:"edit",id,generation:record.stops[id].generation,
+    fields:{[field]:{baseFieldRevision:record.stops[id][field].revision,value}}});
+const remoteHome=(record,address)=>({kind:"private",field:"home",baseFieldRevision:record.ownerPrivate.home.revision,
+    value:{identity:{address,addressAliases:[]},pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"}}});
+const remoteCreate=(localId,address)=>({kind:"create",localId,identity:{address,addressAliases:[]},
+    pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},label:"",source:"",notes:""});
+test("incoming additions, edits and Home apply without changing local route or gig IDs",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.remote([remoteEdit(f.record(),server,"notes","remote note"),remoteCreate("other","2 Example St"),
+        remoteHome(f.record(),"Remote Home")]);
+    const result=await c.resume();
+    assert.equal(result.projected,true);
+    assert.equal(f.local.readStops()[0].id,a.id);
+    assert.equal(f.local.readStops()[0].notes,"remote note");
+    assert.equal(f.local.readHome().address,"Remote Home");
+    const newId=f.local.readStops()[1].id;
+    assert.notEqual(newId,"other");
+    assert.equal((await f.controller().resume()).projected,false);
+    assert.equal(f.local.readStops()[1].id,newId);
+    assert.equal(f.calls.length,0);
+    assert.deepEqual(f.references,{routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]});
+});
+test("a receipt containing unrelated remote edits cannot consume them without local projection",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.online(false);await c.saveStop(stop(a.id,a.address,{notes:"local"}),a);
+    f.remote([remoteEdit(f.record(),server,"label","remote")]);
+    f.online(true);await c.resume();
+    assert.equal(f.local.readStops()[0].notes,"local");
+    assert.equal(f.local.readStops()[0].label,"remote");
+    assert.equal(f.calls.length,1);
+});
+test("incoming changes defer when navigation or editing protection denies application",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.remote([remoteEdit(f.record(),server,"label","new")]);f.protect(true);
+    assert.equal((await c.resume()).code,"SYNC_ROUTE_REVIEW");
+    assert.deepEqual(f.local.readStops(),[a]);f.protect(false);
+    assert.equal((await c.resume()).projected,true);
+    assert.equal(f.local.readStops()[0].label,"new");
+});
+test("unexpected local edits, conflicts and tombstones cannot be overwritten by pull",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.remote([remoteEdit(f.record(),server,"label","new")]);
+    const drift=stop(a.id,a.address,{notes:"untracked"});
+    f.local.writeStops([drift]);
+    assert.equal((await c.resume()).code,"SYNC_LOCAL_CONFLICT");
+    assert.deepEqual(f.local.readStops(),[drift]);
+    f.local.writeStops([a]);
+    f.remote([{kind:"delete",id:server,generation:1,baseRecordRevision:f.record().revision}]);
+    assert.equal((await c.resume()).code,"SYNC_DELETION_REVIEW");
+    assert.deepEqual(f.local.readStops(),[a]);
+});
+test("journal recovers split local writes and never generates a second identity after restart",async()=>{
+    const f=fixture(),c=f.controller();await c.initialize(f.snapshot(),{});
+    f.remote([remoteCreate("other","2 Example St"),remoteHome(f.record(),"Remote Home")]);
+    f.failHome(true);
+    assert.equal((await c.resume()).code,"SYNC_LOCAL_APPLY_REQUIRED");
+    const localId=f.local.readStops()[0].id;
+    assert.equal(f.local.readHome(),null);
+    f.failHome(false);await f.controller().resume();
+    assert.equal(f.local.readStops().length,1);assert.equal(f.local.readStops()[0].id,localId);
+    assert.equal(f.local.readHome().address,"Remote Home");
+});
+test("journal survives final metadata failure and detects unexpected edits during recovery",async()=>{
+    const f=fixture(),c=f.controller();await c.initialize(f.snapshot(),{});
+    f.remote([remoteCreate("other","2 Example St")]);f.failCommit(true);
+    assert.equal((await c.resume()).paused,true);
+    const original=f.local.readStops()[0];
+    f.failCommit(false);
+    f.local.writeStops([stop(original.id,original.address,{notes:"new local edit"})]);
+    assert.equal((await f.controller().resume()).code,"SYNC_LOCAL_CONFLICT");
+    assert.equal(f.local.readStops()[0].notes,"new local edit");
+    f.local.writeStops([original]);await f.controller().resume();
+    assert.deepEqual(f.local.readStops(),[original]);
+});
+test("conflicting queued edit stops inbound projection and preserves original pending request",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.online(false);await c.saveStop(stop(a.id,a.address,{notes:"local"}),a);
+    const before=await c.inspect();
+    f.remote([remoteEdit(f.record(),server,"notes","remote"),remoteCreate("other","2 Example St")]);
+    f.online(true);
+    const result=await c.resume();
+    assert.equal(result.code,"FIELD_CONFLICT");
+    assert.deepEqual(await c.inspect(),before);
+    assert.equal(f.local.readStops().length,1);
+    assert.equal(f.local.readStops()[0].notes,"local");
+});
+test("app projection callbacks protect stored plan days and render without changing route membership",()=>{
+    const source=readFileSync(require.resolve("../app.js"),"utf8");
+    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged })");
+    const end=source.indexOf("\n    }),",start);
+    assert.ok(start>=0&&end>start);
+    const callback=source.slice(start,end);
+    assert.match(callback,/storedHistory\.activePlan\?\.days/);
+    assert.match(callback,/changedLocalIds\.some\(id => protectedIds\.has\(id\)\)/);
+    assert.match(callback,/homeDraftLatitude/);
+    assert.doesNotMatch(callback,/writeRouteHistory\(|writeGigs\(|remapRouteStopIds\(/);
 });
