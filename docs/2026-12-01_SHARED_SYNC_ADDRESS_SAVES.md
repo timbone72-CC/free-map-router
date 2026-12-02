@@ -58,3 +58,9 @@ CI and explicit Level 3 pre-merge approval required. No workbook/router
 integration impact. Rollback before activation: revert this PR; no data
 change to reverse. After future activation preserve pending work and
 baseline/mapping state before using a compatible rollback revision.
+
+CI follow-up: the extracted route-card editor harness lacked the new
+controller binding, causing the original route-return assertion to fail.
+Corrected the fixture to execute the actual binding code; added successful
+and rejected shared-save route-return tests. Existing assertions unchanged.
+All seven route-card tests pass locally. No runtime change in this correction.
