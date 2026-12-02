@@ -204,7 +204,7 @@ test("entry diagnostics distinguish unregistered, pending, approved and revoked 
                 async businessOperation() { calls.push("business"); }, dispose() {} } });
         assert.equal(await bridge.verify(), false);
         assert.equal(bridge.canUseLocal(), false);
-        assert.deepEqual(reports, [expected]);
+        assert.deepEqual(reports, registered ? ["SESSION_REQUIRED", expected] : [expected]);
         assert.deepEqual(calls, registered ? ["inspect"] : []);
     }
 });
@@ -219,4 +219,66 @@ test("entry diagnostics distinguish server denial and offline verification witho
         assert.deepEqual(reports,[expected]);
         assert.equal(bridge.canUseLocal(),false);
     }
+});
+
+test("session denial immediately conceals and removes authority before delayed device diagnostics", async () => {
+    let connected = true, online = true, cleared = 0, finishInspection, inspectionStarted;
+    const enteredInspection = new Promise(resolve => { inspectionStarted = resolve; });
+    const reports = [], published = [], operations = [];
+    const scope = {environment:"candidate",workspaceId:"w",subject:"owner",deviceId:"d"};
+    const bridge = createBridge({ online: () => online, clock: () => 1000,
+        onUnavailable: code => reports.push(code),
+        leaseStore: { async save() { return 9000; }, async read() { return 9000; },
+            scope: () => scope, clear() { cleared++; } },
+        controller: { async status() { return {connected,installationRegistered:true,expiresAt:10000}; },
+            async inspectInstallation() {
+                return new Promise(resolve => { finishInspection = resolve; inspectionStarted(); });
+            },
+            async businessOperation(name) { operations.push(name); return {authorized:true,offlineLease:{},sharedSyncScope:scope}; },
+            dispose() {} } });
+    bridge.subscribe(value => published.push(value));
+    assert.equal(await bridge.verify(),true);
+    assert.equal(bridge.canUseLocal(),true);
+    assert.deepEqual(bridge.sharedScope(),scope);
+    connected = false;
+    const verification = bridge.verify();
+    await enteredInspection;
+    // Inspection is still pending. No old authority or lease may survive.
+    assert.equal(bridge.isConnected(),false);
+    assert.equal(bridge.canUseLocal(),false);
+    assert.equal(bridge.sharedScope(),null);
+    assert.equal(cleared,1);
+    assert.deepEqual(reports,["SESSION_REQUIRED"]);
+    assert.equal(published.at(-1),false);
+    online = false;
+    assert.equal(await bridge.offline(),false);
+    assert.equal(bridge.canUseLocal(),false);
+    online = true;
+    assert.equal(await bridge.verify(),false);
+    const queued = bridge.request("workbookInbox");
+    const rejected = assert.rejects(queued,{code:"SESSION_REQUIRED"});
+    finishInspection({stage:"revoked"});
+    assert.equal(await verification,false);
+    await rejected;
+    assert.deepEqual(reports,["SESSION_REQUIRED","DEVICE_REVOKED"]);
+    assert.deepEqual(operations,["appEntry"]);
+    assert.equal(bridge.canUseLocal(),false);
+    assert.equal(cleared,1);
+});
+
+test("late diagnostic after disposal cannot display or restore authority", async () => {
+    let finishInspection, inspectionStarted;
+    const enteredInspection = new Promise(resolve => { inspectionStarted = resolve; });
+    const reports = [];
+    const bridge = createBridge({online:()=>true,clock:()=>1000,onUnavailable:code=>reports.push(code),
+        controller:{async status(){return {connected:false,installationRegistered:true};},
+            async inspectInstallation(){return new Promise(resolve=>{finishInspection=resolve;inspectionStarted();});},
+            async businessOperation(){assert.fail("Unexpected authorization");},dispose(){}}});
+    const verification=bridge.verify();
+    await enteredInspection;
+    bridge.dispose();
+    finishInspection({stage:"approved"});
+    assert.equal(await verification,false);
+    assert.deepEqual(reports,["SESSION_REQUIRED"]);
+    assert.equal(bridge.canUseLocal(),false);
 });
