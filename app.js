@@ -578,6 +578,7 @@ const els = {
     routeOptimizeFeedback: document.getElementById("routeOptimizeFeedback"),
     routeMapLinks: document.getElementById("routeMapLinks"),
     clearRoute: document.getElementById("clearRoute"),
+    clearEntireLocalPlan: document.getElementById("clearEntireLocalPlan"),
     startRouteNavigation: document.getElementById("startRouteNavigation"),
     completeAndNavigateNext: document.getElementById(
         "completeAndNavigateNext",
@@ -2356,7 +2357,7 @@ function clearEntireLocalRoutePlan() {
     if (els.routeStatus) els.routeStatus.textContent="Entire local route plan cleared. Saved addresses and work records kept.";
     return true;
 }
-document.getElementById("clearEntireLocalPlan")?.addEventListener("click",()=>{
+els.clearEntireLocalPlan?.addEventListener("click",()=>{
     try {
         if(clearEntireLocalRoutePlan() && sharedAddressController)
             void sharedAddressController.resume().catch(()=>{});
