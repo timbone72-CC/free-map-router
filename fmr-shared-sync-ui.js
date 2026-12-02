@@ -73,7 +73,7 @@
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume}),corrections);
+            controls.bind(Object.freeze({...controller,resume,resumeAfterImport}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
             async function reviewChanges(){
@@ -152,8 +152,16 @@
                         }
                     }catch{state={status:"paused",code:"SYNC_UNCONFIRMED",count:0};}
                     finally{sync.disabled=false;display();}
+                    return state;
                 })().finally(()=>{running=null;});
                 return running;
+            }
+            // A foreground sync may have observed the short import guard.
+            // Request one fresh pass after that run settles and the guard
+            // is released, instead of reusing its obsolete paused result.
+            async function resumeAfterImport(){
+                if(running)await running;
+                return resume();
             }
             const stop=root.FMRSharedSyncQueue.attachLifecycle({queue:{resume},connection,document:doc,
                 onError:()=>{state={status:"paused",count:0};display();}});

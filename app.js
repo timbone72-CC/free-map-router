@@ -153,10 +153,10 @@ function writeJobs(nextJobs) {
     return jobs;
 }
 
-async function saveSharedStopList(nextJobs, expectedJobs = jobs) {
+async function saveSharedStopList(nextJobs, expectedJobs = jobs, { resumeAfter = true } = {}) {
     if (!sharedAddressController) return writeJobs(nextJobs);
     await sharedAddressController.saveStops(nextJobs, expectedJobs);
-    void sharedAddressController.resume().catch(() => {
+    if (resumeAfter) void sharedAddressController.resume().catch(() => {
         if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
     });
     return jobs;
@@ -382,6 +382,7 @@ let homeDraftPinStatus = "unverified";
 let driveSaveRevision = 0;
 let rollingBackupController = null;
 let driveInboxSyncPromise = null;
+let workbookInboxApplying = false;
 let routeOrderSendPromise = null;
 let googleInsertionBusy = false;
 let pendingAssumedRouteLocation = null;
@@ -2325,10 +2326,16 @@ let sharedAddressController = null;
 let sharedCorrectionQueue = null;
 let sharedAddressSaveBusy = false;
 let sharedProjectionBlock = null;
-function routeProjectionBusy() {
-    return Boolean(sharedAddressSaveBusy || editingJobId || routeOrderSendPromise ||
-        driveInboxSyncPromise || googleInsertionBusy || pendingAssumedRouteLocation);
+function routeProjectionBusyReason() {
+    if (sharedAddressSaveBusy) return "An address or Home save is finishing.";
+    if (editingJobId) return "An address edit is open. Save or cancel that edit.";
+    if (routeOrderSendPromise) return "The route order is being sent to the workbook.";
+    if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
+    if (googleInsertionBusy) return "Google route insertion is in progress.";
+    if (pendingAssumedRouteLocation) return "Confirm or cancel the Heading Here action.";
+    return null;
 }
+function routeProjectionBusy() { return Boolean(routeProjectionBusyReason()); }
 function currentProtectedRouteIds(history) {
     const protectedIds = new Set(routeIds);
     for (const snapshot of [history.google, history.basic, history.pending]) {
@@ -2425,8 +2432,9 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
-            if (routeProjectionBusy()) {
-                sharedProjectionBlock={reason:"Finish the current edit or route operation, then Sync now.",addresses:[],canClearPlan:false};
+            const busyReason=routeProjectionBusyReason();
+            if (busyReason) {
+                sharedProjectionBlock={reason:busyReason+" Then Sync now.",addresses:[],canClearPlan:false};
                 return false;
             }
             const storedHistory=readRouteHistory(localStorage);
@@ -2932,6 +2940,19 @@ async function syncWorkbookInboxFrom(
 
     driveInboxSyncPromise = (async () => {
         let inbox = parseAddressInbox(await loadInbox());
+        // A read-only inbox check must not hold the projection guard. Recover
+        // existing shared operations first; never stage workbook work against
+        // a blocked or unconfirmed shared baseline.
+        if (sharedAddressController && inbox.addresses.length) {
+            const preflight = await sharedAddressController.resume();
+            const offline = globalThis.FMRRouteConnection?.isConnected?.() === false;
+            if (!preflight || preflight.paused || preflight.status === "paused" ||
+                (!offline && (preflight.pending || preflight.count))) {
+                if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                    "Workbook route waiting for shared data review. Saved work kept.";
+                return "sync-review";
+            }
+        }
         const corrections = await loadPermanentAddressCorrections();
         streetCorrectionRecord = corrections;
         inbox = applyCorrectionsToInbox(inbox, corrections);
@@ -2981,8 +3002,12 @@ async function syncWorkbookInboxFrom(
             return "empty";
         }
 
+        // Only the actual apply/stage interval protects the import from a
+        // concurrent remote projection. A failed recovery leaves work intact
+        // and releases this flag before the deferred synchronization retry.
+        workbookInboxApplying = true;
         const imported = applyAddressInbox(jobs, inbox);
-        await saveSharedStopList(imported.stops, jobs);
+        await saveSharedStopList(imported.stops, jobs, {resumeAfter:false});
         const stagedRoute = stageWorkbookRoute(
             routeHistory,
             imported.routeIds,
@@ -3016,7 +3041,15 @@ async function syncWorkbookInboxFrom(
     try {
         return await driveInboxSyncPromise;
     } finally {
+        const applied = workbookInboxApplying;
+        workbookInboxApplying = false;
         driveInboxSyncPromise = null;
+        if (applied && sharedAddressController) {
+            const controller = sharedAddressController;
+            void (controller.resumeAfterImport?.() ?? controller.resume()).catch(() => {
+                if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+            });
+        }
     }
 }
 
@@ -3054,6 +3087,8 @@ async function checkWorkbookRouteFromDrive() {
                 checkStatus.textContent = "Older workbook route ignored.";
             } else if (result === "empty") {
                 checkStatus.textContent = "Workbook route has no jobs.";
+            } else if (result === "sync-review") {
+                checkStatus.textContent = "Workbook route waiting for shared data review. Saved work kept.";
             } else if (result === "not-approved") {
                 checkStatus.textContent = "Workbook route was not loaded.";
             } else {

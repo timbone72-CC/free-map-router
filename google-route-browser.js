@@ -776,6 +776,7 @@
         }
         if (result === "older") return "Older workbook route ignored.";
         if (result === "not-approved") return "Workbook route was not loaded.";
+        if (result === "sync-review") return "Workbook route waiting for shared data review. Saved work kept.";
         if (result === "empty") return "Workbook route has no jobs.";
         return "Workbook route is up to date.";
     }

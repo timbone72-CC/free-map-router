@@ -294,7 +294,8 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
     const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
     const history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
     const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
-    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,
+    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,workbookInboxApplying:false,
+        FMRRouteConnection:{isConnected:()=>false},
         jobs:[],routeHistory:history.normalizeRouteHistory(null),routeIds:[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
         loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
         confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
@@ -377,4 +378,63 @@ test("review acceptance recovers a lost successful receipt instead of discarding
     await c.resume();
     assert.equal(f.local.readStops()[0].notes,"local edit");
     assert.equal(f.calls.length,2);assert.equal((await c.inspect()).length,0);
+});
+
+test("actual workbook refresh and projection guard recover shared changes before importing; obsolete plans still require review",async()=>{
+    const f=fixture(),a=stop("local-a","100 Example St, Elk City, OK 73644",{source:"GIS"}),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
+    const history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:"2026-12-02T12:00:00.000Z",planningDate:"2026-12-03",addresses:[
+            {address:a.address,source:"GIS",orderIds:["100001"],expectedPay:0,expectedPayComplete:false}]};
+    const plan=history.startPendingRoute(history.stageWorkbookRoute(history.normalizeRouteHistory(null),[a.id],payload.updatedAt,
+        new Set([a.id]),{[a.id]:["100001"]},null,payload.planningDate).history,new Set([a.id]),{routeDate:"2026-12-03",departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"}).history;
+    const context={...history,...inbox,...corrections,localStorage,
+        FMRRouteConnection:{isConnected:()=>true},FMRRouteWorkClear:require("../route-work-clear.js"),
+        driveInboxSyncPromise:null,workbookInboxApplying:false,editingJobId:null,routeOrderSendPromise:null,
+        googleInsertionBusy:false,pendingAssumedRouteLocation:null,jobs:[a],routeHistory:plan,routeIds:[a.id],
+        activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},readStops:()=>({stops:f.local.readStops()}),
+        loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
+        confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    history.writeRouteHistory(localStorage,plan,new Set([a.id]));
+    const original=f.local.writeStops;
+    f.local.writeStops=next=>{const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
+    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    vm.runInNewContext(slice("async function saveSharedStopList(","\nfunction blockSharedAddressDeletion")+"\n"+
+        slice("let sharedAddressController = null;","\nasync function saveSharedAddress")+"\n"+
+        slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
+    context.FMRSharedAddressControls.bind(c);
+    let checks=0;
+    f.local.canProject=args=>{
+        checks++;
+        // The read-only inbox request is active, but it must NOT block projection.
+        assert.ok(context.driveInboxSyncPromise);
+        assert.equal(context.workbookInboxApplying,false);
+        return context.FMRSharedAddressControls.local.canProject(args);
+    };
+    f.remote([{kind:"edit",id:server,generation:f.record().stops[server].generation,
+        fields:{notes:{baseFieldRevision:f.record().stops[server].notes.revision,value:"shared update"}}}]);
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"sync-review");
+    assert.equal(context.FMRSharedAddressControls.getProjectionBlock().canClearPlan,true);
+    assert.equal(context.FMRSharedAddressControls.getProjectionBlock().addresses[0],a.address);
+    assert.equal(context.jobs[0].notes,a.notes);
+    assert.equal(f.calls.length,0);
+    assert.equal(context.FMRSharedAddressControls.clearEntireLocalPlan(),true);
+    // Simulate an interrupted projection write: the next workbook preflight
+    // must recover the durable journal before deriving the imported stops.
+    f.failLocal(true);
+    f.local.canProject=context.FMRSharedAddressControls.local.canProject;
+    assert.equal((await c.resume()).paused,true);
+    f.failLocal(false);
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"same");
+    assert.equal(context.jobs[0].notes,"shared update");
+    assert.equal(context.jobs[0].id,a.id);
+    assert.equal(context.routeHistory.pending,null);
+    assert.equal(context.routeHistory.activePlan.workItems.length,0);
+    assert.equal(context.driveInboxSyncPromise,null);
+    assert.equal(context.workbookInboxApplying,false);
+    assert.ok(checks>0);
+    assert.equal((await c.resume()).paused,false);
 });
