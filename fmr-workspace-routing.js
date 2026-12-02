@@ -64,10 +64,11 @@
         const isConnected = () => active && verified && online() && clock() < expiresAt;
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
         function suspend(code = "SESSION_REQUIRED") {
-            if (!active || blocked) return;
+            if (!active || blocked) return false;
             blocked = true; verified = false; offlineExpiresAt = 0; syncScope = null;
             try { leaseStore?.clear(); } catch {}
             publish(); onUnavailable(diagnosticCode(code));
+            return true;
         }
         const canUseLocal = () => active && !blocked && (isConnected() || !online() && clock() < offlineExpiresAt);
         async function offline() {
@@ -95,7 +96,21 @@
             if (!online()) return offline();
             try {
                 const status = await controller.status();
-                if (!status.connected) { suspend(await disconnectedCode(controller, status)); return false; }
+                if (!status.connected) {
+                    // Denial is final for this document. Conceal the app, clear
+                    // the lease and invalidate local/cloud authority BEFORE any
+                    // asynchronous inspection. Inspection can only refine text.
+                    const registered = status.installationRegistered;
+                    const inspect = registered === true && typeof controller.inspectInstallation === "function";
+                    const immediate = registered === false ? "DEVICE_UNREGISTERED" :
+                        registered === true && !inspect ? "REGISTERED_SIGN_IN_REQUIRED" : "SESSION_REQUIRED";
+                    if (!suspend(immediate)) return false;
+                    if (inspect && active) {
+                        const code = await disconnectedCode(controller, status);
+                        if (active && code !== immediate) onUnavailable(diagnosticCode(code));
+                    }
+                    return false;
+                }
                 if (!Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend("SESSION_REQUIRED"); return false; }
                 const entry = await controller.businessOperation("appEntry");
                 if (entry.authorized !== true || !active || blocked) { suspend("APP_ENTRY_DENIED"); return false; }
