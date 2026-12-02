@@ -14,20 +14,21 @@ function fixture() {
     let time = start, device = credential;
     const signer = createOfflineLeaseSigner({ privateKey, durationMs: MAX_MS, clock: () => time });
     const rows = new Map(), storage = { getItem: k => rows.get(k) ?? null, setItem: (k,v) => rows.set(k,v), removeItem: k => rows.delete(k) };
-    const store = createLeaseStore({ storage, vault: { async read() { return device; } }, crypto: webcrypto, origin,
+    const reopen = () => createLeaseStore({ storage, vault: { async read() { return device; } }, crypto: webcrypto, origin,
         publicKey: signer.publicKey, clock: () => time });
+    const store = reopen();
     const issue = overrides => signer.issue({ actor, credential, decision: { ...actor, role: "owner", deviceId: credential.deviceId,
         entitlementExpiresAt: start + 120000 }, sessionExpiresAt: start + 180000, ...overrides });
-    return { signer, store, issue, rows, time: t => { time = t; }, device: d => { device = d; } };
+    return { signer, store, reopen, issue, rows, time: t => { time = t; }, device: d => { device = d; } };
 }
 test("signed offline lease is capped by entitlement/session, valid on exact device only", async () => {
     const f = fixture(), lease = f.issue();
-    assert.equal(await f.store.save(lease), start + 120000);
-    assert.equal(await f.store.read(), start + 120000);
+    assert.equal(await f.store.save(lease), start + 60000);
+    assert.equal(await f.store.read(), start + 60000);
     f.device({ ...credential, secret: "b".repeat(43) });
     assert.equal(await f.store.read(), null); assert.equal(f.rows.has(KEY), false);
     f.device(credential); await f.store.save(lease);
-    f.time(start + 120000); assert.equal(await f.store.read(), null);
+    f.time(start + 60000); assert.equal(await f.store.read(), null);
 });
 test("offline signature tampering, time rollback and invalid duration fail closed", async () => {
     const f = fixture(), lease = f.issue();
@@ -39,7 +40,7 @@ test("offline signature tampering, time rollback and invalid duration fail close
 });
 test("offline validation reports clock, signature, device and expiry without relaxing authorization", async () => {
     const f = fixture(), lease = f.issue();
-    f.time(start - 1);
+    f.time(start - 60001);
     await assert.rejects(f.store.save(lease), { code:"OFFLINE_CLOCK_BEHIND" });
     assert.equal(f.rows.has(KEY),false);
     f.time(start);
@@ -50,4 +51,79 @@ test("offline validation reports clock, signature, device and expiry without rel
     f.time(start+120000);
     await assert.rejects(f.store.save(lease), {code:"OFFLINE_LEASE_EXPIRED"});
     assert.equal(f.rows.has(KEY),false);
+});
+test("bounded clock lag accepts one millisecond through sixty seconds and survives an offline reopen", async () => {
+    for (const lag of [1, 1000, 59999, 60000]) {
+        const f = fixture(), lease = f.issue();
+        f.time(start - lag);
+        assert.equal(await f.store.save(lease), start + 60000);
+        assert.deepEqual(f.store.scope(), { environment:"candidate", workspaceId:"first", subject:"owner", deviceId:credential.deviceId });
+        const reopened = f.reopen();
+        assert.equal(await reopened.read(), start + 60000);
+        f.time(start + 59999);
+        assert.equal(await reopened.read(), start + 60000);
+        f.time(start + 60000);
+        assert.equal(await reopened.read(), null);
+        assert.equal(f.rows.has(KEY), false);
+    }
+});
+test("maximum accepted clock lag never increases the signed 24 hour duration", async () => {
+    const f = fixture(), lease = f.issue({
+        decision: { ...actor, role:"owner", deviceId:credential.deviceId, entitlementExpiresAt:start+MAX_MS },
+        sessionExpiresAt:start+MAX_MS
+    });
+    const acceptedAt = start - 60000;
+    f.time(acceptedAt);
+    assert.equal(await f.store.save(lease), acceptedAt + MAX_MS);
+    f.time(acceptedAt + MAX_MS - 1);
+    assert.equal(await f.reopen().read(), acceptedAt + MAX_MS);
+    f.time(acceptedAt + MAX_MS);
+    assert.equal(await f.reopen().read(), null);
+});
+test("clock rollback even within the permitted lag still invalidates an existing lease", async () => {
+    const f = fixture(), lease = f.issue();
+    f.time(start - 30000);
+    await f.store.save(lease);
+    f.time(start - 29999);
+    assert.equal(await f.reopen().read(), start + 60000);
+    f.time(start - 30000);
+    assert.equal(await f.reopen().read(), null);
+    assert.equal(f.rows.has(KEY), false);
+});
+test("short remaining entitlement cannot be extended by the skew allowance", async () => {
+    const f = fixture(), lease = f.issue({
+        decision: { ...actor, role:"owner", deviceId:credential.deviceId, entitlementExpiresAt:start+10000 }
+    });
+    await assert.rejects(f.store.save(lease), { code:"OFFLINE_LEASE_EXPIRED" });
+    assert.equal(f.rows.has(KEY), false);
+    f.time(start-60000);
+    assert.equal(await f.store.save(lease), start-50000);
+    f.time(start-50000);
+    assert.equal(await f.reopen().read(), null);
+});
+test("actual signed lease with a slow clock authorizes offline bridge reopen without dispatching cloud work", async () => {
+    const { createBridge } = require("../fmr-workspace-routing.js");
+    const f = fixture(), lease = f.issue();
+    let time = start - 2500, online = true, calls = 0;
+    f.time(time);
+    const controller = {
+        async status() { calls++; return { connected:true,expiresAt:start+180000 }; },
+        async businessOperation(name) { calls++; assert.equal(name,"appEntry"); return { authorized:true,offlineLease:lease,sharedSyncScope:{environment:"candidate",workspaceId:"first",subject:"owner",deviceId:credential.deviceId} }; },
+        dispose() {}
+    };
+    const options = { controller,online:()=>online,clock:()=>time,managed:true };
+    const first = createBridge({...options,leaseStore:f.store});
+    assert.equal(await first.verify(),true);
+    assert.equal(first.offlineLeaseUnavailable(),false);
+    first.dispose();
+    online=false;
+    const reopened=createBridge({...options,leaseStore:f.reopen()});
+    assert.equal(await reopened.verify(),true);
+    assert.equal(reopened.canUseLocal(),true);
+    assert.equal(reopened.isConnected(),false);
+    await assert.rejects(reopened.request("sharedSync",{}),{code:"OFFLINE"});
+    assert.equal(calls,2);
+    time=start+60000; f.time(time);
+    assert.equal(await reopened.offline(),false);
+    assert.equal(reopened.canUseLocal(),false);
 });
