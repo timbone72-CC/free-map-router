@@ -10,21 +10,22 @@ function fixture({initial=false,conflicts=[],routeBlocked=false,cancelClear=fals
     const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
     const element=()=>({hidden:true,disabled:false,children:[],events:{},textContent:"",
         addEventListener(k,f){this.events[k]=f;},appendChild(e){this.children.push(e);},replaceChildren(){this.children=[];}});
-    const doc={getElementById(k){if(!nodes.has(k))nodes.set(k,element());return nodes.get(k);},createElement:element};
+    const doc={visibilityState:"visible",getElementById(k){if(!nodes.has(k))nodes.set(k,element());return nodes.get(k);},createElement:element};
     const review={initialized:initial,conflicts,differences:[],localCount:2,sharedCount:3};
-    let connected=true,currentScope=scope,paused=routeBlocked;
+    let connected=true,currentScope=scope,paused=routeBlocked,appReady=true,libraryReady=true,block={reason:"Protected route assignments",addresses:["100 Test St"],canClearPlan:true};
     const controller={onboarding:async()=>review,joinReviewed:async r=>{assert.equal(r,review);calls.push("join");},resume:async()=>paused?({pending:0,paused:true,code:"SYNC_ROUTE_REVIEW"}):({pending:0,paused:false}),
         reviewPending:async()=>({entries:[],resolvable:false}),dispose(){calls.push("dispose");}};
     const root={localStorage:storage,document:doc,navigator:{locks:{}},crypto:{},indexedDB:{},confirm:()=>true,
         FMRRouteConnection:{isConnected:()=>connected,canUseLocal:()=>true,sharedScope:()=>currentScope,request(){}},
-        FMRSharedAddressControls:{local:{},getProjectionBlock:()=>({reason:"Protected route assignments",addresses:["100 Test St"],canClearPlan:true}),openSyncReview(){calls.push("review");},clearEntireLocalPlan(){if(cancelClear)return false;paused=false;calls.push("clear");return true;},bind(bound){root.boundController=bound;calls.push("bind");},refreshCorrections:async()=>true},
+        FMRSharedAddressControls:{local:{},canAutoRefresh:()=>appReady,getProjectionBlock:()=>block,openSyncReview(){calls.push("review");},clearEntireLocalPlan(){if(cancelClear)return false;paused=false;calls.push("clear");return true;},bind(bound){root.boundController=bound;calls.push("bind");},refreshCorrections:async opts=>{if(opts?.quiet)calls.push("quiet-corrections");return true;}},
         FMRSharedAddressSync:{createController:()=>controller},FMRDeviceRecovery:recovery,
         FMRConnectionUI:{createCorrectionQueue:()=>({})},FMRAddressCorrections:{parseCorrectionRecord(){}},FMRPermanentRecords:{},
-        FMRSharedSyncQueue:{createIndexedDBStore:()=>({}),attachLifecycle({queue,window,pageMenu}){assert.equal(window,root);assert.equal(pageMenu,doc.getElementById("pageMenu"));calls.push("lifecycle");if(routeBlocked)void queue.resume();return()=>calls.push("stop");}},
+        FMRSharedSyncQueue:{createIndexedDBStore:()=>({}),attachLifecycle({queue,window,pageMenu,periodic}){root.periodic=periodic;assert.equal(window,root);assert.equal(pageMenu,doc.getElementById("pageMenu"));calls.push("lifecycle");if(routeBlocked)void queue.resume();return()=>calls.push("stop");}},
         FMRManualGigs:{reviewSharedLibrary:async()=>({local:{properties:[]},remote:{record:{properties:[]}},conflicts:[],differences:[]}),
-            adoptReviewedLibrary:async()=>calls.push("library"),syncManualWork:async()=>({saved:true})},
+            adoptReviewedLibrary:async()=>calls.push("library"),canAutoRefresh:()=>libraryReady,syncManualWork:async opts=>{if(opts?.quiet)calls.push("quiet-library");return {saved:true};}},
         addEventListener(k,f){events.push([k,f]);}};
     return {root,storage,nodes,calls,controller,online:v=>{connected=v;},scope:v=>{currentScope=v;},
+        appReady:v=>{appReady=v;},libraryReady:v=>{libraryReady=v;},block:v=>{block=v;},
         blocked:msg=>calls.push("blocked:"+msg),opened:()=>calls.push("opened")};
 }
 test("workspace startup binds existing shared controller and never silently reverts a managed device",async()=>{
@@ -58,10 +59,13 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.3":file==="fmr-shared-sync-queue.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.4":file==="fmr-shared-sync-queue.js"?"?v=1.0.2":"?v=1.0.1");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
+    }
+    for(const ref of ["app.js?v=3.34.29","manual-gigs.js?v=2.1.8"]){
+        assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
     assert.equal(await serveWorkspaceRoutingAsset({url:"/fmr-shared-consolidation.js",method:"GET",headers:{host:new URL(ORIGINS.candidate).host}},forbidden,ORIGINS.candidate,key),false);
@@ -102,4 +106,47 @@ test("workbook preflight returns actual synchronization status and post-import r
     assert.equal((await after).paused,false);
     assert.equal(passes,2);
     assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
+});
+
+test("periodic sync skips busy, offline, hidden and unresolved reviews; resumes safe transient pauses",async()=>{
+    const f=fixture({initial:true});
+    let passes=0,result={pending:0,paused:false};
+    f.controller.resume=async(opts)=>{passes++;f.lastOptions=opts;return result;};
+    await ui.mount(f.root,f);
+    await f.root.periodic();assert.equal(passes,1);assert.deepEqual(f.lastOptions,{incomingOnly:true});
+    assert.deepEqual(f.calls.slice(-2),["quiet-corrections","quiet-library"]);
+    f.appReady(false);await f.root.periodic();f.appReady(true);
+    f.libraryReady(false);await f.root.periodic();f.libraryReady(true);
+    f.online(false);await f.root.periodic();f.online(true);
+    f.root.document.visibilityState="hidden";await f.root.periodic();f.root.document.visibilityState="visible";
+    assert.equal(passes,1);
+    result={pending:1,paused:true,code:"FIELD_CONFLICT"};await f.root.boundController.resume();
+    await f.root.periodic();assert.equal(passes,2);
+    result={pending:0,paused:true,code:"SYNC_ROUTE_REVIEW"};await f.root.boundController.resume();
+    await f.root.periodic();assert.equal(passes,3);
+    f.block({canClearPlan:false});result={pending:0,paused:false};await f.root.periodic();assert.equal(passes,4);
+    result={pending:0,paused:true,code:"SHARED_RECORD_CHANGED"};await f.root.boundController.resume();
+    result={pending:0,paused:false};await f.root.periodic();assert.equal(passes,6);
+    result={pending:0,paused:true,code:"SHARED_RECOVERY_REQUIRED"};await f.root.boundController.resume();
+    result={pending:0,paused:false};await f.root.periodic();assert.equal(passes,8);
+    result={pending:0,paused:true,code:"SYNC_LOCAL_CONFLICT"};await f.root.boundController.resume();
+    await f.root.periodic();assert.equal(passes,9);
+});
+
+test("a full sync requested during a periodic read gets one full follow-up",async()=>{
+    const f=fixture({initial:true});
+    const modes=[];let release;
+    f.controller.resume=async opts=>{
+        modes.push(opts.incomingOnly);
+        if(opts.incomingOnly)await new Promise(resolve=>{release=resolve;});
+        return {pending:0,paused:false};
+    };
+    await ui.mount(f.root,f);
+    const read=f.root.periodic();
+    await new Promise(resolve=>setImmediate(resolve));
+    const save=f.root.boundController.resume();
+    const second=f.root.boundController.resume();
+    assert.deepEqual(modes,[true]);
+    release();await Promise.all([read,save,second]);
+    assert.deepEqual(modes,[true,false]);
 });

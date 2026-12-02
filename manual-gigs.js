@@ -185,15 +185,18 @@
         return captureGigProperties({ touch: false });
     }
 
-    async function syncSessionManualWorkLibrary(successMessage) {
+    async function syncSessionManualWorkLibrary(successMessage, { quiet = false } = {}) {
         // Each invocation gets its own turn. Never coalesce an edit into an
         // earlier request that captured a different library.
         const previous = manualWorkSyncPromise;
         const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
             try {
+                const draftOpen = () => quiet && (editingSchedulePropertyId !== null || editingGigId !== null);
+                if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const api = root.FMRPermanentRecords;
                 if (!api) throw Error("Google connection is not ready. Tap Sync Library to retry.");
                 const remote = await api.read("manualWork", parseManualWorkRecord);
+                if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const local = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
                 const baseline = JSON.stringify(manualWorkLibrary);
                 const storedBaseline = JSON.stringify(readManualWork(localStorage));
@@ -201,6 +204,7 @@
                 const observedRaw = localStorage.getItem(observedKey);
                 const observed = observedRaw === null ? null : parseManualWorkRecord(observedRaw);
                 const delta = api.planDelta("manualWork", observed, local, remote.record);
+                if (quiet && delta.changed) return {saved:false,restoredCount:0};
                 const result = delta.changed
                     ? await api.save("manualWork", delta.record, remote.digest, parseManualWorkRecord)
                     : remote;
@@ -211,8 +215,10 @@
                     setManualWorkStatus("Earlier changes saved. Newer changes remain on this device; Sync Library to verify them.");
                     return { saved: false, restoredCount: 0 };
                 }
+                if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const verified = result.record;
                 const restored = restoreLibraryPropertiesToStops(verified, jobs);
+                if (quiet && restored.restoredCount > 0) return {saved:false,deferred:true,restoredCount:0};
                 if (restored.restoredCount > 0) {
                     if (root.FMRSharedAddressControls?.active) await root.FMRSharedAddressControls.saveStops(restored.stops, jobs);
                     else writeJobs(restored.stops);
@@ -224,12 +230,17 @@
                 }
                 // Never advance the observed baseline while a local mutation
                 // is still unconfirmed. Persist local data before observation.
-                persistManualWork(verified);
-                if (!newer) localStorage.setItem(observedKey, JSON.stringify(result.record));
-                renderManualWorkList();
-                renderHomeDueSummary();
-                renderJobsList();
-                if (successMessage) setManualWorkStatus(
+                if (draftOpen()) return {saved:false,deferred:true,restoredCount:restored.restoredCount};
+                const encoded = JSON.stringify(verified);
+                const changed = encoded !== baseline || encoded !== storedBaseline;
+                if (!quiet || changed) persistManualWork(verified);
+                if (!newer && (!quiet || observedRaw !== encoded)) localStorage.setItem(observedKey, encoded);
+                if (!quiet || changed || restored.restoredCount > 0) {
+                    renderManualWorkList();
+                    renderHomeDueSummary();
+                    renderJobsList();
+                }
+                if (successMessage && (!quiet || changed || restored.restoredCount > 0)) setManualWorkStatus(
                     successMessage + (restored.restoredCount > 0 ? " Restored " + restored.restoredCount + " saved addresses from the library." : "")
                 );
                 return { saved: true, restoredCount: restored.restoredCount };
@@ -243,8 +254,8 @@
         finally { if (manualWorkSyncPromise === pending) manualWorkSyncPromise = null; }
     }
 
-    async function syncManualWorkLibrary(successMessage) {
-        if (root.FMRStartup) return syncSessionManualWorkLibrary(successMessage);
+    async function syncManualWorkLibrary(successMessage, options) {
+        if (root.FMRStartup) return syncSessionManualWorkLibrary(successMessage, options);
         if (manualWorkSyncPromise) return manualWorkSyncPromise;
 
         manualWorkSyncPromise = (async () => {
@@ -1259,9 +1270,10 @@
             renderManualWorkList();renderHomeDueSummary();
             return true;
         },
-        syncManualWork() {
+        canAutoRefresh() { return editingSchedulePropertyId === null && editingGigId === null && !manualWorkSyncPromise; },
+        syncManualWork(options) {
             return syncManualWorkLibrary(
-                "Manual Work Library is synced with Google Drive.",
+                "Manual Work Library is synced with Google Drive.", options,
             );
         },
     });

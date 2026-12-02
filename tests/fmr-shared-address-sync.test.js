@@ -438,3 +438,43 @@ test("actual workbook refresh and projection guard recover shared changes before
     assert.ok(checks>0);
     assert.equal((await c.resume()).paused,false);
 });
+
+test("periodic incoming-only refresh applies a remote note without dispatching pending local writes",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.remote([remoteEdit(f.record(),server,"notes","from phone")]);
+    assert.equal(f.local.readStops()[0].notes,"");
+    assert.equal((await c.resume({incomingOnly:true})).projected,true);
+    assert.equal(f.local.readStops()[0].notes,"from phone");
+    assert.equal((await c.resume({incomingOnly:true})).projected,false);
+    assert.equal(f.projections.length,1);assert.equal(f.calls.length,0);
+    const before=f.local.readStops()[0];
+    await c.saveStop(stop(before.id,before.address,{notes:"local pending"}),before);
+    assert.equal((await c.resume({incomingOnly:true})).pending,1);
+    assert.equal(f.calls.length,0);assert.equal(f.local.readStops()[0].notes,"local pending");
+    assert.equal((await c.resume()).pending,0);assert.equal(f.calls.length,1);
+    assert.equal(f.record().stops[server].notes.value,"local pending");
+});
+
+test("quiet correction refresh reads changes without draining pending writes or redrawing unchanged records",async()=>{
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
+    const start=source.indexOf("    async refreshCorrections("),end=source.indexOf("    async verifyRestore(",start);
+    let pending=0,reads=0,dispatches=0,renders=0,next={corrections:[]};
+    const context={
+        correctionWriteQueue:Promise.resolve(),
+        sharedCorrectionQueue:{count:()=>pending,async resume(){dispatches++;return {pending};}},
+        streetCorrectionRecord:{corrections:[]},
+        loadPermanentAddressCorrections:async()=>{reads++;return structuredClone(next);},
+        renderJobsList:()=>{renders++;}
+    };
+    vm.runInNewContext("controls={"+source.slice(start,end)+"}",context);
+    assert.equal(await context.controls.refreshCorrections({quiet:true}),true);
+    assert.equal(reads,1);assert.equal(renders,0);assert.equal(dispatches,0);
+    pending=1;assert.equal(await context.controls.refreshCorrections({quiet:true}),false);
+    assert.equal(reads,1);assert.equal(dispatches,0);
+    pending=0;next={corrections:[{id:"new"}]};
+    assert.equal(await context.controls.refreshCorrections({quiet:true}),true);
+    assert.equal(renders,1);assert.equal(dispatches,0);
+    assert.equal(await context.controls.refreshCorrections(),true);
+    assert.equal(renders,2);assert.equal(dispatches,1);
+});

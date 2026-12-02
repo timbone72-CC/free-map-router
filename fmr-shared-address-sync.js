@@ -620,12 +620,16 @@
                     })})),revision:snapshot.record.revision};
             });
         }
-        function resume(){
+        function resume({incomingOnly=false}={}){
             return serial(async()=>{
                 let result={pending:0,paused:false};
                 try{
+                    if(incomingOnly){
+                        const pending=(await queue.inspect()).length;
+                        if(pending)return {pending,paused:false};
+                    }
                     await recoverProjection();
-                    result=await queue.resume();
+                    if(!incomingOnly)result=await queue.resume();
                     if(result.pending||result.paused||!isConnected())return result;
                     return {...result,...await pull()};
                 }catch(e){

@@ -63,10 +63,13 @@
             reviewButton=doc.getElementById("fmrSharedSyncReview"),details=doc.getElementById("fmrSharedSyncDetails");
         const panel=doc.getElementById("fmrSharedSyncPanel"),header=doc.getElementById("fmrSharedSyncHeader");
         if(!controls||!status||!sync||!reviewButton||!details||!panel||!header)throw Error("Shared sync controls unavailable.");
-        let state={status:"pending",count:0},running=null,disposed=false;
+        let state={status:"pending",count:0},running=null,runningPeriodic=false,followup=null,disposed=false;
         const resolve=doc.getElementById("fmrSharedSyncResolve");
         const routePaused=()=>Boolean((state.paused||state.status==="paused")&&state.code==="SYNC_ROUTE_REVIEW");
-        const display=()=>{const message=describe(state,connection.isConnected());status.textContent=message;header.textContent=message;if(resolve)resolve.hidden=!routePaused();};
+        const display=()=>{const message=describe(state,connection.isConnected());
+            if(status.textContent!==message)status.textContent=message;
+            if(header.textContent!==message)header.textContent=message;
+            if(resolve&&resolve.hidden===routePaused())resolve.hidden=!routePaused();};
         const controller=buildController(root,scope,controls.local,event=>{state=event;display();});
         const initial=await controller.onboarding();
         function start(){
@@ -133,27 +136,39 @@
                 controls.openSyncReview?.();
                 void reviewChanges();
             });
-            async function resume(){
+            async function resume({periodic=false}={}){
                 if(disposed)return;
-                if(running)return running;
+                if(running){
+                    // An explicit save or manual sync must not be swallowed by
+                    // a read-only periodic pass. Coalesce one full follow-up.
+                    if(!periodic&&runningPeriodic){
+                        if(!followup)followup=running.then(()=>{followup=null;return resume();});
+                        return followup;
+                    }
+                    return running;
+                }
+                runningPeriodic=periodic;
                 running=(async()=>{
                     sync.disabled=true;
                     try{
-                        const result=await controller.resume();
+                        const result=await controller.resume({incomingOnly:periodic});
                         state=result;
                         // Permanent-record sync is serialized by its existing owners.
                         // Never pull library/corrections ahead of pending address changes.
                         if(!result.paused&&!result.pending&&connection.isConnected()){
-                            const corrections=await controls.refreshCorrections();
-                            const library=await root.FMRManualGigs.syncManualWork();
+                            const corrections=await controls.refreshCorrections({quiet:periodic});
+                            const library=await root.FMRManualGigs.syncManualWork({quiet:periodic});
+                            if(library?.deferred&&corrections===true){
+                                state={...result,status:"pending"};return state;
+                            }
                             if(corrections!==true||library?.saved!==true)
                                 state={status:"paused",code:"PERMANENT_REVIEW",count:0};
-                            else if(library.restoredCount>0)state=await controller.resume();
+                            else if(library.restoredCount>0&&!periodic)state=await controller.resume();
                         }
                     }catch{state={status:"paused",code:"SYNC_UNCONFIRMED",count:0};}
                     finally{sync.disabled=false;display();}
                     return state;
-                })().finally(()=>{running=null;});
+                })().finally(()=>{running=null;runningPeriodic=false;});
                 return running;
             }
             // A foreground sync may have observed the short import guard.
@@ -163,8 +178,19 @@
                 if(running)await running;
                 return resume();
             }
+            async function periodicRefresh(){
+                if(disposed||running||doc.visibilityState!=="visible"||!connection.isConnected()||
+                    !controls.canAutoRefresh()||!root.FMRManualGigs.canAutoRefresh())return;
+                if((state.pending??state.count??0)>0)return;
+                if(state.paused||state.status==="paused"){
+                    const block=controls.getProjectionBlock?.();
+                    if(!["SHARED_RECORD_CHANGED","SHARED_RECOVERY_REQUIRED"].includes(state.code)&&
+                        !(state.code==="SYNC_ROUTE_REVIEW"&&block&&!block.canClearPlan))return;
+                }
+                return resume({periodic:true});
+            }
             const stop=root.FMRSharedSyncQueue.attachLifecycle({queue:{resume},connection,document:doc,window:root,
-                pageMenu:doc.getElementById("pageMenu"),onError:()=>{state={status:"paused",count:0};display();}});
+                pageMenu:doc.getElementById("pageMenu"),periodic:periodicRefresh,onError:()=>{state={status:"paused",count:0};display();}});
             root.addEventListener("pagehide",()=>{disposed=true;stop();controller.dispose();},{once:true});
             display();
             if(!connection.isConnected())void resume();

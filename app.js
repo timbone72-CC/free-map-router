@@ -2381,6 +2381,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
     },
     get active() { return sharedAddressController !== null; },
     getProjectionBlock() { return sharedProjectionBlock; },
+    canAutoRefresh() { return !routeProjectionBusy(); },
     clearEntireLocalPlan: clearEntireLocalRoutePlan,
     openSyncReview() { showPage("settings"); },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },
@@ -2389,17 +2390,22 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         await sharedAddressController.savePreference(value, expected);
         void sharedAddressController.resume().catch(() => {});
     },
-    async refreshCorrections() {
+    async refreshCorrections({quiet=false}={}) {
         try {
             // Serialize with existing correction writers, not an independent
             // read that invalidates the observed digest during a save.
             const pending = correctionWriteQueue.catch(() => {}).then(async () => {
                 if (sharedCorrectionQueue) {
-                    const result = await sharedCorrectionQueue.resume();
-                    if (result.pending) return false;
+                    if (quiet) { if (sharedCorrectionQueue.count()) return false; }
+                    else {
+                        const result = await sharedCorrectionQueue.resume();
+                        if (result.pending) return false;
+                    }
                 }
-                streetCorrectionRecord = await loadPermanentAddressCorrections();
-                renderJobsList();
+                const next = await loadPermanentAddressCorrections();
+                const changed = JSON.stringify(next) !== JSON.stringify(streetCorrectionRecord);
+                streetCorrectionRecord = next;
+                if (!quiet || changed) renderJobsList();
                 return true;
             });
             correctionWriteQueue = pending;

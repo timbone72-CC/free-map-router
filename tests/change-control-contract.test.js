@@ -59,6 +59,7 @@ test("runtime exceptions are explicit, narrow, and reference real files", () => 
 
     assert.ok(Array.isArray(exceptions.postAppScripts));
     assert.ok(Array.isArray(exceptions.mutationObservers));
+    assert.ok(Array.isArray(exceptions.timers));
 
     for (const entry of exceptions.postAppScripts) {
         assert.equal(typeof entry.file, "string");
@@ -68,7 +69,7 @@ test("runtime exceptions are explicit, narrow, and reference real files", () => 
         assert.ok(fs.existsSync(path.join(root, entry.file)));
     }
 
-    for (const entry of exceptions.mutationObservers) {
+    for (const entry of [...exceptions.mutationObservers, ...exceptions.timers]) {
         assert.equal(typeof entry.file, "string");
         assert.equal(typeof entry.reason, "string");
         assert.equal(typeof entry.test, "string");
