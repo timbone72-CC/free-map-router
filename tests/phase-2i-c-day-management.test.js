@@ -400,10 +400,21 @@ test("2I-C Build Route controls are bounded, load before app.js, and contain no 
         assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1);
     }
     assert.ok(html.indexOf("route-plan-days.js?v=1.0.0") < html.indexOf("route-history.js?v=7.0.1"));
-    assert.ok(html.indexOf("route-plan-controls.js?v=1.0.1") < html.indexOf("app.js?v=3.34.23"));
+    assert.ok(html.indexOf("route-plan-controls.js?v=1.0.2") < html.indexOf("app.js?v=3.34.25"));
     assert.doesNotMatch(controls, /fetch\s*\(/);
     assert.doesNotMatch(controls, /FMRGoogleRouteBrowser/);
     assert.doesNotMatch(pure, /fetch\s*\(/);
     assert.doesNotMatch(pure, /FMRGoogleRouteBrowser/);
     assert.equal((html.match(/data-page="(?:home|import|addresses|route|settings)"/g) || []).length, 5);
+});
+
+test("ordinary one-day route hides Day assignment controls until a multi-day plan is explicitly built",()=>{
+    const fs=require("node:fs");
+    const html=fs.readFileSync(require.resolve("../index.html"),"utf8");
+    const source=fs.readFileSync(require.resolve("../route-plan-controls.js"),"utf8");
+    assert.match(html,/<details id="routePlanControls" class="panel">\s*<summary>Plan across multiple days \(optional\)<\/summary>/);
+    assert.match(html,/<details id="routePlanAssignments" hidden>/);
+    assert.match(source,/plan\.days\.length>1/);
+    assert.match(source,/assignments\.hidden=!multiDay/);
+    assert.match(source,/if \(plan\.days\.length<2\) return;/);
 });

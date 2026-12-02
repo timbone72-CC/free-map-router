@@ -165,3 +165,45 @@ test("Clear Manual Gig Work keeps shared and pre-existing stops when route membe
     assert.equal(result.history.google.optimizationStatus, "google_optimized");
     assert.equal(result.removedStopCount, 0);
 });
+
+test("clearing an entire obsolete plan releases work references even after both route slots were cleared",()=>{
+    const {clearEntireLocalPlan}=require("../route-work-clear.js");
+    const {startPendingRoute,replaceRoute,writeRouteHistory,readRouteHistory,workbookRouteRelation}=require("../route-history.js");
+    const valid=new Set(["a","b","c","d"]);
+    const pending={version:6,google:null,basic:null,pending:{
+        routeIds:[...valid],sourceUpdatedAt:"2026-12-02T12:00:00.000Z",
+        orderIdsByStopId:{a:["o1"],b:["o2"],c:["o3"],d:["o4"]},
+    }};
+    let history=startPendingRoute(pending,valid).history;
+    history=replaceRoute(history,"google",[],valid);
+    history=replaceRoute(history,"basic",[],valid);
+    assert.equal(history.activePlan.workItems.length,4);
+    assert.equal(history.google.routeIds.length,0);
+    assert.equal(history.basic.routeIds.length,0);
+    const original=JSON.stringify(history);
+    const next=clearEntireLocalPlan(history,valid);
+    assert.equal(JSON.stringify(history),original);
+    assert.deepEqual(next.activePlan.workItems,[]);
+    assert.deepEqual(next.activePlan.standaloneStops,[]);
+    assert.equal(next.activePlan.days.length,1);
+    assert.equal(next.pending,null);
+    assert.equal(next.google.routeIds.length,0);
+    assert.equal(next.basic.routeIds.length,0);
+    assert.equal(workbookRouteRelation(next,"2026-12-02T12:00:00.000Z"),"same");
+    assert.equal(workbookRouteRelation(next,"2026-12-01T12:00:00.000Z"),"older");
+    const data=new Map(),storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+    writeRouteHistory(storage,history,valid);
+    writeRouteHistory(storage,next,valid);
+    assert.deepEqual(readRouteHistory(storage,valid).activePlan.workItems,[]);
+});
+test("discarding an entire local plan preserves the newest pending workbook export watermark",()=>{
+    const {clearEntireLocalPlan}=require("../route-work-clear.js");
+    const {workbookRouteRelation}=require("../route-history.js");
+    const before=normalizeRouteHistory(mixedHistory(),validIds);
+    const next=clearEntireLocalPlan(before,validIds);
+    assert.equal(next.pending,null);
+    assert.deepEqual(next.activePlan.workItems,[]);
+    assert.deepEqual(next.activePlan.standaloneStops,[]);
+    assert.equal(workbookRouteRelation(next,before.pending.sourceUpdatedAt),"same");
+    assert.equal(workbookRouteRelation(next,"2026-08-22T14:00:00.000Z"),"newer");
+});

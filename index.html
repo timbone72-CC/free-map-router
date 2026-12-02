@@ -493,6 +493,9 @@
                                 <button id="clearRoute" type="button" class="btn btnSmall">
                                     Clear Route
                                 </button>
+                                <button id="clearEntireLocalPlan" type="button" class="btn btnSmall">
+                                    Clear Entire Local Plan
+                                </button>
                                 <button
                                     id="downloadGarminGpx"
                                     type="button"
@@ -545,7 +548,8 @@
                 </p>
 
                 <div class="plannerSettingsGrid">
-                    <div id="routePlanControls" class="panel">
+                    <details id="routePlanControls" class="panel">
+                        <summary>Plan across multiple days (optional)</summary>
                         <div class="inlineHeader">
                             <h3>Multi-Day Plan</h3>
                             <label>
@@ -575,7 +579,7 @@
                         <p id="routePlanStatus" class="tiny muted">
                             One-day routes stay unchanged. Multi-day planning is saved locally.
                         </p>
-                        <details>
+                        <details id="routePlanAssignments" hidden>
                             <summary>Day assignments</summary>
                             <div
                                 id="routePlanAssignmentList"
@@ -584,7 +588,7 @@
                                 tabindex="0"
                             ></div>
                         </details>
-                    </div>
+                    </details>
 
                     <div id="workdayControls" class="panel plannerWorkday">
                         <h3>Workday</h3>
@@ -857,7 +861,7 @@
         <script src="route-plan-days.js?v=1.0.0"></script>
         <script src="route-history.js?v=7.0.1"></script>
         <script src="workday-context.js?v=1.0.1"></script>
-        <script src="route-work-clear.js?v=1.1.0"></script>
+        <script src="route-work-clear.js?v=1.1.1"></script>
         <script src="backup.js?v=5.0.0"></script>
         <script src="fmr-device-recovery.js?v=1.1.0"></script>
         <script src="fmr-rolling-backup-ui.js?v=1.0.0"></script>
@@ -879,9 +883,9 @@
         <script src="gig-handoff-ui.js?v=1.0.2"></script>
         <script src="route-work-controls.js?v=1.0.2"></script>
         <script src="planner-model.js?v=1.0.0"></script>
-        <script src="route-plan-controls.js?v=1.0.1"></script>
+        <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
-        <script src="app.js?v=3.34.23"></script>
+        <script src="app.js?v=3.34.25"></script>
         <script src="google-route-browser.js?v=1.9.4"></script>
         <script src="garmin-export-ui.js?v=1.1.0"></script>
     </body>

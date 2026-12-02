@@ -578,6 +578,7 @@ const els = {
     routeOptimizeFeedback: document.getElementById("routeOptimizeFeedback"),
     routeMapLinks: document.getElementById("routeMapLinks"),
     clearRoute: document.getElementById("clearRoute"),
+    clearEntireLocalPlan: document.getElementById("clearEntireLocalPlan"),
     startRouteNavigation: document.getElementById("startRouteNavigation"),
     completeAndNavigateNext: document.getElementById(
         "completeAndNavigateNext",
@@ -2323,6 +2324,46 @@ function startCurrentStopNavigation() {
 let sharedAddressController = null;
 let sharedCorrectionQueue = null;
 let sharedAddressSaveBusy = false;
+let sharedProjectionBlock = null;
+function routeProjectionBusy() {
+    return Boolean(sharedAddressSaveBusy || editingJobId || routeOrderSendPromise ||
+        driveInboxSyncPromise || googleInsertionBusy || pendingAssumedRouteLocation);
+}
+function currentProtectedRouteIds(history) {
+    const protectedIds = new Set(routeIds);
+    for (const snapshot of [history.google, history.basic, history.pending]) {
+        for (const id of snapshot?.routeIds || []) protectedIds.add(id);
+    }
+    for (const item of [...(history.activePlan?.workItems || []),
+        ...(history.activePlan?.standaloneStops || [])]) protectedIds.add(item.stopId);
+    for (const day of history.activePlan?.days || []) {
+        for (const id of [...(day.google?.routeIds || []), ...(day.basic?.routeIds || [])])
+            protectedIds.add(id);
+    }
+    return protectedIds;
+}
+function clearEntireLocalRoutePlan() {
+    if (routeProjectionBusy()) throw Error("Finish the current edit or route operation first.");
+    const before=readRouteHistory(localStorage,savedJobIds());
+    const count=currentProtectedRouteIds(before).size;
+    if (!count) return false;
+    if (!confirm("Clear the entire route plan on this device? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route ("+count+" referenced addresses). Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
+    if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
+        throw Error("The route changed during review. Review it again before clearing.");
+    routeHistory=writeRouteHistory(localStorage,globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,savedJobIds()),savedJobIds());
+    activeRouteSlot="google";
+    routeIds=[];
+    renderAll();
+    if (els.routeStatus) els.routeStatus.textContent="Entire local route plan cleared. Saved addresses and work records kept.";
+    return true;
+}
+els.clearEntireLocalPlan?.addEventListener("click",()=>{
+    try {
+        if(clearEntireLocalRoutePlan() && sharedAddressController)
+            void sharedAddressController.resume().catch(()=>{});
+    } catch(e) { alert(e.message); }
+});
+
 globalThis.FMRSharedAddressControls = Object.freeze({
     bind(controller, corrections = null) {
         if (sharedAddressController || !controller ||
@@ -2332,6 +2373,9 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         sharedCorrectionQueue = corrections;
     },
     get active() { return sharedAddressController !== null; },
+    getProjectionBlock() { return sharedProjectionBlock; },
+    clearEntireLocalPlan: clearEntireLocalRoutePlan,
+    openSyncReview() { showPage("settings"); },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },
     async savePreference(value, expected) {
         if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
@@ -2380,26 +2424,32 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         canProject({ changedLocalIds, homeChanged, preferenceChanged }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
-            if (sharedAddressSaveBusy || editingJobId || routeOrderSendPromise ||
-                driveInboxSyncPromise || googleInsertionBusy || pendingAssumedRouteLocation) return false;
-            const storedHistory = readRouteHistory(localStorage);
-            const protectedIds = new Set(routeIds);
-            for (const snapshot of [storedHistory.google, storedHistory.basic, storedHistory.pending]) {
-                for (const id of snapshot?.routeIds || []) protectedIds.add(id);
+            sharedProjectionBlock=null;
+            if (routeProjectionBusy()) {
+                sharedProjectionBlock={reason:"Finish the current edit or route operation, then Sync now.",addresses:[],canClearPlan:false};
+                return false;
             }
-            for (const item of [...(storedHistory.activePlan?.workItems || []),
-                ...(storedHistory.activePlan?.standaloneStops || [])]) protectedIds.add(item.stopId);
-            for (const day of storedHistory.activePlan?.days || []) {
-                for (const id of [...(day.google?.routeIds || []), ...(day.basic?.routeIds || [])])
-                    protectedIds.add(id);
+            const storedHistory=readRouteHistory(localStorage);
+            const protectedIds=currentProtectedRouteIds(storedHistory);
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id));
+            const routeBlocked=affected.length || ((homeChanged || preferenceChanged) && protectedIds.size);
+            if (routeBlocked) {
+                const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
+                sharedProjectionBlock={
+                    reason:affected.length?"Saved route or Day assignments reference addresses that need a shared update.":"The saved route protects a Home or workday preference update.",
+                    addresses:affected.map(id=>labels.get(id)||id),
+                    canClearPlan:true,
+                };
+                return false;
             }
-            if (changedLocalIds.some(id => protectedIds.has(id))) return false;
-            if (preferenceChanged && protectedIds.size) return false;
-            if (homeChanged && (protectedIds.size || (els.homeAddress &&
+            if (homeChanged && els.homeAddress &&
                 (els.homeAddress.value !== (home?.address || "") ||
                 homeDraftLatitude !== (home?.latitude ?? null) ||
                 homeDraftLongitude !== (home?.longitude ?? null) ||
-                homeDraftPinStatus !== (home?.pinStatus || "unverified"))))) return false;
+                homeDraftPinStatus !== (home?.pinStatus || "unverified"))) {
+                sharedProjectionBlock={reason:"Finish the Home address edit before synchronizing.",addresses:[],canClearPlan:false};
+                return false;
+            }
             return true;
         },
         canRemove(stop) {
