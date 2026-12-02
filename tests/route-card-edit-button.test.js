@@ -89,10 +89,13 @@ test("route-card Edit does nothing when the saved stop no longer exists", () => 
     assert.deepEqual(ui.routeIds, ["stop-1", "stop-2"]);
 });
 
-function makeSaveHarness({ routeOrigin = false, failSave = false } = {}) {
+function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false, failShared = false } = {}) {
     const source = fs.readFileSync(path.join(__dirname, "../app.js"), "utf8");
     const editorBegin = source.indexOf("function resetForm() {");
     const editorEnd = source.indexOf("\nfunction updateLocationPreview(", editorBegin);
+    const controlsBegin = source.indexOf("let sharedAddressController = null;");
+    const controlsEnd = source.indexOf("\nif (els.homeForm) {", controlsBegin);
+    assert.ok(controlsBegin >= 0 && controlsEnd > controlsBegin);
     const saveBegin = source.indexOf('if (els.jobForm) {\n    els.jobForm.addEventListener("submit"');
     const saveEnd = source.indexOf("\nif (els.address) {", saveBegin);
     assert.ok(editorBegin >= 0 && editorEnd > editorBegin);
@@ -108,6 +111,7 @@ function makeSaveHarness({ routeOrigin = false, failSave = false } = {}) {
     const addressInput = { value: "", focus() {} };
     const els = {
         jobForm: {
+            elements: [{ disabled: false }],
             addEventListener(eventName, fn) { handlers[eventName] = fn; },
             reset() { calls.push("reset"); },
         },
@@ -141,6 +145,7 @@ function makeSaveHarness({ routeOrigin = false, failSave = false } = {}) {
                 idRemap: {},
             };
         },
+        readStops: () => ({ stops: saved }),
         writeStops: (_storage, records) => records,
         remapRouteStopIds: (history) => history,
         savedJobIds: () => new Set(saved.map((job) => job.id)),
@@ -165,10 +170,26 @@ function makeSaveHarness({ routeOrigin = false, failSave = false } = {}) {
     vm.runInNewContext(
         "let editingJobId = null; let routeEditReturnStopId = null; let formPinStatus = \"unverified\";\n" +
         source.slice(editorBegin, editorEnd) + "\n" +
+        source.slice(controlsBegin, controlsEnd) + "\n" +
         source.slice(saveBegin, saveEnd) +
         "\nglobalThis.startEditForTest = startEditJob;",
         sandbox,
     );
+    if (shared) {
+        sandbox.FMRSharedAddressControls.bind({
+            async saveStop(next, before) {
+                calls.push("shared:" + next.id);
+                assert.equal(before.id, "stop-2");
+                assert.equal(next.address, "222 Revised St");
+                if (failShared) throw new Error("Shared save rejected");
+                sandbox.FMRSharedAddressControls.local.writeStops(
+                    saved.map(job => job.id === next.id ? next : job),
+                );
+            },
+            async saveHome() { throw Error("Unexpected Home save"); },
+            async resume() { calls.push("resume"); },
+        });
+    }
     sandbox.startEditForTest("stop-2", routeOrigin);
     addressInput.value = "222 Revised St";
     return {
@@ -203,5 +224,28 @@ test("a failed route-originated save stays in the editor", async () => {
     assert.ok(editor.calls.includes("alert:Correction rejected"));
     assert.equal(editor.calls.some((call) => call.startsWith("page:")), false);
     assert.equal(editor.calls.includes("reset"), false);
+    assert.deepEqual(editor.routeIds, ["stop-1", "stop-2"]);
+});
+
+
+test("shared route-originated save returns to the same stop without changing route membership", async () => {
+    const editor = makeSaveHarness({ routeOrigin: true, shared: true });
+    await editor.submit();
+    assert.ok(editor.calls.includes("shared:stop-2"));
+    assert.ok(editor.calls.includes("resume"));
+    assert.deepEqual(
+        editor.calls.filter(call => /^(page|focus|scroll):/.test(call)),
+        ["page:route", "focus:stop-2", "scroll:nearest"],
+    );
+    assert.deepEqual(editor.routeIds, ["stop-1", "stop-2"]);
+});
+
+test("rejected shared route-originated save stays in the editor", async () => {
+    const editor = makeSaveHarness({ routeOrigin: true, shared: true, failShared: true });
+    await editor.submit();
+    assert.ok(editor.calls.includes("alert:Shared save rejected"));
+    assert.ok(!editor.calls.includes("resume"));
+    assert.ok(!editor.calls.includes("reset"));
+    assert.ok(!editor.calls.some(call => call.startsWith("page:")));
     assert.deepEqual(editor.routeIds, ["stop-1", "stop-2"]);
 });
