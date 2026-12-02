@@ -190,3 +190,15 @@ test("private shared provisioning inspection requires exact candidate pins, acti
     await f.register();
     await assert.rejects(f.store.inspectSharedSyncProvisioning(input));
 });
+test("private migration preflight verifies registered shared pin and exclusive claim without writes",async()=>{
+    const f=fixture(),input={workspaceId:"first",ownerSubject:"owner",folderId,fileIds:existingFileIds};
+    f.mutate(s=>{s.memberships[1].status="revoked";});
+    await assert.rejects(f.store.inspectSharedSyncProvisioning(input,fileId));
+    await f.register();
+    const count=f.commits.length;
+    assert.equal((await f.store.inspectSharedSyncProvisioning(input,fileId)).version,f.input().expectedVersion);
+    await assert.rejects(f.store.inspectSharedSyncProvisioning(input,"wrong"));
+    f.documents.delete(claimName);
+    await assert.rejects(f.store.inspectSharedSyncProvisioning(input,fileId));
+    assert.equal(f.commits.length,count);
+});

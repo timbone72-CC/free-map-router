@@ -444,6 +444,46 @@
         return false;
     }
 
+    // First-use reviewed adoption only; ordinary property IDs and merge rules
+    // remain immutable. Distinct legacy devices may have saved one property
+    // under different IDs before a governed common library existed.
+    function reviewSharedLibraryIdentity(local, shared) {
+        const conflicts = [], differences = [], mapped = new Map(), used = new Set();
+        const conflict = (row, reason) => conflicts.push({type:"library",address:row.address ?? row.templateId,reason});
+        const difference = (row, target, field) => differences.push({type:"library",address:row.address ?? row.templateId,field,local:row,shared:target});
+        for (const row of local.properties) {
+            const sameId = shared.properties.find(p => p.propertyId === row.propertyId);
+            const matches = shared.properties.filter(p => p.addressKey === row.addressKey);
+            const target = matches.length === 1 ? matches[0] : null;
+            if (!target || (sameId && sameId !== target) || used.has(target.propertyId)) {
+                conflict(row, "Local property has no unique exact shared address identity");
+                continue;
+            }
+            const targetKeys = propertyKeys(target);
+            if ([...propertyKeys(row)].some(k => !targetKeys.has(k))) {
+                conflict(row, "Local property address alias is missing from shared data");
+                continue;
+            }
+            if (row.pinStatus === "manual" && (target.pinStatus !== "manual" ||
+                row.latitude !== target.latitude || row.longitude !== target.longitude)) {
+                conflict(row, "Local manually verified property pin differs from shared data");
+                continue;
+            }
+            mapped.set(row.propertyId,target.propertyId);used.add(target.propertyId);
+            if (JSON.stringify(row) !== JSON.stringify(target))
+                difference(row,target,row.propertyId === target.propertyId ? "properties" : "property identity (reviewed adoption)");
+        }
+        for (const row of local.templates) {
+            const target = shared.templates.find(t => t.templateId === row.templateId);
+            if (!target || mapped.get(row.propertyId) !== target.propertyId) {
+                conflict(row,"Local repeat schedule has no matching shared identity");
+                continue;
+            }
+            if (JSON.stringify(row) !== JSON.stringify(target)) difference(row,target,"templates");
+        }
+        return {conflicts,differences};
+    }
+
     function findPropertyForStop(library, stop) {
         return (
             normalizeLibrary(library).properties.find((property) =>
@@ -852,6 +892,7 @@
         propertyMatchesStop,
         readManualWork,
         restoreLibraryPropertiesToStops,
+        reviewSharedLibraryIdentity,
         setPropertyArchived,
         templateForProperty,
         upsertPropertyFromStop,

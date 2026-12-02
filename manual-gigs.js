@@ -1237,15 +1237,7 @@
             if (!api) throw Error("Shared library connection unavailable.");
             const local=readManualWork(localStorage);
             const remote=await api.read("manualWork",parseManualWorkRecord);
-            const conflicts=[],differences=[];
-            for(const [field,key] of [["properties","propertyId"],["templates","templateId"]]){
-                for(const row of local[field]){
-                    const shared=remote.record[field].find(x=>x[key]===row[key]);
-                    if(!shared)conflicts.push({type:"library",address:row.address??row[key],reason:"Local library entry missing from consolidated record"});
-                    else if(JSON.stringify(row)!==JSON.stringify(shared))
-                        differences.push({type:"library",address:row.address??row[key],field,local:row,shared});
-                }
-            }
+            const {conflicts,differences}=manualWorkContract.reviewSharedLibraryIdentity(local,remote.record);
             return {local,remote,conflicts,differences};
         },
         async adoptReviewedLibrary(review) {
@@ -1256,7 +1248,8 @@
                 JSON.stringify(readManualWork(localStorage))!==JSON.stringify(review.local))
                 throw Error("Library changed since review. Retry the shared setup.");
             // Approved first-use adoption only. Do not upload or change local gigs,
-            // route membership, property IDs or template IDs.
+            // route membership or gig IDs. The reviewed canonical property IDs
+            // and exact template identities come from the governed record.
             persistManualWork(fresh.record);
             if(JSON.stringify(readManualWork(localStorage))!==JSON.stringify(fresh.record))
                 throw Error("Reviewed library could not be saved on this device.");

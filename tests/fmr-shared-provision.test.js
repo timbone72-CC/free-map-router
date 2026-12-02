@@ -105,3 +105,72 @@ test("unverified readback never registers; ambiguous claim never retries or remo
         assert.equal(f.calls.filter(c=>c.method==="POST").length,1);
     }
 });
+
+test("reviewed library migration preserves original rows, exact addresses and manual pins",()=>{
+    const {validateLibraryMigration}=require("../fmr-shared-provision.js");
+    const {normalizeLibrary}=require("../manual-work-library.js");
+    const existing=normalizeLibrary({properties:[{propertyId:"p",address:"100 Example St"}]});
+    const target=structuredClone(existing);
+    assert.doesNotThrow(()=>validateLibraryMigration(existing,target,seed));
+    assert.throws(()=>validateLibraryMigration(existing,{...target,properties:[]},seed),/EXISTING_LIBRARY_ROW_CHANGED/);
+    const changed=structuredClone(target);changed.properties[0].archived=true;
+    assert.throws(()=>validateLibraryMigration(existing,changed,seed),/EXISTING_LIBRARY_ROW_CHANGED/);
+    const missing=normalizeLibrary({properties:[{propertyId:"p",address:"999 Unknown St"}]});
+    assert.throws(()=>validateLibraryMigration(normalizeLibrary({}),missing,seed),/LIBRARY_ADDRESS_UNMATCHED/);
+    const manual=normalizeLibrary({properties:[{propertyId:"p",address:"100 Example St",latitude:35,longitude:-99,pinStatus:"manual"}]});
+    assert.throws(()=>validateLibraryMigration(normalizeLibrary({}),manual,seed),/LIBRARY_MANUAL_PIN_CONFLICT/);
+});
+test("migration uses actual governed writer, preserves existing file and refuses stale targets",async()=>{
+    const {normalizeLibrary}=require("../manual-work-library.js");
+    const {DRIVE_MANUAL_WORK_NAME}=require("../manual-work-drive.js");
+    const original=normalizeLibrary({properties:[]});
+    const target=normalizeLibrary({properties:[{propertyId:"p",address:"100 Example St"}]});
+    const targetRaw=JSON.stringify(target);
+    const originalRaw=JSON.stringify(original);
+    for(const variant of ["valid","stale","changedSeed","badTarget","pending","claimChanged","writeFailure"]){
+        const f=fixture(), calls=[], commits=[];
+        let version=1,content=originalRaw,reservation=null,serial=0,inspections=0;
+        const m=()=>({id:fileIds.manualWork,name:DRIVE_MANUAL_WORK_NAME,mimeType:"application/json",parents:[folderId],
+            shared:false,trashed:false,version:String(version),size:String(Buffer.byteLength(content)),owners:[{emailAddress:email}],
+            permissions:[{type:"user",role:"owner",emailAddress:email}]});
+        const sf={id:fileId,name,mimeType:"application/json",parents:[folderId],shared:false,trashed:false,version:"1",
+            size:String(Buffer.byteLength(raw)),owners:[{emailAddress:email}],permissions:[{type:"user",role:"owner",emailAddress:email}]};
+        const reply=x=>new Response(typeof x==="string"?x:JSON.stringify(x));
+        const deps={...f.deps,readReviewedLibrary:()=>targetRaw,
+            store:{inspectSharedSyncProvisioning:async(input,id)=>{
+                assert.equal(id,fileId);inspections++;return {version:variant==="claimChanged"&&inspections>2?"v2":"v1"};
+            }},
+            saves:{read:async k=>k==="manualWork"?(variant==="pending"?{pending:{}}:reservation):null,
+                compareAndSet:async(k,v,p)=>{assert.equal(k,"manualWork");assert.equal(v,reservation?.version??null);
+                    reservation={version:String(++serial),pending:p};commits.push(p);return true;}},
+            fetchImpl:async(url,options)=>{
+                const u=new URL(url), method=options.method??"GET";calls.push({url,method});
+                if(method==="PATCH"){
+                    assert.equal(u.pathname.split("/").at(-1),fileIds.manualWork);
+                    assert.ok(reservation?.pending);
+                    if(variant==="writeFailure")return new Response("failure",{status:503});
+                    content=options.body;version++;return reply(m());
+                }
+                if(u.pathname==="/drive/v3/files"){
+                    const q=u.searchParams.get("q");return reply({files:q.includes(DRIVE_MANUAL_WORK_NAME)?[m()]:[sf]});
+                }
+                if(u.pathname.endsWith("/"+fileIds.manualWork))return reply(u.searchParams.get("alt")==="media"?content:m());
+                if(u.pathname.endsWith("/"+fileId))return reply(u.searchParams.get("alt")==="media"?(variant==="changedSeed"?raw+" ":raw):sf);
+                return f.deps.fetchImpl(url,options);
+            }};
+        const settings={...env,FMR_SHARED_FILE_ID:fileId,FMR_SHARED_LIBRARY_TARGET_DIGEST:variant==="badTarget"?"a".repeat(64):hash(targetRaw),
+            FMR_SHARED_PROVISIONING:JSON.stringify({...config,libraryDigest:variant==="stale"?"a".repeat(64):hash(originalRaw)})};
+        if(variant==="valid"){
+            const result=await run(["migrate-library"],settings,deps);
+            assert.equal(result.migrated,true);assert.equal(result.properties,1);
+            assert.equal(result.libraryDigest,hash(content));assert.equal(reservation.pending,null);
+            assert.deepEqual(JSON.parse(content).properties,target.properties);
+        }else{
+            await assert.rejects(run(["migrate-library"],settings,deps),undefined,variant);
+            assert.equal(content,originalRaw);
+            if(variant==="writeFailure")assert.ok(reservation.pending);
+        }
+        assert.equal(calls.filter(c=>c.method==="POST"||c.method==="DELETE").length,0);
+        assert.equal(calls.filter(c=>c.method==="PATCH").length,["valid","writeFailure"].includes(variant)?1:0,variant);
+    }
+});
