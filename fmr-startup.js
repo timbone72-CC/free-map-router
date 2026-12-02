@@ -108,6 +108,11 @@
             if (!root.FMRDeviceRecovery || root.FMRDeviceRecovery.MARKER !== MARKER) throw Error("Recovery module unavailable.");
             return root.FMRDeviceRecovery;
         }
+        function reveal() {
+            if (workspaceBlocked) return;
+            panel.hidden = true; panel.style.display = "none";
+            for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
+        }
         async function start() {
             const captureError = () => { failedScript = true; };
             root.addEventListener("error", captureError);
@@ -127,9 +132,11 @@
             if (root.location.search && /^\?update=\d{1,16}$/.test(root.location.search)) {
                 root.history.replaceState(null, "", root.location.pathname + root.location.hash);
             }
-            if (workspaceBlocked) return;
-            panel.hidden = true; panel.style.display = "none";
-            for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
+            if (workspaceRouting) {
+                if (!root.FMRSharedSyncUI) throw Error("Shared sync startup unavailable.");
+                if (!await root.FMRSharedSyncUI.mount(root,{blocked,opened:reveal})) return;
+            }
+            reveal();
         }
         async function recover(manual) {
             const api = await loadRecovery();
@@ -195,7 +202,8 @@
             retry.hidden = true;
             try {
                 if (api.rollback(root.localStorage)) throw Error("Interrupted restore rolled back. Review the shared backup again.");
-                for (const name of ["backup.js", "fmr-rolling-backup-ui.js"]) {
+                for (const name of ["backup.js", "fmr-rolling-backup-ui.js", ...(api.sharedManaged(root.localStorage)
+                    ? ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"] : [])]) {
                     const src = sources.find(s => s.split("?")[0] === name);
                     if (!src) throw Error("Shared restore dependency missing.");
                     await load(src);
@@ -206,7 +214,7 @@
                     storage: root.localStorage, sessionStorage: root.sessionStorage, crypto: root.crypto,
                     // The authenticated startup composition supplies this
                     // scoped verifier; without it managed restore fails closed.
-                    verifyPermanent: root.FMRSharedRestoreVerifier,
+                    verifyPermanent: api.sharedManaged(root.localStorage) ? root.FMRSharedSyncUI.restoreVerifier(root) : undefined,
                     async read() {
                         if (workspaceRouting) return root.FMRRouteConnection.request("backupRead");
                         const response = await root.fetch("/api/drive/backup", {

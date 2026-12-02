@@ -19,6 +19,7 @@ const PUBLIC_FILES = Object.freeze([
     "assumed-route-location.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
     "vendor/leaflet.css", "vendor/leaflet.js", "fmr-connection-ui.js",
     "fmr-device-recovery.js", "fmr-rolling-backup-ui.js", "fmr-startup.js", "work-item-planning-controls.js",
+    "fmr-shared-sync-queue.js", "fmr-shared-address-sync.js", "fmr-shared-sync-ui.js",
 ]);
 const FILES = new Map(PUBLIC_FILES.map(file => ["/" + file, file]));
 FILES.set("/", "index.html");
@@ -123,27 +124,37 @@ function workspaceManifest(source) {
 function renderIndex(html, workspace = false, offlinePublicKey = null) {
     if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
     const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
+    // Distinct workspace asset URLs prevent an old service worker from
+    // serving a mixed release during a network-only Update App.
+    if (workspace) html = html.replace("app.js?v=3.34.23","app.js?v=3.34.24")
+        .replace("manual-gigs.js?v=2.1.5","manual-gigs.js?v=2.1.6")
+        .replace("workday-context.js?v=1.0.1","workday-context.js?v=1.0.2")
+        .replace("fmr-device-recovery.js?v=1.1.0","fmr-device-recovery.js?v=1.2.0")
+        .replace("fmr-rolling-backup-ui.js?v=1.0.0","fmr-rolling-backup-ui.js?v=1.1.0")
+        .replace('<header class="appHeader">','<header class="appHeader"><p id="fmrSharedSyncHeader" class="tiny muted" role="status" hidden></p>')
+        .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Shared data</h3><p id="fmrSharedSyncStatus" role="status"></p><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button><div id="fmrSharedSyncDetails"></div></section>')
+        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.0"></script><script src="fmr-shared-address-sync.js?v=1.0.0"></script><script src="fmr-shared-sync-ui.js?v=1.0.0"></script>'+match);
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
         .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
         .replace("<main>", '<main hidden inert style="display:none">')
-        .replace("</main>", "</main>" + STARTUP_PANEL)
+        .replace("</main>", "</main>" + (workspace ? STARTUP_PANEL.replace("</section>",'<section id="fmrSharedJoin" hidden><h3>Join shared data</h3><div id="fmrSharedJoinDetails"></div><button type="button" id="fmrSharedJoinExport" class="btn btnSmall">Save private device copy</button> <button type="button" id="fmrSharedJoinApprove" class="btn btnSmall">Join reviewed shared data</button></section></section>') : STARTUP_PANEL))
         .replace(/<script src="([^"]+)"\s*><\/script>/g, (_, src) => {
             const asset = src.split("?")[0];
             if (!PUBLIC_FILES.includes(asset) || !allowedQuery(asset, src.slice(asset.length))) throw Error("Unlisted candidate startup asset.");
             return '<script type="application/json" data-fmr-src="' + src + '"></script>';
         })
         .replace("</body>", (workspace ?
-            '<script src="fmr-workspace-browser.js?v=1.1.0"></script>\n' +
-            '<script src="fmr-connection-ui.js?v=1.5.0"></script>\n' +
-            '<script src="fmr-workspace-routing.js?v=1.0.0"></script>\n' : "") +
-            '<script src="fmr-startup.js?v=' + (workspace ? "1.2.0" : "1.1.0") + '"></script>\n    </body>');
+            '<script src="fmr-workspace-browser.js?v=1.2.0"></script>\n' +
+            '<script src="fmr-connection-ui.js?v=1.5.1"></script>\n' +
+            '<script src="fmr-workspace-routing.js?v=1.3.0"></script>\n' : "") +
+            '<script src="fmr-startup.js?v=' + (workspace ? "1.3.0" : "1.1.0") + '"></script>\n    </body>');
     if (workspace && offlinePublicKey !== null) {
         if (!/^[A-Za-z0-9_-]{100,180}$/.test(offlinePublicKey)) throw Error("Invalid public lease key.");
         html = html.replace('href="manifest.webmanifest"', 'href="fmr-workspace.webmanifest"')
             .replace("</head>", '<meta name="fmr-offline-public-key" content="' + offlinePublicKey + '">\n</head>')
-            .replace('<script src="fmr-workspace-routing.js?v=1.0.0"></script>',
-                '<script src="fmr-workspace-offline.js?v=1.0.0"></script>\n<script src="fmr-workspace-routing.js?v=1.2.0"></script>');
+            .replace('<script src="fmr-workspace-routing.js?v=1.3.0"></script>',
+                '<script src="fmr-workspace-offline.js?v=1.1.0"></script>\n<script src="fmr-workspace-routing.js?v=1.3.0"></script>');
     }
     return html;
 }
@@ -258,8 +269,8 @@ async function serveWorkspaceRoutingAsset(request, response, origin, offlinePubl
     }
     if (raw === "/" || raw === "/index.html" || raw === OFFLINE_WORKER_PATH) return false;
     if (["/fmr-workspace-browser.js","/fmr-workspace-routing.js","/fmr-workspace-offline.js"].includes(raw)) {
-        const version = raw.endsWith("browser.js") ? "?v=1.1.0" :
-            raw.endsWith("routing.js") && offlinePublicKey !== null ? "?v=1.2.0" : "?v=1.0.0";
+        const version = raw.endsWith("browser.js") ? "?v=1.2.0" :
+            raw.endsWith("routing.js") ? "?v=1.3.0" : "?v=1.1.0";
         if (query !== version || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
         try { respond(response, 200, await readFile(path.join(__dirname, raw.slice(1))), { "content-type": TYPES[".js"] }, head); }
         catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }

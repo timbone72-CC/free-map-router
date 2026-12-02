@@ -168,3 +168,24 @@ test("fresh valid lease restores offline capability after an online-only entry",
     assert.equal(await bridge.offline(), true);
     assert.equal(bridge.canUseLocal(), true);
 });
+test("shared scope is verified online or from signed offline scope; a changed enablement suspends the loaded app",async()=>{
+    const scope={environment:"candidate",workspaceId:"w",subject:"owner",deviceId:"device-a"};
+    let enabled=true,online=false,blocked=0;
+    const bridge=createBridge({managed:true,online:()=>online,clock:()=>1000,onUnavailable:()=>blocked++,
+        leaseStore:{read:async()=>10000,save:async()=>10000,scope:()=>scope,clear(){}},
+        controller:{status:async()=>({connected:true,expiresAt:10000}),businessOperation:async()=>({
+            authorized:true,...(enabled?{sharedSyncScope:scope}:{}),offlineLease:{}}),dispose(){}}});
+    assert.equal(await bridge.verify(),true);
+    assert.deepEqual(bridge.sharedScope(),scope);
+    online=true;assert.equal(await bridge.verify(),true);
+    enabled=false;assert.equal(await bridge.verify(),false);
+    assert.equal(blocked,1);assert.equal(bridge.sharedScope(),null);
+});
+test("new shared mode on an already-open legacy page requires reload instead of unqueued local writes",async()=>{
+    let enabled=false,blocked=0;
+    const bridge=createBridge({online:()=>true,clock:()=>1000,onUnavailable:()=>blocked++,
+        controller:{status:async()=>({connected:true,expiresAt:10000}),businessOperation:async()=>({
+            authorized:true,...(enabled?{sharedSyncScope:{environment:"candidate",workspaceId:"w",subject:"owner",deviceId:"d"}}:{})}),dispose(){}}});
+    assert.equal(await bridge.verify(),true);
+    enabled=true;assert.equal(await bridge.verify(),false);assert.equal(blocked,1);
+});

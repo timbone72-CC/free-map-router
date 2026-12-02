@@ -278,6 +278,59 @@
         return Object.freeze({ read, save, checkNewCorrections, planDelta, observed });
     }
 
+    // Durable intent for the existing corrections file, not a new shared
+    // record. Scope derives from the authenticated startup owner. One app
+    // document holds the origin-wide exclusive startup lock.
+    function createCorrectionQueue({storage,scope,api,parse,canUseLocal,isConnected}={}) {
+        if(!scope||scope.environment!=="candidate"||!storage||!api||
+            [parse,canUseLocal,isConnected].some(fn=>typeof fn!=="function"))throw Error("Shared correction queue unavailable.");
+        const key="fmr_correction_intents_v1:"+JSON.stringify([scope.workspaceId,scope.subject,scope.deviceId]);
+        const normalize=v=>parse(JSON.stringify(v));
+        function load(){
+            if(!canUseLocal())throw Error("Local authorization unavailable.");
+            const raw=storage.getItem(key);
+            if(raw===null)return [];
+            if(new TextEncoder().encode(raw).length>8*1024*1024)throw Error("Pending corrections need review.");
+            const entries=JSON.parse(raw);
+            if(!Array.isArray(entries)||entries.length>100||entries.some(e=>!e||Object.keys(e).length!==2||
+                !Object.hasOwn(e,"observed")||!Object.hasOwn(e,"record")))throw Error("Pending corrections need review.");
+            return entries.map(e=>({record:normalize(e.record),observed:e.observed===null?null:normalize(e.observed)}));
+        }
+        function persist(entries){
+            if(!canUseLocal())throw Error("Local authorization unavailable.");
+            const raw=JSON.stringify(entries);
+            if(entries.length>100||new TextEncoder().encode(raw).length>8*1024*1024)throw Error("Pending corrections are full. Sync before editing again.");
+            storage.setItem(key,raw);
+            if(storage.getItem(key)!==raw)throw Error("Pending correction could not be saved.");
+        }
+        function enqueue(record,observed){
+            const entries=load();
+            const entry={record:normalize(record),observed:observed===null?null:normalize(observed)};
+            if(!entries.some(e=>JSON.stringify(e)===JSON.stringify(entry)))persist([...entries,entry]);
+        }
+        let running=null;
+        function resume(){
+            if(running)return running;
+            running=(async()=>{
+                let latest=null;
+                // Bound to the number already pending at entry, no polling.
+                const limit=load().length;
+                for(let i=0;i<limit;i++){
+                    const e=load()[0];if(!e||!isConnected())break;
+                    const remote=await api.read("corrections",parse);
+                    const delta=api.planDelta("corrections",e.observed,e.record,remote.record);
+                    latest=delta.changed?await api.save("corrections",delta.record,remote.digest,parse):remote;
+                    const current=load();
+                    if(JSON.stringify(current[0])!==JSON.stringify(e))throw Error("Pending corrections changed. Review before retrying.");
+                    persist(current.slice(1));
+                }
+                return {pending:load().length,latest};
+            })().finally(()=>{running=null;});
+            return running;
+        }
+        return Object.freeze({enqueue,resume,count:()=>load().length});
+    }
+
     function createWorkbookHandoff({ request } = {}) {
         async function send(kind, payload, updatedAt, gigHandoffSaved) {
             const result = await request(kind, payload);
@@ -379,5 +432,5 @@
         return controller;
     }
 
-    return Object.freeze({ createConnection, createPermanentRecords, createWorkbookHandoff, createRollingBackupConnection, mount });
+    return Object.freeze({ createConnection, createPermanentRecords, createCorrectionQueue, createWorkbookHandoff, createRollingBackupConnection, mount });
 });

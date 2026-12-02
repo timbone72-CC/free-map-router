@@ -2321,13 +2321,15 @@ function startCurrentStopNavigation() {
 // The form callbacks use the existing storage owners; receipt mapping never
 // rewrites the local route or gig IDs. No controller means existing behavior.
 let sharedAddressController = null;
+let sharedCorrectionQueue = null;
 let sharedAddressSaveBusy = false;
 globalThis.FMRSharedAddressControls = Object.freeze({
-    bind(controller) {
+    bind(controller, corrections = null) {
         if (sharedAddressController || !controller ||
             ["saveStop", "saveHome", "resume"].some(k => typeof controller[k] !== "function"))
             throw Error("Shared address controller is not available.");
         sharedAddressController = controller;
+        sharedCorrectionQueue = corrections;
     },
     get active() { return sharedAddressController !== null; },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },
@@ -2335,6 +2337,23 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
         await sharedAddressController.savePreference(value, expected);
         void sharedAddressController.resume().catch(() => {});
+    },
+    async refreshCorrections() {
+        try {
+            // Serialize with existing correction writers, not an independent
+            // read that invalidates the observed digest during a save.
+            const pending = correctionWriteQueue.catch(() => {}).then(async () => {
+                if (sharedCorrectionQueue) {
+                    const result = await sharedCorrectionQueue.resume();
+                    if (result.pending) return false;
+                }
+                streetCorrectionRecord = await loadPermanentAddressCorrections();
+                renderJobsList();
+                return true;
+            });
+            correctionWriteQueue = pending;
+            return await pending;
+        } catch { return false; }
     },
     async verifyRestore(stops, base) {
         if (!sharedAddressController) return true;
@@ -2697,6 +2716,32 @@ async function loadPermanentAddressCorrections() {
 }
 
 function commitCorrectionDelta(localRecord) {
+    if (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue) {
+        try {
+            sharedCorrectionQueue.enqueue(localRecord, correctionObservedDigest ? streetCorrectionRecord : null);
+        } catch(error) {
+            setAddressCorrectionStatus(error?.message || "Correction was not saved. Review and retry.");
+            return Promise.resolve(null);
+        }
+        const action = async () => {
+            try {
+                const result = await sharedCorrectionQueue.resume();
+                if (result.latest) {
+                    correctionObservedDigest = result.latest.digest;
+                    streetCorrectionRecord = result.latest.record;
+                    renderJobsList(); renderRouteList();
+                }
+                setAddressCorrectionStatus(result.pending ? "Correction saved locally; waiting for connection." : "Corrections saved for your devices.");
+                return result.pending ? null : streetCorrectionRecord;
+            } catch(error) {
+                setAddressCorrectionStatus(error?.message || "Correction remains pending. Sync to review.");
+                return null;
+            }
+        };
+        const pending = correctionWriteQueue.catch(() => {}).then(action);
+        correctionWriteQueue = pending;
+        return pending;
+    }
     // Capture the version the operator actually saw, not a later queue's read.
     const observedDigest = globalThis.FMRStartup ? correctionObservedDigest : null;
     const action = async () => {

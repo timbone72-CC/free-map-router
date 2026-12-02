@@ -114,12 +114,13 @@
         return Object.freeze({read:async key=>(await run("readonly",s=>s.get(key)))??null,
             replace:(key,value)=>run("readwrite",s=>s.put(value,key))});
     }
-    function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,beforeDispatch=()=>true,onState=()=>{}}={}) {
+    function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,applyResolution=null,beforeDispatch=()=>true,onState=()=>{}}={}) {
         const key=scopeKey(scope), lockName="fnr-shared-sync:"+key;
         if (typeof store?.read!=="function" || typeof store?.replace!=="function" ||
             typeof locks?.request!=="function" || typeof crypto?.subtle?.digest!=="function" ||
             [canUseLocal,isConnected,request,applyIntent,applyReceipt,beforeDispatch,onState].some(f=>typeof f!=="function"))
             throw fail("SYNC_CONFIGURATION_INVALID");
+        if(applyResolution!==null&&typeof applyResolution!=="function")throw fail("SYNC_CONFIGURATION_INVALID");
         let disposed=false, running=null;
         const locked=fn=>locks.request(lockName,{mode:"exclusive"},fn);
         const local=()=>{if(disposed || canUseLocal()!==true) throw fail("SYNC_LOCAL_DENIED");};
@@ -132,8 +133,10 @@
                 throw fail("SYNC_STORAGE_INVALID");
             const seen=new Set();
             for(const e of q.entries) {
-                if(!exact(e,["envelope","digest","receipt","intentApplied"]) || typeof e.digest!=="string" || !HASH.test(e.digest) || typeof e.intentApplied!=="boolean" || (e.receipt!==null && !e.intentApplied)) throw fail("SYNC_STORAGE_INVALID");
+                if(!(exact(e,["envelope","digest","receipt","intentApplied"])||exact(e,["envelope","digest","receipt","intentApplied","resolution"])) || typeof e.digest!=="string" || !HASH.test(e.digest) || typeof e.intentApplied!=="boolean" || (e.receipt!==null && !e.intentApplied)) throw fail("SYNC_STORAGE_INVALID");
                 validateEnvelope(e.envelope);
+                if(Object.hasOwn(e,"resolution")&&(!e.resolution||!e.intentApplied||e.receipt!==null||
+                    q.entries.length!==1||!applyResolution))throw fail("SYNC_STORAGE_INVALID");
                 const id=e.envelope.operation.operationId;
                 if(seen.has(id) || await digest(crypto,e.envelope.operation)!==e.digest ||
                     (e.receipt!==null && !validReceipt(e.receipt,e))) throw fail("SYNC_STORAGE_INVALID");
@@ -184,6 +187,11 @@
                     try {
                         await ensureIntent(q,e);
                         if(disposed || isConnected()!==true || canUseLocal()!==true) break;
+                        if(e.resolution){
+                            if(await applyResolution(clone(e.envelope),clone(e.resolution))!==true)
+                                throw fail("SYNC_LOCAL_APPLY_REQUIRED");
+                            q.entries.shift();await persist(q);continue;
+                        }
                         if(!e.receipt) {
                             if(await beforeDispatch(clone(e.envelope))!==true)throw fail("SYNC_PROTECTED_REFERENCE");
                             const result=await request("sharedSync",clone(e.envelope));
@@ -208,8 +216,35 @@
             }).finally(()=>{running=null;});
             return running;
         }
+        // Resolve only a single, definitively rejected field operation.
+        // Retry the exact request first: a lost successful response must
+        // return its original receipt, never be discarded as a conflict.
+        async function resolveRejected(operationId,review,verifyReview){
+            if(!applyResolution||typeof verifyReview!=="function")throw fail("SYNC_CONFIGURATION_INVALID");
+            return locked(async()=>{
+                local();const q=await read(),e=q.entries[0];
+                if(!isConnected()||q.entries.length!==1||!e.intentApplied||e.receipt||e.resolution||
+                    e.envelope.operation.operationId!==operationId||
+                    !e.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private"))
+                    throw fail("SYNC_PENDING_REVIEW");
+                let result;
+                try{result=await request("sharedSync",clone(e.envelope));}
+                catch(error){
+                    if(error?.code!=="FIELD_CONFLICT"||error?.statusCode!==409)throw error;
+                    if(await verifyReview(clone(review))!==true)throw fail("SYNC_REVIEW_CHANGED");
+                    local();
+                    e.resolution=clone(review);
+                    await persist(q);
+                    return {rejected:true};
+                }
+                if(!exact(result,["receipt","replay"])||typeof result.replay!=="boolean"||
+                    !validReceipt(result.receipt,e))throw fail("SYNC_RECEIPT_INVALID");
+                e.receipt=clone(result.receipt);await persist(q);
+                return {rejected:false};
+            });
+        }
         const inspect=()=>locked(async()=>{local();return clone((await read()).entries);});
-        return Object.freeze({enqueue,resume,inspect,dispose(){disposed=true;}});
+        return Object.freeze({enqueue,resume,inspect,resolveRejected,dispose(){disposed=true;}});
     }
     // Reuse established connection notifications, startup and foreground event.
     // No polling. Caller mounts only after authorized scope and local state load.

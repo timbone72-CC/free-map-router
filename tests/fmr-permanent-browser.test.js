@@ -156,3 +156,22 @@ test("library delta refuses stale edits and does not resend unchanged remote row
     assert.equal(f.api.planDelta("manualWork",a,a,archived).changed,false);
     assert.throws(()=>f.api.planDelta("manualWork",null,a,archived),{code:"PERMANENT_DELTA_CONFLICT"});
 });
+test("approved correction intents survive offline restart and only retire after verified save",async()=>{
+    const {createCorrectionQueue}=require("../fmr-connection-ui.js");
+    const f=fixture(),rows=new Map(),storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+    const scope={environment:"candidate",workspaceId:"w",subject:"owner",deviceId:"d"};
+    let online=false;
+    const open=()=>createCorrectionQueue({storage,scope,api:f.api,parse:corrections.parseCorrectionRecord,
+        canUseLocal:()=>true,isConnected:()=>online});
+    const q=open(),change=record("100 Main St","100 Mane St");
+    q.enqueue(change,null);
+    assert.equal((await q.resume()).pending,1);
+    online=true;assert.equal((await open().resume()).pending,0);
+    assert.equal(JSON.parse(f.files.corrections).corrections.length,1);
+    const current=await f.api.read("corrections",corrections.parseCorrectionRecord);
+    const delta=record("100 New St","100 Mane St");
+    open().enqueue(delta,current.record);
+    f.files.corrections=JSON.stringify(record("100 Other St","100 Mane St"));
+    await assert.rejects(open().resume(),{code:"PERMANENT_DELTA_CONFLICT"});
+    assert.equal(open().count(),1);
+});

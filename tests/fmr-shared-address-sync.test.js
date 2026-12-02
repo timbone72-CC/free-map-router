@@ -30,7 +30,9 @@ function fixture(){
         if(!online)throw Error("offline");
         if(e===undefined)return snapshot();
         calls.push(clone(e));proof.verify(e.operation,e.proof,scope.deviceId);
-        const result=applyOperation(record,e.operation,{...scope,authorize:()=>true,canDelete:()=>true});
+        let result;
+        try{result=applyOperation(record,e.operation,{...scope,authorize:()=>true,canDelete:()=>true});}
+        catch(e){e.statusCode=409;throw e;}
         record=result.record;if(lose)throw Error("network lost");
         return {receipt:result.receipt,replay:result.replay};
     };
@@ -310,4 +312,65 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
     assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[context.jobs[0].id]),["100001","100002"]);
     assert.equal(context.jobs[0].source,"GIS");
     f.online(true);assert.equal((await c.resume()).pending,0);
+});
+test("reviewed initial join retains all local IDs, applies missing shared addresses and Home only after approval",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),id=f.seed(a),c=f.controller();
+    f.remote([remoteCreate("other","2 Example St"),remoteHome(f.record(),"Shared Home"),
+        {kind:"private",field:"homeByEnabled",baseFieldRevision:0,value:false}]);
+    const review=await c.onboarding();
+    assert.equal(review.initialized,false);assert.equal(review.conflicts.length,0);
+    assert.equal(review.localCount,1);assert.equal(review.sharedCount,2);
+    assert.equal(review.mapping[a.id],id);assert.equal(f.local.readHome(),null);
+    await assert.rejects(c.joinReviewed({...review,revision:review.revision-1}),{code:"SYNC_CONSOLIDATION_REQUIRED"});
+    await c.joinReviewed(review);
+    assert.equal(f.local.readHome(),null);
+    await c.resume();
+    assert.equal(f.local.readStops().length,2);
+    assert.equal(f.local.readStops()[0].id,a.id);
+    assert.equal(f.local.readHome().address,"Shared Home");
+    assert.equal(f.local.readPreference(),false);
+    assert.equal((await f.controller().onboarding()).initialized,true);
+    assert.equal(f.calls.length,0);
+});
+test("initial join cannot silently omit a local saved address or downgrade manual pin",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),id=f.seed(a),c=f.controller();
+    f.remote([{kind:"private",field:"homeByEnabled",baseFieldRevision:0,value:true}]);
+    const manual=stop(a.id,a.address,{latitude:35,longitude:-99,pinStatus:"manual"});
+    f.local.writeStops([manual,stop("missing","Missing")]);
+    const review=await c.onboarding();
+    assert.equal(review.conflicts.length,2);
+    await assert.rejects(c.joinReviewed(review),{code:"SYNC_CONSOLIDATION_REQUIRED"});
+    assert.deepEqual(f.local.readStops(),[manual,stop("missing","Missing")]);
+});
+test("reviewed field conflict uses shared values only after definitive rejection; recovery retains original request",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),id=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:id});
+    f.online(false);await c.saveStop(stop(a.id,a.address,{notes:"local edit"}),a);
+    f.remote([remoteEdit(f.record(),id,"notes","shared edit")]);
+    f.online(true);
+    assert.equal((await c.resume()).code,"FIELD_CONFLICT");
+    const review=await c.reviewPending();
+    assert.equal(review.resolvable,true);
+    assert.deepEqual(review.entries[0].changes[0].fields,[{field:"notes",local:"local edit",shared:"shared edit"}]);
+    await c.acceptSharedReview(review.entries[0].operationId);
+    f.protect(true);assert.equal((await c.resume()).paused,true);
+    assert.equal(f.local.readStops()[0].notes,"local edit");
+    assert.ok((await c.inspect())[0].resolution);
+    await assert.rejects(c.saveStop(stop(a.id,a.address,{notes:"local edit",label:"new"}),f.local.readStops()[0]),{code:"SYNC_PENDING_REVIEW"});
+    f.protect(false);assert.equal((await f.controller().resume()).pending,0);
+    assert.equal(f.local.readStops()[0].notes,"shared edit");
+    assert.equal(f.calls.length,2);
+    assert.deepEqual(f.calls[0],f.calls[1]);
+});
+test("review acceptance recovers a lost successful receipt instead of discarding the original save",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),id=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:id});
+    await c.saveStop(stop(a.id,a.address,{notes:"local edit"}),a);
+    f.lose(true);assert.equal((await c.resume()).paused,true);
+    f.lose(false);
+    const review=await c.reviewPending();
+    assert.equal((await c.acceptSharedReview(review.entries[0].operationId)).rejected,false);
+    await c.resume();
+    assert.equal(f.local.readStops()[0].notes,"local edit");
+    assert.equal(f.calls.length,2);assert.equal((await c.inspect()).length,0);
 });
