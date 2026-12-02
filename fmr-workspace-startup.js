@@ -63,6 +63,7 @@
             });
             panel = root.FMRWorkspaceControls.mountWorkspaceControls({ document: doc, container: connection, controller,
                 window: root, resumeVerifiedIdentity: verified,
+                onChecking: () => { if (openApp) { openApp.hidden = true; status.textContent = ""; } },
                 onSignOut: () => root.localStorage.removeItem("fmr_workspace_offline_lease_v1"),
                 onDisconnected: () => {
                     try { root.localStorage.removeItem("fmr_workspace_offline_lease_v1"); } catch {}
