@@ -127,7 +127,8 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
     // Distinct workspace asset URLs prevent an old service worker from
     // serving a mixed release during a network-only Update App.
     if (workspace) html = html.replace("app.js?v=3.34.23","app.js?v=3.34.24")
-        .replace("manual-gigs.js?v=2.1.5","manual-gigs.js?v=2.1.6")
+        .replace("manual-gigs.js?v=2.1.5","manual-gigs.js?v=2.1.7")
+        .replace("manual-work-library.js?v=2.0.0","manual-work-library.js?v=2.0.1")
         .replace("workday-context.js?v=1.0.1","workday-context.js?v=1.0.2")
         .replace("fmr-device-recovery.js?v=1.1.0","fmr-device-recovery.js?v=1.2.0")
         .replace("fmr-rolling-backup-ui.js?v=1.0.0","fmr-rolling-backup-ui.js?v=1.1.0")

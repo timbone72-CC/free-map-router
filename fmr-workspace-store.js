@@ -788,11 +788,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
     // Private operator migration. Input must be obtained from verified Drive
     // metadata and the owner grant; no browser handler or auto-provisioning.
     // Preflight does not reserve or write anything.
-    async function inspectSharedSyncProvisioning(input) {
+    async function inspectSharedSyncProvisioning(input, registeredFileId = null) {
         if (!allowProvisioning || environment !== "candidate" ||
             !exact(input, ["workspaceId","ownerSubject","folderId","fileIds"]) ||
             !id(input.workspaceId) || !subject(input.ownerSubject) ||
-            !exact(input.fileIds, FILE_KINDS)) throw denied();
+            !exact(input.fileIds, FILE_KINDS) ||
+            (registeredFileId !== null && (typeof registeredFileId !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(registeredFileId)))) throw denied();
         const row = await readState(input.workspaceId);
         if (!row) throw denied();
         const state = row.state;
@@ -802,7 +803,17 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         requireFeature(state, now(), "shared.read");
         if (!state.memberships.some(m => m.subject === input.ownerSubject && m.role === "owner" && m.status === "active") ||
             state.memberships.some(m => m.subject !== input.ownerSubject && m.status === "active") ||
-            Object.hasOwn(state, "sharedSyncFileId")) throw denied();
+            (registeredFileId === null ? Object.hasOwn(state, "sharedSyncFileId") : state.sharedSyncFileId !== registeredFileId)) throw denied();
+        if (registeredFileId !== null) {
+            const claim = await call({ method:"GET",url:BASE+"/"+claimPath(registeredFileId) },["NOT_FOUND"]);
+            if (!claim || claim.data?.name !== ROOT+"/"+claimPath(registeredFileId) || !stamp(claim.data.updateTime) ||
+                !exact(claim.data.fields,["claim"]) || !exact(claim.data.fields.claim,["stringValue"]) ||
+                typeof claim.data.fields.claim.stringValue !== "string" || Buffer.byteLength(claim.data.fields.claim.stringValue)>4096) throw denied();
+            const v=JSON.parse(claim.data.fields.claim.stringValue);
+            if (!exact(v,["schemaVersion","environment","workspaceId","resourceId"]) || v.schemaVersion!==1 ||
+                v.environment!==environment || v.workspaceId!==input.workspaceId || v.resourceId!==registeredFileId) throw denied();
+            if ((await readState(input.workspaceId))?.version!==row.version) throw stale();
+        }
         return { version: row.version };
     }
 

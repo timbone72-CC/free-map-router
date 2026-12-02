@@ -2,9 +2,12 @@
 // Private Cloud Run operator only. Never an HTTP or browser operation.
 // Existing app grant and fixed resource pins; no permission changes.
 const fs = require("node:fs");
+const { isDeepStrictEqual } = require("node:util");
+const { addressKey } = require("./contract.js");
+const { parseManualWorkRecord, mergeManualWorkLibraries } = require("./manual-work-library.js");
 const { createHash, randomUUID } = require("node:crypto");
 const { createFirestoreWorkspaceStore } = require("./fmr-workspace-store.js");
-const { createSharedSyncTransport, createFirestoreDriveSaveStore } = require("./fmr-drive-records.js");
+const { createSharedSyncTransport, createFirestoreDriveSaveStore, createGovernedDriveWriter } = require("./fmr-drive-records.js");
 const { validateRecord, LIMITS } = require("./fmr-shared-sync.js");
 const { createCredentialVault, createGoogleAuthorization } = require("./fmr-google-authorization.js");
 const { createGrantCoordinator, createFirestoreGrantStore } = require("./fmr-grant-coordinator.js");
@@ -48,9 +51,45 @@ function readSeed() {
     check(stat.isFile() && stat.size <= LIMITS.recordBytes, "SEED_INVALID");
     return fs.readFileSync(p, "utf8");
 }
+function readReviewedLibrary() {
+    const p="/mnt/fnr-migration/reviewed-manual-library.json";
+    const stat=fs.statSync(p);
+    check(stat.isFile() && stat.size<=LIMITS.recordBytes,"LIBRARY_TARGET_INVALID");
+    return fs.readFileSync(p,"utf8");
+}
+function checkedLibrary(raw) {
+    check(typeof raw==="string" && Buffer.byteLength(raw)<=LIMITS.recordBytes,"LIBRARY_TARGET_INVALID");
+    const parsed=parseManualWorkRecord(raw);
+    check(isDeepStrictEqual(JSON.parse(raw),parsed),"LIBRARY_TARGET_INVALID");
+    return parsed;
+}
+function validateLibraryMigration(original,target,seed) {
+    for(const [field,id] of [["properties","propertyId"],["templates","templateId"]])
+        for(const row of original[field])
+            check(target[field].some(p=>p[id]===row[id] && isDeepStrictEqual(p,row)),"EXISTING_LIBRARY_ROW_CHANGED");
+    const used=new Set();
+    const keys=v=>[v.address,...v.addressAliases].map(addressKey);
+    for(const row of target.properties) {
+        const aliases=keys(row);
+        check(aliases.every(k=>!used.has(k)),"LIBRARY_IDENTITY_AMBIGUOUS");
+        aliases.forEach(k=>used.add(k));
+        if(row.archived)continue;
+        const matches=Object.values(seed.stops).filter(stop=>keys(stop.identity.value).some(k=>aliases.includes(k)));
+        check(matches.length===1,"LIBRARY_ADDRESS_UNMATCHED");
+        const pin=matches[0].pin.value;
+        if(row.pinStatus==="manual")check(pin.pinStatus==="manual" && row.latitude===pin.latitude && row.longitude===pin.longitude,"LIBRARY_MANUAL_PIN_CONFLICT");
+    }
+    const merged=mergeManualWorkLibraries(original,target,new Date());
+    check(isDeepStrictEqual(merged.properties,target.properties) && isDeepStrictEqual(merged.templates,target.templates),"LIBRARY_MERGE_CHANGED_TARGET");
+}
 async function run(args, env, deps = {}) {
-    check(Array.isArray(args) && args.length === 1 && args[0] === "provision", "ADMIN_INVALID_COMMAND");
+    check(Array.isArray(args) && args.length === 1 && ["provision","migrate-library"].includes(args[0]), "ADMIN_INVALID_COMMAND");
     const c = config(env), { workspaceId, ownerSubject, folderId, fileIds } = c;
+    const migration=args[0]==="migrate-library";
+    const registeredFileId=migration?env.FMR_SHARED_FILE_ID:null;
+    if(migration)check(typeof registeredFileId==="string" && ID.test(registeredFileId) &&
+        registeredFileId!==folderId && registeredFileId!==WORKBOOK_FOLDER_ID && !Object.values(fileIds).includes(registeredFileId) &&
+        typeof env.FMR_SHARED_LIBRARY_TARGET_DIGEST==="string" && HASH.test(env.FMR_SHARED_LIBRARY_TARGET_DIGEST),"LIBRARY_MIGRATION_CONFIG_INVALID");
     const raw = (deps.readSeed ?? readSeed)();
     check(typeof raw === "string" && Buffer.byteLength(raw) <= LIMITS.recordBytes &&
         hash(raw) === c.seedDigest, "SEED_DIGEST_MISMATCH");
@@ -62,7 +101,8 @@ async function run(args, env, deps = {}) {
     const store = deps.store ?? createFirestoreWorkspaceStore({ environment:"candidate",allowProvisioning:true });
     const saves = deps.saves ?? createFirestoreDriveSaveStore({environment:"candidate",workspaceId});
     const input = {workspaceId,ownerSubject,folderId,fileIds};
-    const before = await store.inspectSharedSyncProvisioning(input);
+    const inspect = () => migration ? store.inspectSharedSyncProvisioning(input,registeredFileId) : store.inspectSharedSyncProvisioning(input);
+    const before = await inspect();
     const noPending = async () => {
         for (const k of ["manualWork","corrections","sharedSync"])
             check(!(await saves.read(k))?.pending, "PENDING_WRITE");
@@ -111,7 +151,36 @@ async function run(args, env, deps = {}) {
             f.parents[0] === folderId && ownerOnly(f,email), "RESOURCE_NOT_PRIVATE");
     }
     const library = () => call(BASE+"/"+encodeURIComponent(fileIds.manualWork)+"?alt=media",{},false);
-    check(hash(await library()) === c.libraryDigest,"LIBRARY_CHANGED");
+    const originalRaw=await library();
+    check(hash(originalRaw) === c.libraryDigest,"LIBRARY_CHANGED");
+    if(migration) {
+        const targetRaw=(deps.readReviewedLibrary??readReviewedLibrary)();
+        check(hash(targetRaw)===env.FMR_SHARED_LIBRARY_TARGET_DIGEST,"LIBRARY_TARGET_DIGEST_MISMATCH");
+        const original=checkedLibrary(originalRaw), target=checkedLibrary(targetRaw);
+        validateLibraryMigration(original,target,seed);
+        const f=await meta(registeredFileId);
+        check(f.id===registeredFileId && f.name===NAME && f.mimeType==="application/json" &&
+            f.parents?.length===1 && f.parents[0]===folderId && ownerOnly(f,email),"SHARED_RESOURCE_NOT_PRIVATE");
+        const transport=createSharedSyncTransport({folderId,fileId:registeredFileId,existingFileIds:Object.values(fileIds),fetchImpl,
+            parse:t=>validateRecord(JSON.parse(t))});
+        check(hash((await transport.read(accessToken)).contents)===c.seedDigest,"SHARED_SEED_CHANGED");
+        await checkGrant();await noPending();
+        check((await inspect()).version===before.version && hash(await library())===c.libraryDigest,"STALE_LIBRARY_MIGRATION");
+        const writer=createGovernedDriveWriter({folderId,fileIds:{manualWork:fileIds.manualWork,corrections:fileIds.corrections},store:saves,fetchImpl,
+            validateTarget:async(kind,token,merged)=>{
+                await checkGrant();
+                check(kind==="manualWork" && (await inspect()).version===before.version &&
+                    hash((await transport.read(token)).contents)===c.seedDigest &&
+                    ownerOnly(await meta(fileIds.manualWork),email) && ownerOnly(await meta(registeredFileId),email),"STALE_LIBRARY_MIGRATION");
+                check(isDeepStrictEqual(merged.properties,target.properties) && isDeepStrictEqual(merged.templates,target.templates),"LIBRARY_TARGET_CHANGED");
+            }});
+        const saved=await writer.manualWork(accessToken,{expectedDigest:c.libraryDigest,record:target});
+        const actual=await library(), parsed=checkedLibrary(actual);
+        check(hash(actual)===saved.digest && isDeepStrictEqual(parsed.properties,target.properties) &&
+            isDeepStrictEqual(parsed.templates,target.templates) && ownerOnly(await meta(fileIds.manualWork),email),"LIBRARY_READBACK_UNVERIFIED");
+        return {environment:"candidate",migrated:true,properties:parsed.properties.length,templates:parsed.templates.length,
+            libraryDigest:saved.digest,syncEnabled:false};
+    }
     const list = await call(BASE+"?"+new URLSearchParams({q:"name = '"+NAME+"' and '"+folderId+"' in parents and trashed = false",
         fields:"nextPageToken,incompleteSearch,files(id,name)",pageSize:"100"}));
     check(list.incompleteSearch !== true && !list.nextPageToken && Array.isArray(list.files) && list.files.length === 0,
@@ -151,4 +220,4 @@ async function main(args=process.argv.slice(2),env=process.env,io=console) {
     catch { io.error("Private shared provisioning not confirmed. Inspect before retrying."); return 1; }
 }
 if (require.main === module) void main().then(code=>{process.exitCode=code;});
-module.exports = {run,main};
+module.exports = {run,main,validateLibraryMigration};
