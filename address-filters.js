@@ -92,7 +92,53 @@
             Number.isFinite(Number(longitude)) && Math.abs(Number(longitude)) <= 180;
     }
 
-    function describeStops(stops, gigs = []) {
+    const PIN_REVIEW_KEY = "fmr.pinReviewHistory.v1";
+
+    function reviewIdentity(stop) {
+        return String(stop?.addressKey || clean(stop?.address).toLowerCase());
+    }
+
+    function reviewEligible(stop) {
+        return Boolean(stop?.id && reviewIdentity(stop) &&
+            stop.pinStatus !== "manual" && !hasMapPin(stop));
+    }
+
+    // Device-local lookup history, never part of the canonical pin or route.
+    // Match both saved stop identity and current address, not street aliases.
+    function readPinReviewHistory(storage, stops) {
+        try {
+            const raw = JSON.parse(storage?.getItem(PIN_REVIEW_KEY) || "[]");
+            const current = new Map((stops || []).filter(reviewEligible)
+                .map(stop => [stop.id, reviewIdentity(stop)]));
+            return new Map((Array.isArray(raw) ? raw : []).filter(entry =>
+                Array.isArray(entry) && entry.length === 2 &&
+                typeof entry[0] === "string" && typeof entry[1] === "string" &&
+                current.get(entry[0]) === entry[1]));
+        } catch {
+            return new Map();
+        }
+    }
+
+    function savePinReviewHistory(storage, stops, reviewed = []) {
+        try {
+            const history = readPinReviewHistory(storage, stops);
+            const current = new Map((stops || []).filter(reviewEligible)
+                .map(stop => [stop.id, reviewIdentity(stop)]));
+            for (const stop of reviewed) {
+                if (reviewEligible(stop) && current.get(stop.id) === reviewIdentity(stop))
+                    history.set(stop.id, reviewIdentity(stop));
+            }
+            const next = JSON.stringify([...history]);
+            const previous = storage.getItem(PIN_REVIEW_KEY);
+            if (previous !== next && (previous !== null || history.size))
+                storage.setItem(PIN_REVIEW_KEY, next);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function describeStops(stops, gigs = [], pinReviewHistory = new Map()) {
         const gigSourcesByStop = new Map();
         for (const gig of Array.isArray(gigs) ? gigs : []) {
             const stopId = clean(gig?.stopId);
@@ -117,6 +163,8 @@
                 stop,
                 sources,
                 hasGig: gigSources.length > 0,
+                needsPinReview: reviewEligible(stop) &&
+                    pinReviewHistory.get(stop.id) === reviewIdentity(stop),
                 town: townForStop(stop),
                 county: countyForStop(stop),
             };
@@ -153,7 +201,8 @@
             if (town !== "All" && row.town !== town) return false;
             if (county !== "All" && row.county !== county) return false;
             if (pin === "Has pin" && !hasMapPin(row.stop)) return false;
-            if (pin === "Needs pin" && hasMapPin(row.stop)) return false;
+            if (pin === "Needs pin" && (hasMapPin(row.stop) || row.needsPinReview)) return false;
+            if (pin === "Needs review" && !row.needsPinReview) return false;
             if (!needle) return true;
             return [
                 row.stop?.address, row.stop?.label, row.stop?.notes,
@@ -162,5 +211,6 @@
         });
     }
 
-    return { describeStops, availableFilters, filterRows, townForStop, countyForStop, hasMapPin };
+    return { describeStops, availableFilters, filterRows, townForStop, countyForStop, hasMapPin,
+        PIN_REVIEW_KEY, readPinReviewHistory, savePinReviewHistory };
 });

@@ -18,7 +18,7 @@ const fixtures=[
 ];
 const copy=x=>JSON.parse(JSON.stringify(x));
 const fail=code=>Object.assign(Error(code),{code});
-function setup({rows=fixtures,lookup,offline=false,key="test-key",saveFail=false,filter={},shared=true}={}){
+function setup({rows=fixtures,lookup,offline=false,key="test-key",saveFail=false,filter={},shared=true,storage=new Map(),historyFail=false}={}){
     const nodes=new Map(),calls=[],saves=[],resumes=[];
     let stored=copy(rows),routeRenders=0;
     const node=()=>({
@@ -31,10 +31,12 @@ function setup({rows=fixtures,lookup,offline=false,key="test-key",saveFail=false
     });
     const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
     const ctx={
-        pendingBulkPins:null,jobs:copy(stored),routeIds:["a","c"],localStorage:{},FMRAddressFilters:Filters,
+        pendingBulkPins:null,jobs:copy(stored),routeIds:["a","c"],localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>{
+            if(historyFail)throw Error("storage full");storage.set(key,value);
+        }},FMRAddressFilters:Filters,
         sharedAddressController:shared?{async resume(){resumes.push(true);}}:null,
         routeProjectionBusyReason:()=>ctx.pendingBulkPins?.running?"busy":null,
-        getFilteredAddressRows:()=>Filters.filterRows(Filters.describeStops(ctx.jobs),filter),
+        getFilteredAddressRows:()=>Filters.filterRows(Filters.describeStops(ctx.jobs,[],Filters.readPinReviewHistory(ctx.localStorage,ctx.jobs)),filter),
         document:{getElementById:get,createElement:node},
         navigator:{onLine:!offline},readGeoapifyKey:()=>key,
         readStops:()=>({stops:copy(stored)}),normalizeStop:Contract.normalizeStop,
@@ -52,7 +54,7 @@ function setup({rows=fixtures,lookup,offline=false,key="test-key",saveFail=false
     };
     vm.runInNewContext(source,ctx);
     return {ctx,get,calls,saves,resumes,routeRenders:()=>routeRenders,
-        stored:()=>copy(stored),replace(rows){ctx.jobs=copy(rows);stored=copy(rows);},
+        storage,stored:()=>copy(stored),replace(rows){ctx.jobs=copy(rows);stored=copy(rows);},
         open(){get("bulkPinOpen").listeners.click();},
         all(){get("bulkPinSelectAll").listeners.click();}};
 }
@@ -122,4 +124,52 @@ test("offline and missing key never query; failed save never claims successful p
     const h=setup({rows:[fixtures[0]],saveFail:true});h.open();h.all();await h.ctx.findBulkMissingPins();
     assert.match(h.get("bulkPinProgress").textContent,/not confirmed/);
     assert.deepEqual(h.stored(),[fixtures[0]]);
+});
+
+test("uncertain results persist across reopening, stay out of automatic batches, and allow one explicit retry",async()=>{
+    const h=setup({rows:[fixtures[0],fixtures[1]],lookup:address=>{
+        if(address.startsWith("202"))throw fail("PIN_REVIEW");
+        return {latitude:35.1,longitude:-99.1};
+    }});
+    h.open();h.all();await h.ctx.findBulkMissingPins();
+    assert.equal(h.calls.length,2);
+    const history=h.storage.get(Filters.PIN_REVIEW_KEY);
+    assert.deepEqual(JSON.parse(history),[["b",fixtures[1].addressKey]]);
+    const reopened=setup({rows:h.stored(),storage:h.storage});
+    reopened.open();assert.equal(reopened.get("bulkPinList").querySelectorAll("input").length,0);
+    reopened.all();await reopened.ctx.findBulkMissingPins();assert.equal(reopened.calls.length,0);
+    reopened.ctx.closeBulkPinLookup();
+    reopened.ctx.openBulkPinLookup("b");
+    assert.equal(reopened.ctx.pendingBulkPins.selected.size,1);
+    await reopened.ctx.findBulkMissingPins();
+    assert.equal(reopened.calls.length,1);assert.equal(reopened.stored()[1].pinStatus,"geocoded");
+    assert.deepEqual(JSON.parse(h.storage.get(Filters.PIN_REVIEW_KEY)),[]);
+});
+test("review-only batches need no shared write, and outages never mark unattempted rows",async()=>{
+    const h=setup({rows:[fixtures[0],fixtures[1],fixtures[4]],lookup:address=>{
+        throw fail(address.startsWith("101")?"PIN_REVIEW":"PIN_LOOKUP_UNAVAILABLE");
+    }});
+    h.open();h.all();await h.ctx.findBulkMissingPins();
+    assert.equal(h.calls.length,2);assert.equal(h.saves.length,0);assert.equal(h.resumes.length,0);
+    assert.deepEqual(JSON.parse(h.storage.get(Filters.PIN_REVIEW_KEY)),[["a",fixtures[0].addressKey]]);
+    assert.deepEqual(h.stored(),[fixtures[0],fixtures[1],fixtures[4]]);
+    const reopened=setup({rows:h.stored(),storage:h.storage});reopened.open();
+    assert.deepEqual(reopened.get("bulkPinList").querySelectorAll("input").map(x=>x.value),["b","e"]);
+});
+test("cancelled or stale weak matches do not enter review history",async()=>{
+    for(const cancel of [true,false]){
+        let rejectLookup;
+        const h=setup({rows:[fixtures[0]],lookup:()=>new Promise((_,reject)=>{rejectLookup=reject;})});
+        h.open();h.all();const running=h.ctx.findBulkMissingPins();
+        if(cancel)h.ctx.closeBulkPinLookup();
+        else h.replace([stop("a","New address, Elk City, OK")]);
+        rejectLookup(fail("PIN_REVIEW"));await running;
+        assert.equal(h.storage.has(Filters.PIN_REVIEW_KEY),false);
+    }
+});
+test("history write failure is disclosed and does not claim reviews were remembered",async()=>{
+    const h=setup({rows:[fixtures[0]],historyFail:true,lookup:()=>{throw fail("PIN_REVIEW");}});
+    h.open();h.all();await h.ctx.findBulkMissingPins();
+    assert.match(h.get("bulkPinProgress").textContent,/Review history could not be saved/);
+    assert.equal(h.storage.has(Filters.PIN_REVIEW_KEY),false);assert.equal(h.saves.length,0);
 });
