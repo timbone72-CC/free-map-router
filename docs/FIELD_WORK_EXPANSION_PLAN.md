@@ -374,9 +374,25 @@ This phase is cross-application work and must use the Integration Contract / Cro
 
 Implementation evidence: [operator replan](2026-12-03_PHASE_2K_OPERATOR_REPLAN.md), [nearby and pin filters](2026-12-03_PHASE_2K_NEARBY_AND_PIN_FILTERS.md), [bulk pins](2026-12-03_PHASE_2K_BULK_MISSING_PINS.md), [pin review history](2026-12-03_PHASE_2K_PIN_REVIEW_HISTORY.md), [independent deletion](2026-12-03_PHASE_2K_INDEPENDENT_ADDRESS_DELETION.md), [confirmed gig deletion](2026-12-03_PHASE_2K_CONFIRMED_ADDRESS_GIG_DELETION.md), [cross-device deletion](2026-12-03_PHASE_2K_CONFIRMED_DELETION_PROJECTION.md).
 
+#### Route-execution acceptance evidence — 2026-12-03
+
+The deployed candidate runtime `0b5b11f` and roadmap merge `116f10d` differ only in this document. Reuse the verified [PR #271 CI run 47204423168](https://github.com/timbone72-CC/free-map-router/actions/runs/47204423168) on head `e4c6bdc` (1,188/1,188 passed, zero failures or skips), rather than repeating the same full runtime tests solely for documentation.
+
+| Acceptance area | Automated evidence | Live candidate gate |
+| --- | --- | --- |
+| Basic replan from selected origin to Home | PASS: actual controls, preview/apply, exact remaining IDs | Open: first verify preview and Cancel on a phone; use saved pinned origin if GPS unavailable. |
+| Google replan | PASS: authenticated adapter, exact origin acknowledgement, timing and guarded Apply | Open: explicit operator test; no paid calls or changes to live routes during this audit. |
+| Cancellation and stale previews | PASS: late/denied GPS, no write on Cancel, changed route/address refused | Open: actual controls and unchanged route after Cancel. |
+| Navigation and completion | PASS: current-origin links, exact Map completion, no completed-work resurrection | Open: operator-controlled test of navigation and actual completion when appropriate. |
+| Multi-day plan and reopen/backup | PASS: other Day, locked assignments, pending inbox and exact completion IDs retained; backup round trip | Open: actual reopen and authorized backup/restore verification without overwriting current work. |
+| Active-Day workbook return | PASS: shared-session guarded Drive writer fixture, exact work IDs | Open: verify isolated candidate handoff and actual receiving workbook/print; no live send in this audit. |
+| Confirmed shared address deletion | PASS: 512 to 389 regression, mixed update and interrupted journal | CLOSED: operator confirmed all three devices at 389 after PR #271. |
+
+The synthetic checks are existing CI evidence, not newly executed tests or proof of live field acceptance. Start with the non-mutating Basic replan preview/Cancel test; only proceed to an Apply or completion on an appropriate operator-approved route. Keep all existing deletion and sync behavior intact.
+
 #### Remaining Phase 2K work
 
-- Reconcile incomplete route-execution work, including any unmerged pause/resume changes, against the accepted candidate before resuming implementation. Do not reuse a stale branch or undo the deletion fixes.
+- ~~Reconcile the unfinished Pause/Resume work.~~ **CLOSED — retired 2026-12-03.** The audited stash (`a04466c8e98a222da2309f4d3c8be9380f21724c`, based on `bfd56ec`) implemented pausing an address-deletion review to manually resolve protected route/gig references, not pausing an active driving route. PRs #269–271 supersede that workflow. Keep the stash only as historical reference; do not apply, rebase, merge or revive its archive/reference blockers. The existing deletion system and three-device acceptance remain intact. A genuine active-route pause/resume capability would require a separately approved design.
 - Finish the candidate's live replan, navigation, completion, reopen/backup and active-Day workbook return acceptance where evidence is outstanding; distinguish existing historical workbook acceptance from the current candidate.
 - Settle the operator-controlled handling of new work arriving during an active multi-day plan without silently disturbing started/completed/locked work.
 - Design and perform the approved controlled road/construction-avoidance test before selecting an enforcement method.
