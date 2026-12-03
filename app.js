@@ -788,8 +788,10 @@ function addressDeletionReview(stop) {
             locations.push("retained standalone stop");
         reasons.push("Exact saved record is in "+(locations.join("; ")||"a saved route or Day")+". Deleting it removes only this record from the local route plan.");
     }
-    if(gigs.length)reasons.push("Manual gigs: "+gigs.map(g=>g.source+(g.workOrderId?" / "+g.workOrderId:"")).join(", ")+". Resolve those work occurrences first.");
-    return {kind:gigs.length?"protected":routed?"route":"ready",reason:reasons.join(" ")||"Ready to delete."};
+    if(gigs.length)reasons.push("Also delete "+gigs.length+" attached manual gig"+(gigs.length===1?"":"s")+": "+
+        gigs.map(g=>g.source+(g.workOrderId?" / "+g.workOrderId:"")+
+            (g.completedDate?" (completed "+g.completedDate+")":g.dueDate?" (due "+g.dueDate+")":"")).join("; ")+".");
+    return {kind:routed?"route":"ready",reason:reasons.join(" ")||"Ready to delete.",gigs};
 }
 
 function currentDeletionReview(row) {
@@ -816,7 +818,7 @@ function openAddressDeletion(ids) {
     if (!rows.length) {alert("Those saved addresses are no longer available.");return;}
     const state={rows,stage:"summary",running:false,halted:false,message:"",
         routeBasis:JSON.stringify(readRouteHistory(localStorage)),
-        routeSelectionBasis:JSON.stringify(routeIds),routeRemoved:0};
+        routeSelectionBasis:JSON.stringify(routeIds),routeRemoved:0,gigsRemoved:0};
     pendingAddressDeletion=state;
     renderAddressDeletion(state);
     deletionElement("addressDeleteDialog").showModal();
@@ -837,7 +839,8 @@ function deletionRow(parent,row) {
     const line=document.createElement("div"),title=document.createElement("strong"),detail=document.createElement("p");
     title.textContent=row.stop.address;line.appendChild(title);
     detail.className="tiny";
-    detail.textContent=(row.status==="deleted"?"Deleted":row.status==="skipped"?"Kept — "+row.review.reason:row.review.reason);
+    detail.textContent=(row.status==="deleted"?"Deleted":row.status==="skipped"?"Kept — "+row.review.reason:row.review.reason)
+        +(row.removedGigs?" "+row.removedGigs+" attached gig"+(row.removedGigs===1?"":"s")+" deleted on this device.":"");
     line.appendChild(detail);parent.appendChild(line);
 }
 function renderAddressDeletion(state) {
@@ -847,21 +850,23 @@ function renderAddressDeletion(state) {
     const waiting=state.rows.filter(r=>r.status==="waiting");
     const ready=waiting.filter(r=>r.review.kind==="ready"||r.review.kind==="route");
     const routed=ready.filter(r=>r.review.kind==="route");
-    const protectedRows=waiting.filter(r=>r.review.kind==="protected");
+    const gigCount=ready.reduce((n,row)=>n+(row.review.gigs?.length||0),0);
     const count=status=>state.rows.filter(r=>r.status===status).length;
     summary.textContent=state.rows.length+" selected · "+count("deleted")+" deleted · "+count("skipped")+" kept · "+count("unconfirmed")+" unconfirmed · "+waiting.length+" remaining";
     deletionElement("addressDeleteProgress").textContent=state.message;
     if(state.stage==="summary"){
         const counts=document.createElement("p");
-        counts.textContent=ready.length+" to delete; "+protectedRows.length+" have attached manual gigs and will be kept. Work Library properties and recurring schedules are unaffected."
-            +(routed.length?" "+routed.length+" selected records will also be removed from this device's route plan (including their Day and work references). These local removals happen before shared deletion and remain removed if sync fails. Workbook records remain unchanged.":"");
+        counts.textContent=ready.length+" saved addresses and "+gigCount+" attached manual gig"+(gigCount===1?"":"s")+" to delete. Work Library properties, recurring schedules and existing workbook records are unaffected."
+            +(routed.length?" "+routed.length+" selected addresses will also be removed from this device's route plan (including their Day and work references).":"")
+            +(routed.length||gigCount?" Local gig and route removals happen before shared address deletion and remain removed if sync fails.":"");
         list.appendChild(counts);
     }
     state.rows.forEach(row=>deletionRow(list,row));
     if(state.running){deletionButton(actions,"Deleting…",closeAddressDeletion,true);return;}
     if(state.stage==="summary"){
         deletionButton(actions,"Cancel",closeAddressDeletion);
-        deletionButton(actions,"Delete "+ready.length+(ready.length===1?" address":" addresses")+(routed.length?" & remove route references":""),()=>void runAddressDeletion(state),!ready.length);
+        deletionButton(actions,"Delete "+ready.length+(ready.length===1?" address":" addresses")+
+            (gigCount?" & "+gigCount+" gig"+(gigCount===1?"":"s"):routed.length?" & remove route references":""),()=>void runAddressDeletion(state),!ready.length);
         return;
     }
     deletionButton(actions,"Done",closeAddressDeletion);
@@ -894,7 +899,8 @@ async function runAddressDeletion(state) {
                 const latest=currentDeletionReview(row);
                 // Earlier approved chunks can shift route positions. The
                 // exact route basis below detects any outside route changes.
-                if(!["ready","route"].includes(latest.kind)||latest.kind!==row.review.kind){
+                if(!["ready","route"].includes(latest.kind)||latest.kind!==row.review.kind||
+                    JSON.stringify(latest.gigs)!==JSON.stringify(row.review.gigs)){
                     row.review={...latest,reason:latest.kind==="protected"?latest.reason:"Address or route references changed. Select it again."};
                     row.status="skipped";
                 }else chunk.push(row);
@@ -903,7 +909,21 @@ async function runAddressDeletion(state) {
             if(routeProjectionBusyReason())throw Error("Finish the current route or address operation.");
             // Route detachment is explicitly included in the one confirmation.
             // Only approved exact IDs are removed, never the entire plan.
-            const routed=chunk.filter(row=>row.review.kind==="route");
+            const work=globalThis.FMRManualGigs;
+            const gigEntries=rows=>rows.map(row=>({stopId:row.stop.id,gigs:row.review.gigs||[]}));
+            const withGigs=chunk.filter(row=>row.review.gigs?.length);
+            if(withGigs.length){
+                try {
+                    if(!work || typeof work.verifyAddressDeletionGigs!=="function" ||
+                        typeof work.removeReviewedAddressGigs!=="function")throw Error("Manual gig owner unavailable.");
+                    work.verifyAddressDeletionGigs(gigEntries(withGigs));
+                }catch(error){
+                    for(const row of withGigs){
+                        row.status="skipped";row.review={kind:"protected",reason:error?.message||"Attached gigs need fresh review."};
+                    }
+                }
+            }
+            const routed=chunk.filter(row=>row.status==="waiting"&&row.review.kind==="route");
             if(routed.length){
                 const before=readRouteHistory(localStorage);
                 if(JSON.stringify(before)!==state.routeBasis||JSON.stringify(routeIds)!==state.routeSelectionBasis||
@@ -922,12 +942,25 @@ async function runAddressDeletion(state) {
                     renderJobsList();renderRouteList();renderRouteChoice();
                     for(const row of routed){
                         const latest=currentDeletionReview(row);
-                        if(latest.kind!=="ready"){row.status="skipped";row.review=latest;}
+                        if(latest.kind!=="ready"||JSON.stringify(latest.gigs)!==JSON.stringify(row.review.gigs)){
+                            row.status="skipped";row.review={...latest,reason:"Route or attached gig records changed. Select it again."};
+                        }
                     }
                 }
             }
             const approved=chunk.filter(row=>row.status==="waiting");
             if(!approved.length)continue;
+            const attached=approved.filter(row=>row.review.gigs?.length);
+            if(attached.length){
+                // The same confirmation authorizes these exact local
+                // occurrences. A failed shared save must not conceal them.
+                const expected=attached.reduce((n,row)=>n+row.review.gigs.length,0);
+                const removed=work.removeReviewedAddressGigs(gigEntries(attached));
+                if(removed!==expected)throw Error("Local gig removal count could not be verified.");
+                state.gigsRemoved+=removed;
+                for(const row of attached)row.removedGigs=row.review.gigs.length;
+                renderJobsList();renderRouteList();renderRouteChoice();
+            }
             attempted=approved;
             if(await controller.deleteStops(approved.map(r=>r.stop))!==true)throw Error("Deletion was not queued.");
             const result=await resume();
@@ -940,7 +973,7 @@ async function runAddressDeletion(state) {
                 throw Error("Shared deletion needs synchronization review"+(result?.code?" ("+result.code+")":"")+".");
             attempted=[];
         }
-        state.message="Deletion finished. Addresses with attached manual gigs or changed references were kept. No properties were archived.";
+        state.message="Deletion finished. Any changed records were kept. No properties were archived.";
     }catch(error){
         state.halted=true;
         for(const row of attempted)if(row.status!=="deleted"){
@@ -948,6 +981,7 @@ async function runAddressDeletion(state) {
         }
         state.message=(error?.message||"Deletion not confirmed.")+" No further changes attempted.";
     }finally{
+        if(state.gigsRemoved)state.message+=" "+state.gigsRemoved+" attached manual gig"+(state.gigsRemoved===1?"":"s")+" deleted on this device.";
         if(state.routeRemoved)state.message+=" "+state.routeRemoved+" selected addresses were detached from this device's route plan.";
         state.running=false;state.stage="finished";renderAddressDeletion(state);updateCleanupControls();
     }

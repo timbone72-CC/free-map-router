@@ -68,6 +68,7 @@
     let beforeAddressSubmitJobs = null;
     let pendingStartWasAvailable = false;
     let manualWorkSyncPromise = null;
+    let gigMutationBusy = false;
 
     function currentStopIds() {
         return new Set(jobs.map((job) => job.id));
@@ -715,6 +716,8 @@
         if (!template || !property || property.archived || !state) return;
         if (state.code === "upcoming") return;
 
+        if (gigMutationBusy) return;
+        gigMutationBusy = true;
         try {
             let stop = jobs.find(job=>propertyMatchesStop(property,job));
             if(!stop){
@@ -769,6 +772,8 @@
             }
         } catch (error) {
             alert(error?.message || "The scheduled work could not be added to the route.");
+        } finally {
+            gigMutationBusy = false;
         }
     }
 
@@ -927,6 +932,8 @@
             return;
         }
 
+        if (gigMutationBusy) return;
+        gigMutationBusy = true;
         try {
             const stop = await findOrCreateStop(address);
             const previous = editingGigId
@@ -992,6 +999,8 @@
             await savePropertyPermanently(stopForGig(nextGig) || stop);
         } catch (error) {
             alert(error?.message || "The manual gig could not be saved.");
+        } finally {
+            gigMutationBusy = false;
         }
     }
 
@@ -1215,7 +1224,46 @@
         }
     }
 
+    function verifyAddressDeletionGigs(entries) {
+        if (gigMutationBusy) throw Error("Finish the current manual gig save before deleting its address.");
+        if (!Array.isArray(entries) || !entries.length ||
+            new Set(entries.map(entry => entry.stopId)).size !== entries.length)
+            throw Error("Invalid reviewed address gig selection.");
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        const stored = readGigs(localStorage);
+        if (!same(stored, manualGigs))
+            throw Error("Manual gigs changed on this device. Review the selected addresses again.");
+        for (const entry of entries) {
+            if (!Array.isArray(entry.gigs) ||
+                !same(stored.filter(gig => gig.stopId === entry.stopId), entry.gigs))
+                throw Error("Attached gigs changed during review. Select the address again.");
+        }
+        return stored;
+    }
+
+    function removeReviewedAddressGigs(entries) {
+        const stored = verifyAddressDeletionGigs(entries);
+        const removed = entries.flatMap(entry => entry.gigs);
+        const ids = new Set(removed.map(gig => gig.id));
+        if (ids.size !== removed.length) throw Error("Duplicate reviewed gig identity.");
+        if (!ids.size) return 0;
+        const next = stored.filter(gig => !ids.has(gig.id));
+        // No valid-stop filtering here: do not discard any unrelated
+        // occurrence as a side effect of the selected address deletion.
+        manualGigs = writeGigs(localStorage, next);
+        if (JSON.stringify(readGigs(localStorage)) !== JSON.stringify(next) ||
+            JSON.stringify(manualGigs) !== JSON.stringify(next))
+            throw Error("Local manual gig deletion could not be verified.");
+        if (ids.has(editingGigId)) resetGigForm();
+        renderManualGigsList();
+        renderHomeDueSummary();
+        return ids.size;
+    }
+
     root.FMRManualGigs = Object.freeze({
+        verifyAddressDeletionGigs,
+        removeReviewedAddressGigs,
+
         list() {
             return manualGigs.map((gig) => ({ ...gig }));
         },

@@ -74,8 +74,9 @@ identity, or a script that can affect the Address page.
       saved successfully; a raw resend after local browser storage is replaced
       still selects the corrected address once.
 - [ ] Refresh preserves saved addresses.
-- [ ] An address with attached manual gigs cannot be deleted until those gigs
-      are deleted, so no gig is orphaned.
+- [ ] Shared address deletion lists the exact attached manual gigs and deletes
+      them with the selected addresses after one confirmation. No unrelated
+      gig is removed or orphaned; stale gig snapshots are refused.
 - [ ] A saved address can be deleted without archiving a matching Work Library
       property or altering its repeat schedule.
 - [ ] Sync does not recreate a deleted saved address from the Work Library.
