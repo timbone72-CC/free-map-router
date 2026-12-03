@@ -22,7 +22,7 @@
     // One explicit browser request only. No watcher, storage, or automatic retry.
     function requestGps(geolocation) {
         if (typeof geolocation?.getCurrentPosition !== "function") {
-            return Promise.reject(new Error("GPS is unavailable. Use a confirmed Heading Here location."));
+            return Promise.reject(new Error("GPS is unavailable. Choose a saved starting address or use Heading Here."));
         }
         return new Promise((resolve, reject) => {
             geolocation.getCurrentPosition(position => {
@@ -30,11 +30,11 @@
                     const fix = point(position?.coords, "GPS");
                     const accuracy = position.coords.accuracy;
                     if (!Number.isFinite(accuracy) || accuracy > 1000 || accuracy < 0) {
-                        throw new Error("GPS is too imprecise. Try again outside or use Heading Here.");
+                        throw new Error("GPS is too imprecise on this device. Choose a saved starting address or use Heading Here.");
                     }
                     resolve({ ...fix, pinStatus: "manual", label: "GPS location" });
                 } catch (error) { reject(error); }
-            }, () => reject(new Error("Could not obtain GPS. Allow location access or use Heading Here.")),
+            }, () => reject(new Error("Could not obtain GPS. Allow location access or choose a saved starting address.")),
             { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
         });
     }
@@ -45,6 +45,31 @@
             pinStatus: "manual",
             label: "Heading Here — " + stop.address,
         };
+    }
+
+    function savedAddressOrigins(savedStops) {
+        const origins = [];
+        for (const stop of savedStops || []) {
+            if (!stop?.id || !stop.address || !["manual", "geocoded"].includes(stop.pinStatus)) continue;
+            try {
+                origins.push({
+                    ...point(stop, "Starting address"),
+                    savedStopId: stop.id,
+                    pinStatus: "manual",
+                    label: "Assumed start — " + stop.address,
+                });
+            } catch {
+                // Unresolved addresses are not valid field origins.
+            }
+        }
+        return origins.sort((a, b) => a.label.localeCompare(b.label) ||
+            a.savedStopId.localeCompare(b.savedStopId));
+    }
+
+    function savedOriginIsCurrent(origin, savedStops) {
+        if (!origin?.savedStopId) return true;
+        const current = savedAddressOrigins(savedStops).find(item => item.savedStopId === origin.savedStopId);
+        return JSON.stringify(current) === JSON.stringify(origin);
     }
 
     function localDate(now, timeZone) {
@@ -147,5 +172,5 @@
         return { currentLocation: true, label: "Current location (Maps)" };
     }
 
-    return Object.freeze({ point, requestGps, headingOrigin, googleTiming, calculate, mapBasis, mapOrigin });
+    return Object.freeze({ point, requestGps, headingOrigin, savedAddressOrigins, savedOriginIsCurrent, googleTiming, calculate, mapBasis, mapOrigin });
 });

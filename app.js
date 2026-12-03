@@ -3944,9 +3944,10 @@ function plannerWorkRows(card) {
 
 // Replan coordinates are not written to localStorage, backups or shared Drive.
 function currentReplanMapOrigin() {
-    return globalThis.FMRRemainingReplan.mapOrigin(
-        routeHistory, activeRouteSlot, home, selectedRouteJobs(), appliedReplanOrigin,
-    );
+    const api = globalThis.FMRRemainingReplan;
+    const applied = api.savedOriginIsCurrent(appliedReplanOrigin?.origin, jobs)
+        ? appliedReplanOrigin : null;
+    return api.mapOrigin(routeHistory, activeRouteSlot, home, selectedRouteJobs(), applied);
 }
 
 function renderRemainingReplanControl() {
@@ -3977,6 +3978,7 @@ function remainingReplanContext() {
     api.point(savedHome, "Home");
     const assumed = globalThis.FMRAssumedRouteLocation.read(localStorage, history, activeRouteSlot, saved);
     const assumedStop = assumed && saved.find(stop => stop.id === assumed.stopId);
+    const startingAddresses = api.savedAddressOrigins(saved);
     const dayContext = history.dayContext;
     const enforceHomeBy = globalThis.FMRWorkdayContext?.homeByRestrictionEnabled?.(document) !== false;
     const serviceByStopId = activeRouteSlot === "google"
@@ -3984,9 +3986,9 @@ function remainingReplanContext() {
         : null;
     return {
         expected, slot: activeRouteSlot, home: savedHome, stops, dayContext,
-        assumedStop, enforceHomeBy, serviceByStopId,
+        assumedStop, startingAddresses, enforceHomeBy, serviceByStopId,
         guard: JSON.stringify({
-            expected, home: savedHome, stops, assumed, assumedStop,
+            expected, home: savedHome, stops, assumed, assumedStop, startingAddresses,
             enforceHomeBy, serviceByStopId,
         }),
     };
@@ -4000,6 +4002,11 @@ function renderRemainingReplanDialog(state) {
     replanElement("replanHeading").disabled = !state?.context.assumedStop || state.calculating;
     replanElement("replanHeading").textContent = state?.context.assumedStop
         ? "Use Heading Here — " + state.context.assumedStop.address : "Use Heading Here (not set)";
+    const addressSelect = replanElement("replanStartAddress");
+    const addresses = state?.context.startingAddresses || [];
+    addressSelect.disabled = !state || state.calculating || !addresses.length;
+    replanElement("replanUseAddress").disabled = addressSelect.disabled ||
+        !addresses.some(origin => origin.savedStopId === addressSelect.value);
     replanElement("replanApply").disabled = !ready || state.calculating;
     replanElement("replanPreview").hidden = !ready;
     replanElement("replanStatus").textContent = state?.message || "";
@@ -4017,6 +4024,22 @@ function renderRemainingReplanDialog(state) {
     }
 }
 
+function populateReplanStartingAddresses(addresses) {
+    const select = replanElement("replanStartAddress");
+    select.textContent = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = addresses.length ? "Choose saved address" : "No saved addresses with map pins";
+    select.appendChild(placeholder);
+    for (const origin of addresses) {
+        const option = document.createElement("option");
+        option.value = origin.savedStopId;
+        option.textContent = origin.label.replace("Assumed start — ", "");
+        select.appendChild(option);
+    }
+    select.value = "";
+}
+
 function beginRemainingReplan() {
     if (pendingRemainingReplan) return;
     const dialog = replanElement("remainingReplanDialog");
@@ -4027,6 +4050,7 @@ function beginRemainingReplan() {
             message: (context.slot === "basic" ? "Basic" : "Google") +
                 " Route — " + context.stops.length + " remaining stops. Choose your starting location.",
         };
+        populateReplanStartingAddresses(context.startingAddresses);
         renderRemainingReplanDialog(pendingRemainingReplan);
         dialog.showModal();
     } catch (error) {
@@ -4053,7 +4077,9 @@ async function calculateRemainingReplan(source) {
         const api = globalThis.FMRRemainingReplan;
         const origin = source === "gps"
             ? await api.requestGps(globalThis.navigator?.geolocation)
-            : api.headingOrigin(state.context.assumedStop);
+            : source === "heading" ? api.headingOrigin(state.context.assumedStop)
+                : state.context.startingAddresses.find(item => item.savedStopId === replanElement("replanStartAddress").value);
+        if (!origin) throw new Error("Choose a saved starting address with a map pin.");
         if (pendingRemainingReplan !== state) return;
         const current = remainingReplanContext();
         if (current.guard !== state.context.guard) {
@@ -4116,6 +4142,15 @@ function applyRemainingReplan() {
 replanElement("replanRemaining")?.addEventListener("click", beginRemainingReplan);
 replanElement("replanGps")?.addEventListener("click", () => void calculateRemainingReplan("gps"));
 replanElement("replanHeading")?.addEventListener("click", () => void calculateRemainingReplan("heading"));
+replanElement("replanStartAddress")?.addEventListener("change", () => {
+    const state = pendingRemainingReplan;
+    if (!state || state.calculating) return;
+    state.result = null;
+    state.origin = null;
+    state.message = "Use the selected starting address to preview the route.";
+    renderRemainingReplanDialog(state);
+});
+replanElement("replanUseAddress")?.addEventListener("click", () => void calculateRemainingReplan("address"));
 replanElement("replanApply")?.addEventListener("click", applyRemainingReplan);
 replanElement("replanCancel")?.addEventListener("click", closeRemainingReplan);
 replanElement("remainingReplanDialog")?.addEventListener("cancel", event => {

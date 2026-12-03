@@ -15,10 +15,10 @@ const RouteOrder = require("../route-order.js");
 
 const home = { address: "Home", latitude: 35, longitude: -99, pinStatus: "manual" };
 const jobs = [
-    { id: "done", address: "Completed", latitude: 35.3, longitude: -99 },
-    { id: "a", address: "Near Home", latitude: 35.1, longitude: -99 },
-    { id: "b", address: "Near field", latitude: 35.9, longitude: -99 },
-    { id: "later", address: "Tomorrow", latitude: 36.2, longitude: -99 },
+    { id: "done", address: "Completed", latitude: 35.3, longitude: -99, pinStatus: "manual" },
+    { id: "a", address: "Near Home", latitude: 35.1, longitude: -99, pinStatus: "manual" },
+    { id: "b", address: "Near field", latitude: 35.9, longitude: -99, pinStatus: "geocoded" },
+    { id: "later", address: "Tomorrow", latitude: 36.2, longitude: -99, pinStatus: "manual" },
 ];
 const ids = new Set(jobs.map(stop => stop.id));
 const now = "2026-12-03T18:00:00Z";
@@ -93,7 +93,7 @@ function setup(slot = "basic", options = {}) {
             googleCalls++;
             return Google.optimizeWithGoogle({ snapshot, sessionRequest: async (kind, request) => {
                 assert.equal(kind, "optimize");
-                assert.deepEqual(request.origin, { latitude: 35.9, longitude: -99 });
+                assert.deepEqual(request.origin, options.googleOrigin || { latitude: 35.9, longitude: -99 });
                 assert.deepEqual(request.home, { latitude: 35, longitude: -99 });
                 assert.deepEqual(request.stops.map(stop => stop.id), ["a", "b"]);
                 assert.deepEqual(request.stops.map(stop => stop.serviceDurationSeconds), [300, 600]);
@@ -111,7 +111,7 @@ function setup(slot = "basic", options = {}) {
                 assert.equal(settings.timeout, 15000);
                 if (options.deferGps) options.deferGps.resolve = () => success({coords: {latitude: 35.9, longitude: -99, accuracy: 10}});
                 else if (options.denyGps) fail();
-                else success({coords: {latitude: 35.9, longitude: -99, accuracy: 10}});
+                else success({coords: {latitude: 35.9, longitude: -99, accuracy: options.accuracy ?? 10}});
             }},
         },
         document: { getElementById: get, createElement: node },
@@ -358,4 +358,93 @@ test("field routes cannot accidentally invoke Home-based Garmin export or order-
     });
     click();
     assert.match(message, /Use Google Maps/);
+});
+
+test("laptop GPS rejection offers an address fallback without weakening the accuracy gate", async () => {
+    const h = setup("basic", { accuracy: 1001 });
+    const s = h.sandbox;
+    const before = h.current();
+    const writes = h.writes();
+    h.get("replanRemaining").listeners.click();
+    await s.calculateRemainingReplan("gps");
+    assert.match(h.get("replanStatus").textContent, /Choose a saved starting address/);
+    assert.doesNotMatch(h.get("replanStatus").textContent, /outside/);
+    assert.equal(h.get("replanApply").disabled, true);
+    assert.equal(h.writes(), writes);
+    const select = h.get("replanStartAddress");
+    assert.deepEqual(select.children.map(o => o.value), ["", "done", "b", "a", "later"].sort((a,b) => {
+        const labels = {"":"",done:"Completed",b:"Near field",a:"Near Home",later:"Tomorrow"};
+        return labels[a].localeCompare(labels[b]);
+    }));
+    select.value = "done";
+    select.listeners.change();
+    assert.equal(h.get("replanUseAddress").disabled, false);
+    await s.calculateRemainingReplan("address");
+    assert.match(h.get("replanOriginSummary").textContent, /Assumed start — Completed/);
+    assert.equal(h.writes(), writes);
+    assert.equal(h.gpsCalls(), 1);
+    assert.equal(h.googleCalls(), 0);
+    assert.equal(h.get("replanApply").listeners.click(), true);
+    const after = h.current();
+    assert.deepEqual([...after.basic.routeIds].sort(), ["a","b"]);
+    assert.deepEqual(after.activePlan.days[1], before.activePlan.days[1]);
+    assert.deepEqual(after.activePlan.days[0].completedWorkItems, before.activePlan.days[0].completedWorkItems);
+    assert.equal(h.writes(), writes + 1);
+    assert.equal(s.currentReplanMapOrigin().latitude, 35.3);
+    s.jobs.find(stop => stop.id === "done").latitude = 35.4;
+    assert.equal(s.currentReplanMapOrigin().currentLocation, true);
+});
+
+test("Google can use a saved address assigned to a different day without adding it to the route", async () => {
+    const h = setup("google", { googleOrigin: {latitude:36.2,longitude:-99} });
+    const s = h.sandbox;
+    const before = h.current();
+    const writes = h.writes();
+    h.get("replanRemaining").listeners.click();
+    h.get("replanStartAddress").value = "later";
+    h.get("replanStartAddress").listeners.change();
+    await s.calculateRemainingReplan("address");
+    assert.equal(h.googleCalls(), 1);
+    assert.equal(h.gpsCalls(), 0);
+    assert.equal(h.writes(), writes);
+    assert.equal(h.get("replanApply").listeners.click(), true);
+    const after = h.current();
+    assert.deepEqual(after.google.routeIds, ["b","a"]);
+    assert.deepEqual(after.basic, before.basic);
+    assert.deepEqual(after.activePlan.days[1], before.activePlan.days[1]);
+});
+
+test("changing the selected starting address invalidates the preview; a changed saved pin prevents Apply", async () => {
+    const h = setup();
+    const s = h.sandbox;
+    const writes = h.writes();
+    h.get("replanRemaining").listeners.click();
+    const select = h.get("replanStartAddress");
+    select.value = "done";
+    select.listeners.change();
+    await s.calculateRemainingReplan("address");
+    assert.equal(h.get("replanApply").disabled, false);
+    select.value = "later";
+    select.listeners.change();
+    assert.equal(h.get("replanApply").disabled, true);
+    assert.equal(h.get("replanApply").listeners.click(), false);
+    await s.calculateRemainingReplan("address");
+    s.readStops = () => ({stops: jobs.map(stop => stop.id === "later" ? {...stop,latitude:36.3} : stop)});
+    assert.equal(h.get("replanApply").listeners.click(), false);
+    assert.equal(h.writes(), writes);
+    h.get("replanCancel").listeners.click();
+    assert.equal(h.writes(), writes);
+});
+
+test("starting address list omits missing and unverified pins", () => {
+    const origins = Replan.savedAddressOrigins([
+        ...jobs,
+        {id:"unverified",address:"Unverified",latitude:35,longitude:-99,pinStatus:"unverified"},
+        {id:"missing",address:"Missing",latitude:null,longitude:null,pinStatus:"manual"},
+        {id:"invalid",address:"Invalid",latitude:100,longitude:-99,pinStatus:"geocoded"},
+    ]);
+    assert.equal(origins.length, jobs.length);
+    assert.equal(origins.find(o => o.savedStopId === "b").pinStatus, "manual");
+    assert.equal(Replan.savedOriginIsCurrent(origins[0], jobs), true);
+    assert.equal(Replan.savedOriginIsCurrent(origins[0], jobs.filter(s => s.id !== origins[0].savedStopId)), false);
 });
