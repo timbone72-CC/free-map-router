@@ -687,6 +687,17 @@ function deleteAllAddresses() {
 }
 
 function deleteSelectedJobs() {
+    if (!sharedAddressController && globalThis.FMRDeviceRecovery?.sharedManaged(localStorage)) {
+        alert("Shared synchronization is not ready. Connect before deleting.");return;
+    }
+    if (sharedAddressController) {
+        if (!addressCleanupMode && !routeIds.length) {
+            toggleAddressCleanupMode();
+            return;
+        }
+        openAddressDeletion(addressCleanupMode ? [...addressCleanupSelected] : routeIds.slice());
+        return;
+    }
     if (blockSharedAddressDeletion()) return;
     if (routeIds.length === 0) {
         alert("No addresses selected to delete.");
@@ -718,6 +729,241 @@ function deleteSelectedJobs() {
     renderAll();
 }
 
+const ADDRESS_DELETE_LIMIT = 100;
+let addressCleanupMode = false;
+const addressCleanupSelected = new Set();
+let pendingAddressDeletion = null;
+
+function updateCleanupControls() {
+    const toggle = document.getElementById("addressCleanupToggle");
+    if (!toggle) return;
+    toggle.hidden = !sharedAddressController;
+    toggle.textContent = addressCleanupMode ? "Back to route selection" : "Select for deletion";
+    toggle.setAttribute("aria-pressed", String(addressCleanupMode));
+    const clear = document.getElementById("addressSelectionClear");
+    const all = document.getElementById("addressDeleteAll");
+    if (clear) clear.textContent = addressCleanupMode ? "Clear Selection" : "Clear Route";
+    if (all) all.hidden = addressCleanupMode;
+    const status = document.getElementById("addressCleanupStatus");
+    if (status) status.textContent = addressCleanupMode
+        ? "Cleanup mode: " + addressCleanupSelected.size + " selected (up to " + ADDRESS_DELETE_LIMIT + "). Route selections are unchanged."
+        : "";
+}
+
+function toggleAddressCleanupMode() {
+    if (!sharedAddressController || pendingAddressDeletion) return;
+    addressCleanupMode = !addressCleanupMode;
+    if (!addressCleanupMode) addressCleanupSelected.clear();
+    updateCleanupControls();
+    renderJobsList();
+}
+
+function addressDeletionReview(stop) {
+    const library = globalThis.FMRManualWorkLibrary;
+    if (!library) return {kind:"protected",reason:"Work Library unavailable.",properties:[],templates:[]};
+    const record = library.readManualWork(localStorage);
+    const properties = record.properties.filter(p => !p.archived && library.propertyMatchesStop(p,stop));
+    const templates = record.templates.filter(t => properties.some(p=>p.propertyId===t.propertyId));
+    const gigs = readGigs(localStorage).filter(g=>g.stopId===stop.id);
+    const reasons = [];
+    const history=readRouteHistory(localStorage);
+    if (currentProtectedRouteIds(history).has(stop.id)) {
+        const locations=[];
+        if(routeIds.includes(stop.id))locations.push("current route selection");
+        for(const slot of ["google","basic","pending"])
+            if(history[slot]?.routeIds.includes(stop.id))locations.push(slot==="pending"?"pending workbook route":slot+" route");
+        for(const [i,day] of (history.activePlan?.days||[]).entries())
+            if([...(day.google?.routeIds||[]),...(day.basic?.routeIds||[])].includes(stop.id))locations.push("Day "+(i+1));
+        reasons.push("Saved route or Day assignment"+(locations.length?": "+locations.join(", "):"")+". Resolve the route reference first.");
+    }
+    if (gigs.length) reasons.push("Manual gigs: " + gigs.map(g=>g.source + (g.workOrderId ? " / " + g.workOrderId : "")).join(", ") + ". Resolve these work occurrences first.");
+    if (properties.some(p=>jobs.filter(j=>library.propertyMatchesStop(p,j)).length!==1))
+        reasons.push("A Work Library property matches multiple saved addresses. Resolve the address identity first.");
+    if (reasons.length) return {kind:"protected",reason:reasons.join(" "),properties,templates};
+    if (properties.length) return {kind:"archive",reason:"Archive the matching Work Library property before deleting. Its history is kept; repeat due work is paused.",properties,templates};
+    return {kind:"ready",reason:"Ready to delete.",properties,templates};
+}
+
+function currentDeletionReview(row) {
+    const stop=jobs.find(j=>j.id===row.stop.id);
+    const stored=readStops(localStorage).stops.find(j=>j.id===row.stop.id);
+    if (JSON.stringify(stop)!==JSON.stringify(row.stop) || JSON.stringify(stored)!==JSON.stringify(row.stop))
+        return {kind:"protected",reason:"Saved address changed during review. Start a fresh review.",properties:[],templates:[]};
+    return addressDeletionReview(stop);
+}
+
+function deletionElement(id) { return document.getElementById(id); }
+function openAddressDeletion(ids) {
+    if (pendingAddressDeletion) return;
+    const reason=routeProjectionBusyReason();
+    if (reason) { alert(reason); return; }
+    if (globalThis.navigator?.onLine===false || !sharedAddressController) {
+        alert("Connect and synchronize before deleting shared addresses.");return;
+    }
+    const unique=[...new Set(ids)];
+    if (!unique.length) {alert("Select addresses to delete first.");return;}
+    if (unique.length>ADDRESS_DELETE_LIMIT) {alert("Review up to "+ADDRESS_DELETE_LIMIT+" addresses at a time.");return;}
+    const rows=unique.map(id=>jobs.find(j=>j.id===id)).filter(Boolean)
+        .map(stop=>({stop:JSON.parse(JSON.stringify(stop)),review:addressDeletionReview(stop),status:"waiting",archived:0}));
+    if (!rows.length) {alert("Those saved addresses are no longer available.");return;}
+    const state={rows,stage:"summary",running:false,halted:false,selected:new Set(),message:""};
+    pendingAddressDeletion=state;
+    renderAddressDeletion(state);
+    deletionElement("addressDeleteDialog").showModal();
+}
+function closeAddressDeletion() {
+    if (pendingAddressDeletion?.running) return;
+    pendingAddressDeletion=null;
+    const dialog=deletionElement("addressDeleteDialog");
+    if (dialog?.open) dialog.close();
+    renderJobsList();
+}
+function deletionButton(parent,label,handler,disabled=false) {
+    const button=document.createElement("button");
+    button.type="button";button.className="btn btnSmall";button.textContent=label;
+    button.disabled=disabled;button.addEventListener("click",handler);parent.appendChild(button);
+}
+function deletionRow(parent,row,selectable=false,state=null) {
+    const line=document.createElement("div");
+    const title=document.createElement("strong");title.textContent=row.stop.address;line.appendChild(title);
+    const detail=document.createElement("p");detail.className="tiny";
+    detail.textContent=(row.status==="waiting" ? row.review.reason : row.status==="deleted" ? "Deleted" : row.status==="skipped" ? "Skipped — kept" : row.review.reason)
+        + (row.archived ? " Confirmed archived properties: "+row.archived+"." : "");
+    line.appendChild(detail);
+    if (row.status==="waiting" && row.review.properties.length) {
+        for (const p of row.review.properties) {
+            const item=document.createElement("p");item.className="tiny muted";
+            item.textContent="Property: "+p.address+(row.review.templates.some(t=>t.propertyId===p.propertyId&&t.active)?" (repeat schedule paused by archive)":"");
+            line.appendChild(item);
+        }
+    }
+    if (selectable) {
+        const label=document.createElement("label"),input=document.createElement("input");
+        input.type="checkbox";input.checked=state.selected.has(row.stop.id);
+        input.style.cssText="width:auto;flex:none;";
+        input.addEventListener("change",()=>{
+            if(state.running||pendingAddressDeletion!==state)return;
+            if(input.checked)state.selected.add(row.stop.id);else state.selected.delete(row.stop.id);
+            renderAddressDeletion(state);
+        });
+        label.appendChild(input);label.appendChild(document.createTextNode(" Archive and delete"));line.appendChild(label);
+    }
+    parent.appendChild(line);
+}
+function renderAddressDeletion(state) {
+    if (pendingAddressDeletion!==state) return;
+    const summary=deletionElement("addressDeleteSummary"),list=deletionElement("addressDeleteRows"),actions=deletionElement("addressDeleteActions");
+    const scrollTop=list.scrollTop;
+    list.textContent="";actions.textContent="";
+    const waiting=state.rows.filter(r=>r.status==="waiting");
+    const ready=waiting.filter(r=>r.review.kind==="ready");
+    const archive=waiting.filter(r=>r.review.kind==="archive");
+    const protectedRows=waiting.filter(r=>r.review.kind==="protected");
+    const deleted=state.rows.filter(r=>r.status==="deleted").length;
+    const skipped=state.rows.filter(r=>r.status==="skipped").length;
+    const unconfirmed=state.rows.filter(r=>r.status==="unconfirmed").length;
+    const archived=state.rows.reduce((n,r)=>n+r.archived,0);
+    summary.textContent=state.rows.length+" selected · "+deleted+" deleted · "+archived+" properties archived · "+skipped+" skipped · "+unconfirmed+" unconfirmed · "+waiting.length+" remaining";
+    deletionElement("addressDeleteProgress").textContent=state.message;
+    if(state.running || state.halted || !waiting.length) {
+        state.rows.forEach(row=>deletionRow(list,row));
+        deletionButton(actions,state.running?"Working…":"Done",closeAddressDeletion,state.running);
+        return;
+    }
+    if(state.stage==="summary") {
+        const counts=document.createElement("p");
+        counts.textContent=ready.length+" ready to delete; "+archive.length+" require archive; "+protectedRows.length+" protected by work or route references."
+            + (!addressCleanupMode && protectedRows.length ? " Route checkboxes are saved route selections. Use Select for deletion for independent cleanup; resolve any existing route references first." : "");
+        list.appendChild(counts);state.rows.forEach(row=>deletionRow(list,row));
+        deletionButton(actions,"Cancel",closeAddressDeletion);
+        deletionButton(actions,"Continue",()=>void runAddressDeletion(state,ready,false));
+        return;
+    }
+    if(state.stage==="all") {
+        waiting.forEach(row=>deletionRow(list,row,row.review.kind==="archive",state));
+        list.scrollTop=scrollTop;
+        deletionButton(actions,"Archive selected & delete ("+state.selected.size+")",()=>void runAddressDeletion(state,archive.filter(r=>state.selected.has(r.stop.id)),true),!state.selected.size);
+        deletionButton(actions,"Back to individual review",()=>{state.stage="review";renderAddressDeletion(state);});
+        deletionButton(actions,"Done — keep remaining",closeAddressDeletion);
+        return;
+    }
+    const row=waiting[0];
+    deletionRow(list,row);
+    if(row.review.kind==="archive") deletionButton(actions,"Archive Property & Delete Address",()=>void runAddressDeletion(state,[row],true));
+    if(row.review.kind==="ready") deletionButton(actions,"Delete Address",()=>void runAddressDeletion(state,[row],false));
+    if(row.review.kind==="protected" && row.review.reason.startsWith("Saved route"))
+        deletionButton(actions,"Review Route Work",()=>{closeAddressDeletion();showPage("route");});
+    else if(row.review.kind==="protected" && row.review.reason.includes("Manual gigs:"))
+        deletionButton(actions,"Review Manual Gigs",()=>{
+            closeAddressDeletion();showPage("addresses");
+            const view=document.getElementById("addressViewManualGigs");if(view)view.checked=true;
+        });
+    deletionButton(actions,"Skip & Next",()=>{row.status="skipped";state.selected.delete(row.stop.id);renderAddressDeletion(state);});
+    deletionButton(actions,"Review All Remaining Addresses",()=>{state.stage="all";state.selected.clear();renderAddressDeletion(state);});
+    deletionButton(actions,"Done — keep remaining",closeAddressDeletion);
+}
+async function runAddressDeletion(state,rows,archiveFirst) {
+    if(pendingAddressDeletion!==state||state.running||state.halted)return;
+    if(archiveFirst && (!rows.length || !confirm("Archive "+rows.reduce((n,r)=>n+r.review.properties.length,0)+" selected Work Library properties, then delete "+rows.length+" saved addresses? Archived history is kept; repeat due work pauses.")))return;
+    state.running=true;state.message="Verifying selected addresses…";renderAddressDeletion(state);
+    let current=null,archiving=[];
+    try {
+        const busy=routeProjectionBusyReason();
+        if(busy)throw Error(busy);
+        const work=globalThis.FMRManualGigs;
+        if(!work || !work.canAutoRefresh())throw Error("Finish the Work Library edit or sync before deleting addresses.");
+        const eligible=[];
+        for(const row of rows) {
+            if(row.status!=="waiting")continue;
+            const latest=currentDeletionReview(row);
+            if(JSON.stringify(latest)!==JSON.stringify(row.review) || latest.kind!==(archiveFirst?"archive":"ready")){
+                row.review=latest.kind==="protected"?latest:{...latest,kind:"protected",reason:"Address or associated work changed. Start a fresh review."};
+                continue;
+            }
+            eligible.push(row);
+        }
+        if(archiveFirst && eligible.length) {
+            state.message="Archiving selected properties in the shared Work Library…";renderAddressDeletion(state);
+            // This owner verifies remote identity and confirmed archive before
+            // returning. No deletion may proceed on ambiguous archive results.
+            archiving=eligible;
+            await work.archiveForAddressDeletion(eligible.map(row=>({stop:row.stop,properties:row.review.properties,templates:row.review.templates})),
+                ()=>eligible.every(row=>JSON.stringify(currentDeletionReview(row))===JSON.stringify(row.review)));
+            for(const row of eligible){row.archived=row.review.properties.length;row.review=currentDeletionReview(row);}
+            archiving=[];
+        }
+        for(const row of eligible) {
+            current=row;
+            const latest=currentDeletionReview(row);
+            if(latest.kind!=="ready"){row.review=latest;continue;}
+            if(routeProjectionBusyReason())throw Error("Another route or address operation is active.");
+            state.message="Deleting "+row.stop.address+"…";renderAddressDeletion(state);
+            if(await sharedAddressController.deleteStop(row.stop)!==true)throw Error("Shared deletion was not queued.");
+            const result=await sharedAddressController.resume();
+            if(jobs.some(job=>job.id===row.stop.id)||readStops(localStorage).stops.some(job=>job.id===row.stop.id))
+                throw Error("Shared removal is not confirmed on this device. Check Sync now before retrying.");
+            row.status="deleted";addressCleanupSelected.delete(row.stop.id);state.selected.delete(row.stop.id);
+            globalThis.FMRAddressFilters.savePinReviewHistory(localStorage,jobs);
+            if(!result||result.paused||result.pending||result.status==="paused"||result.status==="pending")
+                throw Error("Deletion projected, but synchronization needs review before further removals.");
+            current=null;
+        }
+        state.message="Review remaining addresses individually, or select archive-only properties together.";
+    } catch(error) {
+        state.halted=true;
+        for(const row of archiving){
+            row.status="unconfirmed";row.review={...row.review,reason:"Archive not confirmed; no address deletion attempted. Sync and inspect the property before retrying."};
+        }
+        if(current && current.status!=="deleted"){
+            current.status="unconfirmed";current.review={...current.review,reason:"Removal not confirmed; kept for synchronization review."};
+        }
+        state.message=(error?.message||"Shared deletion or archive could not be confirmed.")+" No further changes attempted. Check shared sync and review before retrying.";
+    } finally {
+        state.running=false;state.stage="review";state.selected.clear();
+        renderAddressDeletion(state);updateCleanupControls();
+    }
+}
+
 function ensureSelectionControls() {
     if (!els.jobList) return;
 
@@ -738,6 +984,13 @@ function ensureSelectionControls() {
     const btnClear = document.createElement("button");
     btnClear.type = "button";
     btnClear.textContent = "Clear Route";
+    btnClear.id = "addressSelectionClear";
+    const cleanupToggle = document.createElement("button");
+    cleanupToggle.type = "button";
+    cleanupToggle.id = "addressCleanupToggle";
+    cleanupToggle.textContent = "Select for deletion";
+    cleanupToggle.hidden = !sharedAddressController;
+    cleanupToggle.addEventListener("click", toggleAddressCleanupMode);
 
     // NEW: Delete button beside Clear
     const btnDeleteSelected = document.createElement("button");
@@ -747,7 +1000,10 @@ function ensureSelectionControls() {
     const btnDeleteAll = document.createElement("button");
     btnDeleteAll.type = "button";
     btnDeleteAll.textContent = "Delete All Addresses";
+    btnDeleteAll.id = "addressDeleteAll";
 
+    wrap.style.flexWrap = "wrap";
+    wrap.appendChild(cleanupToggle);
     wrap.appendChild(btnSelectAll);
     wrap.appendChild(btnClear);
     wrap.appendChild(btnDeleteSelected);
@@ -760,6 +1016,15 @@ function ensureSelectionControls() {
     // Select All = only filtered jobs
     btnSelectAll.addEventListener("click", () => {
         const filtered = getFilteredJobs();
+        if (addressCleanupMode) {
+            for (const job of filtered) {
+                if (addressCleanupSelected.size >= ADDRESS_DELETE_LIMIT) break;
+                addressCleanupSelected.add(job.id);
+            }
+            renderJobsList();
+            updateCleanupControls();
+            return;
+        }
         const set = new Set(routeIds);
         for (const j of filtered) set.add(j.id);
         const selectionChanged = set.size !== routeIds.length;
@@ -772,7 +1037,13 @@ function ensureSelectionControls() {
     });
 
     // Clear Route = clear route selection only
-    btnClear.addEventListener("click", clearRouteSelection);
+    btnClear.addEventListener("click", () => {
+        if (addressCleanupMode) {
+            addressCleanupSelected.clear();
+            renderJobsList();
+            updateCleanupControls();
+        } else clearRouteSelection();
+    });
 
     // Delete Selected = delete checked jobs + clear route (confirmed)
     btnDeleteSelected.addEventListener("click", () => {
@@ -780,6 +1051,10 @@ function ensureSelectionControls() {
     });
 
     btnDeleteAll.addEventListener("click", deleteAllAddresses);
+    deletionElement("addressDeleteDialog")?.addEventListener("cancel",event=>{
+        event.preventDefault();
+        closeAddressDeletion();
+    });
 }
 
 // ============================================================================
@@ -1167,6 +1442,11 @@ async function manageStreetCorrections() {
 function renderJobsList() {
     const list = els.jobList;
     if (!list) return;
+    if (addressCleanupMode) {
+        const ids = new Set(jobs.map(job => job.id));
+        for (const id of addressCleanupSelected) if (!ids.has(id)) addressCleanupSelected.delete(id);
+    }
+    updateCleanupControls();
     list.innerHTML = "";
 
     const filtered = getFilteredAddressRows();
@@ -1188,12 +1468,19 @@ function renderJobsList() {
         const job = row.stop;
         const li = document.createElement("li");
 
-        const checked = routeIds.includes(job.id);
+        const checked = addressCleanupMode ? addressCleanupSelected.has(job.id) : routeIds.includes(job.id);
 
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = checked;
         checkbox.addEventListener("change", () => {
+            if (addressCleanupMode) {
+                if (checkbox.checked && addressCleanupSelected.size < ADDRESS_DELETE_LIMIT) addressCleanupSelected.add(job.id);
+                else addressCleanupSelected.delete(job.id);
+                checkbox.checked = addressCleanupSelected.has(job.id);
+                updateCleanupControls();
+                return;
+            }
             if (checkbox.checked) {
                 if (!routeIds.includes(job.id)) routeIds.push(job.id);
             } else {
@@ -1219,13 +1506,11 @@ function renderJobsList() {
         delBtn.textContent = "Delete";
         delBtn.style.width = "auto";
         delBtn.addEventListener("click", async () => {
+            if (!sharedAddressController && globalThis.FMRDeviceRecovery?.sharedManaged(localStorage)) {
+                alert("Shared synchronization is not ready. Connect before deleting.");return;
+            }
             if (sharedAddressController) {
-                if (!confirm("Remove this saved address from all approved devices? Protected routes and manual work are kept.")) return;
-                try {
-                    await sharedAddressController.deleteStop(job);
-                    const result = await sharedAddressController.resume();
-                    if (result.paused || result.pending) alert("Shared removal is pending review. Local address was kept until confirmed.");
-                } catch (error) { alert(error?.message || "Shared address removal needs review."); }
+                openAddressDeletion([job.id]);
                 return;
             }
             const removedFromRoute = routeIds.includes(job.id);
@@ -1801,7 +2086,7 @@ function renderBulkPinControls(state) {
 }
 
 function openBulkPinLookup(retryId = null) {
-    if (pendingBulkPins) return;
+    if (pendingBulkPins || (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion)) return;
     const reason = routeProjectionBusyReason();
     if (reason) { bulkPinElement("bulkPinStatus").textContent = reason; return; }
     const retry = typeof retryId === "string";
@@ -2605,10 +2890,12 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             throw Error("Shared address controller is not available.");
         sharedAddressController = controller;
         sharedCorrectionQueue = corrections;
+        if (els.jobList && typeof updateCleanupControls === "function") updateCleanupControls();
     },
     get active() { return sharedAddressController !== null; },
     getProjectionBlock() { return sharedProjectionBlock; },
-    canAutoRefresh() { return !routeProjectionBusy(); },
+    canAutoRefresh() { return !routeProjectionBusy() &&
+        !(typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion); },
     clearEntireLocalPlan: clearEntireLocalRoutePlan,
     openSyncReview() { showPage("settings"); },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },

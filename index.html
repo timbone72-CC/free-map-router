@@ -416,6 +416,14 @@
                             <button id="bulkPinCancel" type="button" class="btn">Cancel</button>
                         </div>
                     </dialog>
+                    <p id="addressCleanupStatus" class="tiny" role="status" aria-live="polite"></p>
+                    <dialog id="addressDeleteDialog" class="panel" aria-labelledby="addressDeleteTitle" style="max-width:min(520px,90vw);border-radius:12px;">
+                        <h3 id="addressDeleteTitle">Review address deletion</h3>
+                        <p id="addressDeleteSummary" role="status" aria-live="polite"></p>
+                        <div id="addressDeleteRows" style="max-height:42vh;overflow:auto;display:grid;gap:8px;"></div>
+                        <p id="addressDeleteProgress" class="tiny" role="status" aria-live="polite"></p>
+                        <div id="addressDeleteActions" class="btnRow"></div>
+                    </dialog>
                     <ul id="jobList"></ul>
                 </div>
             </div>
@@ -944,7 +952,7 @@
         <script src="routing.js?v=1.7.0"></script>
         <script src="garmin-gpx.js?v=1.2.0"></script>
         <script src="vendor/leaflet.js?v=1.9.4"></script>
-        <script src="manual-gigs.js?v=2.1.5"></script>
+        <script src="manual-gigs.js?v=2.1.9"></script>
         <script src="work-item-planning-runtime.js?v=1.0.1"></script>
         <script src="gig-handoff-ui.js?v=1.0.2"></script>
         <script src="route-work-controls.js?v=1.0.2"></script>
@@ -952,7 +960,7 @@
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
         <script src="remaining-replan.js?v=1.4.0"></script>
-        <script src="app.js?v=3.36.2"></script>
+        <script src="app.js?v=3.36.4"></script>
         <script src="google-route-browser.js?v=1.11.0"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
