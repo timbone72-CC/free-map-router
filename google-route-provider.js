@@ -256,6 +256,7 @@ function interpretGoogleOptimizeToursResponse(backendRequest, googleResponse) {
 
     const providerResponse = {
         requestId: request.requestId,
+        ...(request.origin ? { origin: request.origin } : {}),
         orderedStopIds: visits.map((visit) => visitStopId(request, visit)),
         skippedStopIds: skippedShipments.map((skipped) =>
             skippedStopId(request, skipped),

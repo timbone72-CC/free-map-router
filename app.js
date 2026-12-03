@@ -386,6 +386,9 @@ let workbookInboxApplying = false;
 let routeOrderSendPromise = null;
 let googleInsertionBusy = false;
 let pendingAssumedRouteLocation = null;
+let pendingRemainingReplan = null;
+let appliedReplanOrigin = null;
+let calculateRemainingGoogle = null;
 const driveSaveQueue = createLatestDriveSaveQueue(saveBackupToDrive);
 
 function savedJobIds() {
@@ -398,6 +401,7 @@ function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
         slot,
         nextRouteIds,
         savedJobIds(),
+        { fromHome: optimizationStatus === "basic_optimized" || optimizationStatus === "google_optimized" },
     );
     if (optimizationStatus) {
         routeHistory = setRouteOptimizationStatus(
@@ -471,6 +475,7 @@ function filterRoutesForSavedJobs() {
 
 function restoreRoutes(routes) {
     routeHistory = writeRouteHistory(localStorage, routes, savedJobIds());
+    appliedReplanOrigin = null;
     activeRouteSlot = "google";
     routeIds = routeHistory.google?.routeIds.slice() || [];
 }
@@ -976,7 +981,7 @@ function renderGoogleMapsActions() {
 
     if (!home || routeIds.length === 0) return;
 
-    const sections = buildGoogleMapsRouteSections(home, selectedRouteJobs());
+    const sections = buildGoogleMapsRouteSections(home, selectedRouteJobs(), 9, currentReplanMapOrigin());
     if (!sections.length) return;
     const multipleMaps = sections.length > 1;
     els.exportRoute.hidden = multipleMaps;
@@ -1259,6 +1264,7 @@ function renderRouteList() {
     renderRoutePaySummary();
     list.innerHTML = "";
     renderGoogleMapsActions();
+    renderRemainingReplanControl();
 
     if (els.completeAndNavigateNext) {
         els.completeAndNavigateNext.disabled = !home || routeIds.length === 0;
@@ -1283,7 +1289,7 @@ function renderRouteList() {
     }
 
     const start = document.createElement("li");
-    start.textContent = `Start — ${home.address}`;
+    start.textContent = `Start — ${currentReplanMapOrigin()?.label || home.address}`;
     list.appendChild(start);
 
     if (routeIds.length === 0) {
@@ -1407,9 +1413,8 @@ function confirmRouteSwitchIfNeeded(requested) {
     );
 }
 
-function googleInsertionCandidates() {
-    const current = readRouteHistory(localStorage, savedJobIds());
-    if (!current.google?.routeIds?.length) return [];
+function googleInsertionCandidates(current = readRouteHistory(localStorage, savedJobIds())) {
+    if (!current.google?.routeIds?.length || current.google.fieldStart) return [];
     const routeApi = globalThis.FMRRouteHistory;
     return jobs
         .filter((job) => routeApi.canInsertSavedStop(current, job.id))
@@ -1435,7 +1440,9 @@ function renderGoogleInsertionChoices() {
         : query;
     const words = textQuery.toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const filters = globalThis.FMRAddressFilters;
-    const eligible = googleInsertionCandidates();
+    const current = readRouteHistory(localStorage, savedJobIds());
+    const eligible = googleInsertionCandidates(current);
+    const fieldStart = current.google?.fieldStart === true;
     // Use the same conservative city/county extraction as Saved Addresses.
     const rows = filters.describeStops(eligible);
     const options = filters.availableFilters(rows);
@@ -1476,7 +1483,8 @@ function renderGoogleInsertionChoices() {
         ? (query
             ? `${candidates.length} matching address${candidates.length === 1 ? "" : "es"} — choose one`
             : "Choose a saved address")
-        : (query ? "No matching saved addresses" : "No available saved addresses");
+        : (fieldStart ? "Field replan active — add stops through Addresses, then replan"
+            : query ? "No matching saved addresses" : "No available saved addresses");
     select.appendChild(placeholder);
     for (const candidate of candidates) {
         const option = document.createElement("option");
@@ -1493,6 +1501,7 @@ function renderGoogleInsertionChoices() {
         activeRouteSlot !== "google";
     els.googleInsertStop.disabled =
         googleInsertionBusy ||
+        fieldStart ||
         Boolean(routeOrderSendPromise) ||
         activeRouteSlot !== "google" ||
         !select.value ||
@@ -1502,6 +1511,9 @@ function renderGoogleInsertionChoices() {
 function googleInsertionContext(newStopId) {
     const history = readRouteHistory(localStorage, savedJobIds());
     const routeApi = globalThis.FMRRouteHistory;
+    if (history.google?.fieldStart) {
+        throw new Error("Use Addresses to add stops to the field route, then replan remaining work.");
+    }
     if (!routeApi.canInsertSavedStop(history, newStopId)) {
         throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
     }
@@ -2210,7 +2222,8 @@ function exportToGoogleMaps() {
     }
 
     const selected = selectedRouteJobs();
-    const sections = buildGoogleMapsRouteSections(home, selected);
+    const origin = currentReplanMapOrigin();
+    const sections = buildGoogleMapsRouteSections(home, selected, 9, origin);
 
     if (sections.length > 1) {
         renderGoogleMapsActions();
@@ -2218,7 +2231,7 @@ function exportToGoogleMaps() {
         return;
     }
 
-    const url = buildGoogleMapsDirectionsUrl(home, selected);
+    const url = buildGoogleMapsDirectionsUrl(home, selected, origin);
     if (!url) {
         alert(
             "Every route item needs a readable address or a valid corrected pin.",
@@ -2333,6 +2346,7 @@ function routeProjectionBusyReason() {
     if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
     if (googleInsertionBusy) return "Google route insertion is in progress.";
     if (pendingAssumedRouteLocation) return "Confirm or cancel the Heading Here action.";
+    if (pendingRemainingReplan) return "Apply or cancel the remaining-route preview.";
     return null;
 }
 function routeProjectionBusy() { return Boolean(routeProjectionBusyReason()); }
@@ -3413,6 +3427,14 @@ if (!globalThis.FMRGoogleRouteContract) {
 }
 
 globalThis.FMRRouteBridge = Object.freeze({
+    registerRemainingReplanOptimizer(calculate) {
+        calculateRemainingGoogle = calculate;
+    },
+
+    fieldStartActive() {
+        return readRouteHistory(localStorage, savedJobIds())[activeRouteSlot]?.fieldStart === true;
+    },
+
     selectedRouteSnapshot() {
         return {
             home: home ? { ...home } : null,
@@ -3920,6 +3942,190 @@ function plannerWorkRows(card) {
     return list;
 }
 
+// Replan coordinates are not written to localStorage, backups or shared Drive.
+function currentReplanMapOrigin() {
+    return globalThis.FMRRemainingReplan.mapOrigin(
+        routeHistory, activeRouteSlot, home, selectedRouteJobs(), appliedReplanOrigin,
+    );
+}
+
+function renderRemainingReplanControl() {
+    const button = document.getElementById("replanRemaining");
+    if (button) button.disabled = !home || !routeIds.length || Boolean(routeOrderSendPromise);
+}
+
+function remainingReplanContext() {
+    if (routeOrderSendPromise || workbookInboxApplying || sharedAddressSaveBusy ||
+        editingJobId || googleInsertionBusy || pendingAssumedRouteLocation) {
+        throw new Error("Finish the current route or address operation before replanning.");
+    }
+    const api = globalThis.FMRRemainingReplan;
+    const routeApi = globalThis.FMRRouteHistory;
+    const expected = routeApi.prepareRemainingReplan(localStorage, activeRouteSlot, savedJobIds());
+    const history = readRouteHistory(localStorage, savedJobIds());
+    const savedHome = readHome(localStorage);
+    const saved = readStops(localStorage).stops;
+    const stops = expected.originalIds.map(id => saved.find(stop => stop.id === id));
+    const displayed = expected.originalIds.map(id => jobs.find(stop => stop.id === id));
+    if (!savedHome || stops.some(stop => !stop) ||
+        JSON.stringify(routeIds) !== JSON.stringify(expected.originalIds) ||
+        JSON.stringify(history.activePlan) !== expected.planBasis ||
+        JSON.stringify(savedHome) !== JSON.stringify(home) ||
+        JSON.stringify(stops) !== JSON.stringify(displayed)) {
+        throw new Error("Saved addresses or Home changed. Refresh and replan again.");
+    }
+    api.point(savedHome, "Home");
+    const assumed = globalThis.FMRAssumedRouteLocation.read(localStorage, history, activeRouteSlot, saved);
+    const assumedStop = assumed && saved.find(stop => stop.id === assumed.stopId);
+    const dayContext = history.dayContext;
+    const enforceHomeBy = globalThis.FMRWorkdayContext?.homeByRestrictionEnabled?.(document) !== false;
+    const serviceByStopId = activeRouteSlot === "google"
+        ? plannerServiceByStopId(history.google, globalThis.FMRWorkItemPlanningRuntime?.projectRoute?.(history.google))
+        : null;
+    return {
+        expected, slot: activeRouteSlot, home: savedHome, stops, dayContext,
+        assumedStop, enforceHomeBy, serviceByStopId,
+        guard: JSON.stringify({
+            expected, home: savedHome, stops, assumed, assumedStop,
+            enforceHomeBy, serviceByStopId,
+        }),
+    };
+}
+
+function replanElement(id) { return document.getElementById(id); }
+
+function renderRemainingReplanDialog(state) {
+    const ready = Boolean(state?.result);
+    replanElement("replanGps").disabled = !state || state.calculating;
+    replanElement("replanHeading").disabled = !state?.context.assumedStop || state.calculating;
+    replanElement("replanHeading").textContent = state?.context.assumedStop
+        ? "Use Heading Here — " + state.context.assumedStop.address : "Use Heading Here (not set)";
+    replanElement("replanApply").disabled = !ready || state.calculating;
+    replanElement("replanPreview").hidden = !ready;
+    replanElement("replanStatus").textContent = state?.message || "";
+    replanElement("replanPreview").textContent = "";
+    if (ready) {
+        replanElement("replanOriginSummary").textContent = "Start: " + state.origin.label + " • End: Home";
+        const list = replanElement("replanPreview");
+        for (const id of state.result.orderedIds) {
+            const li = document.createElement("li");
+            li.textContent = state.context.stops.find(stop => stop.id === id).address;
+            list.appendChild(li);
+        }
+    } else {
+        replanElement("replanOriginSummary").textContent = "";
+    }
+}
+
+function beginRemainingReplan() {
+    if (pendingRemainingReplan) return;
+    const dialog = replanElement("remainingReplanDialog");
+    try {
+        const context = remainingReplanContext();
+        pendingRemainingReplan = {
+            context, calculating: false, result: null, origin: null,
+            message: (context.slot === "basic" ? "Basic" : "Google") +
+                " Route — " + context.stops.length + " remaining stops. Choose your starting location.",
+        };
+        renderRemainingReplanDialog(pendingRemainingReplan);
+        dialog.showModal();
+    } catch (error) {
+        pendingRemainingReplan = null;
+        els.routeStatus.textContent = error?.message || "Could not start replanning.";
+    }
+}
+
+function closeRemainingReplan() {
+    pendingRemainingReplan = null;
+    const dialog = replanElement("remainingReplanDialog");
+    if (dialog?.open) dialog.close();
+}
+
+async function calculateRemainingReplan(source) {
+    const state = pendingRemainingReplan;
+    if (!state || state.calculating) return;
+    state.calculating = true;
+    state.result = null;
+    state.origin = null;
+    state.message = source === "gps" ? "Getting your location…" : "Preparing assumed location…";
+    renderRemainingReplanDialog(state);
+    try {
+        const api = globalThis.FMRRemainingReplan;
+        const origin = source === "gps"
+            ? await api.requestGps(globalThis.navigator?.geolocation)
+            : api.headingOrigin(state.context.assumedStop);
+        if (pendingRemainingReplan !== state) return;
+        const current = remainingReplanContext();
+        if (current.guard !== state.context.guard) {
+            throw new Error("The route changed. Cancel and reopen replanning.");
+        }
+        state.message = "Calculating remaining stops…";
+        renderRemainingReplanDialog(state);
+        const result = await api.calculate(state.context, origin, calculateRemainingGoogle);
+        if (pendingRemainingReplan !== state) return;
+        if (remainingReplanContext().guard !== state.context.guard) {
+            throw new Error("The route changed during calculation. Cancel and replan again.");
+        }
+        state.origin = origin;
+        state.result = result;
+        state.message = result.summary;
+    } catch (error) {
+        state.message = error?.message || "Replan failed. Existing route kept.";
+    } finally {
+        if (pendingRemainingReplan === state) {
+            state.calculating = false;
+            renderRemainingReplanDialog(state);
+        }
+    }
+}
+
+function applyRemainingReplan() {
+    const state = pendingRemainingReplan;
+    if (!state?.result || state.calculating) return false;
+    try {
+        const current = remainingReplanContext();
+        if (current.guard !== state.context.guard) {
+            throw new Error("The route, starting address or work times changed. Cancel and replan again.");
+        }
+        const written = globalThis.FMRRouteHistory.commitRemainingReplan(
+            localStorage, state.context.expected, state.result.orderedIds, savedJobIds(),
+        );
+        routeHistory = written;
+        routeIds = written[activeRouteSlot]?.routeIds.slice() || [];
+        appliedReplanOrigin = {
+            basis: globalThis.FMRRemainingReplan.mapBasis(written, activeRouteSlot, home, selectedRouteJobs()),
+            origin: state.origin,
+        };
+    } catch (error) {
+        state.result = null;
+        state.message = error?.message || "The proposed route could not be applied.";
+        renderRemainingReplanDialog(state);
+        return false;
+    }
+    closeRemainingReplan();
+    try {
+        renderAll();
+        els.routeStatus.textContent = "Remaining route applied. " + routeIds.length +
+            " stops kept. " + state.result.summary + " Previous saved arrival estimates cleared.";
+    } catch {
+        els.routeStatus.textContent = "Route saved. Reload FNR to refresh the route display.";
+    }
+    return true;
+}
+
+replanElement("replanRemaining")?.addEventListener("click", beginRemainingReplan);
+replanElement("replanGps")?.addEventListener("click", () => void calculateRemainingReplan("gps"));
+replanElement("replanHeading")?.addEventListener("click", () => void calculateRemainingReplan("heading"));
+replanElement("replanApply")?.addEventListener("click", applyRemainingReplan);
+replanElement("replanCancel")?.addEventListener("click", closeRemainingReplan);
+replanElement("remainingReplanDialog")?.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeRemainingReplan();
+});
+replanElement("remainingReplanDialog")?.addEventListener("close", () => {
+    if (!replanElement("remainingReplanDialog").open) pendingRemainingReplan = null;
+});
+
 // Heading Here is a device-local assumption, not GPS, job completion or navigation.
 function renderAssumedRouteLocationStatus() {
     const node = els.assumedRouteLocationStatus;
@@ -4197,7 +4403,7 @@ function renderPlannerRouteCards(model) {
     }
     const start = document.createElement("li");
     start.className = "plannerEndpoint";
-    start.textContent = `Start — ${home.address}`;
+    start.textContent = `Start — ${currentReplanMapOrigin()?.label || home.address}`;
     list.appendChild(start);
     if (!model.stopCards.length) {
         const li = document.createElement("li");
@@ -4277,6 +4483,7 @@ renderRouteList = function plannerAwareRenderRouteList() {
     renderRouteOptimizationStatus();
     renderRoutePaySummary();
     renderGoogleMapsActions();
+    renderRemainingReplanControl();
     if (els.completeAndNavigateNext) {
         els.completeAndNavigateNext.disabled = !home || routeIds.length === 0;
     }

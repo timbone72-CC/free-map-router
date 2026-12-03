@@ -130,16 +130,17 @@
     }
 
     function buildGoogleMapsDirectionsUrlFromPoints(points) {
+        const currentLocation = points[0]?.currentLocation === true;
         const routePoints = points.map(routePoint);
-        if (routePoints.some((point) => !point)) return "";
+        if (routePoints.some((point, index) => !point && !(index === 0 && currentLocation))) return "";
 
-        const origin = encodeURIComponent(routePoints[0]);
+        const origin = currentLocation ? "" : `&origin=${encodeURIComponent(routePoints[0])}`;
         const destination = encodeURIComponent(
             routePoints[routePoints.length - 1],
         );
         let url =
             "https://www.google.com/maps/dir/?api=1" +
-            `&origin=${origin}&destination=${destination}`;
+            `${origin}&destination=${destination}`;
 
         if (routePoints.length > 2) {
             const waypoints = routePoints
@@ -178,7 +179,7 @@
         const maxLegsPerSection = waypointLimit + 1;
         const points = [origin, ...selectedStops, home];
 
-        if (points.some((point) => !routePoint(point))) return [];
+        if (points.some((point, index) => !routePoint(point) && !(index === 0 && point?.currentLocation === true))) return [];
 
         const totalLegs = points.length - 1;
         const sectionCount = Math.ceil(totalLegs / maxLegsPerSection);

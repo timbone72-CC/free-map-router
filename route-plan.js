@@ -242,6 +242,7 @@
         return {
             routeIds,
             sourceUpdatedAt,
+            ...(routeIds.length && value.fieldStart === true ? { fieldStart: true } : {}),
             optimizationStatus:
                 routeIds.length === 0
                     ? "not_optimized"
@@ -264,7 +265,7 @@
                 value.gigManagedStopIds,
                 "Gig-managed stop ID",
             ).filter((stopId) => routeIds.includes(stopId)),
-            schedule: options.allowSchedule === true
+            schedule: options.allowSchedule === true && value.fieldStart !== true
                 ? copiedSchedule(value.schedule, routeIds)
                 : null,
         };
