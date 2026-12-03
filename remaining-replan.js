@@ -72,7 +72,7 @@
         return origins.filter(origin => {
             const address = normalize(origin.label.replace("Assumed start — ", ""));
             const words = address.split(/\s+/);
-            return terms.every(term => words.some(word => word.startsWith(term)));
+            return terms.every(term => words.some(word => word.includes(term)));
         });
     }
 
