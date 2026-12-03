@@ -248,14 +248,15 @@
     }
     // Reuse authorized startup, connection and foreground events, including
     // focus, page navigation and one bounded visible-document refresh timer.
-    function attachLifecycle({queue,connection,document,window,pageMenu,periodic,onError=()=>{}}={}) {
+    function attachLifecycle({queue,connection,document,window,pageMenu,periodic,clock=Date.now,onError=()=>{}}={}) {
         if(typeof queue?.resume!=="function" || typeof connection?.subscribe!=="function" ||
             typeof connection?.isConnected!=="function" || !document?.addEventListener) throw fail("SYNC_CONFIGURATION_INVALID");
         let disposed=false,pending=false,periodicPending=false,followup=false;
+        let lastStart=null;
         const resume=(run=()=>queue.resume(),isPeriodic=false)=>{
             if(disposed||!connection.isConnected())return;
             if(pending){if(!isPeriodic&&periodicPending)followup=true;return;}
-            pending=true;periodicPending=isPeriodic;
+            pending=true;periodicPending=isPeriodic;lastStart=clock();
             Promise.resolve().then(()=>{if(!disposed&&connection.isConnected())return run();})
                 .catch(e=>{try{onError(e);}catch{}}).finally(()=>{
                     pending=false;periodicPending=false;
@@ -263,7 +264,12 @@
                 });
         };
         const unsubscribe=connection.subscribe(connected=>{if(connected) resume();});
-        const visible=()=>{if(document.visibilityState==="visible") resume();};
+        const visible=()=>{
+            if(document.visibilityState!=="visible")return;
+            const elapsed=lastStart===null?Infinity:clock()-lastStart;
+            if(!pending&&elapsed>=0&&elapsed<10000)return;
+            resume();
+        };
         document.addEventListener("visibilitychange",visible);
         window?.addEventListener("focus",visible);
         pageMenu?.addEventListener("change",visible);

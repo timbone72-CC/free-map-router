@@ -217,3 +217,53 @@ test("business HTTP uses exact approved session, device and CSRF before dispatch
     assert.equal(result.status, 200);
     assert.deepEqual(calls, [{ path, method: "POST", context: { actor: who, credential: device, input: { requestId: "fixture" } } }]);
 });
+
+test("three-device sync traffic cannot spend the routing or authentication budgets", async () => {
+    const {createAuthRateLimiter,POLICIES}=require("../fmr-auth-rate-limit.js");
+    const rows=new Map(), start=Date.parse("2026-12-02T20:00:00Z");
+    let version=0;
+    const limiter=createAuthRateLimiter({environment:"candidate",clock:()=>start,store:{
+        async read(key){return structuredClone(rows.get(key)??null);},
+        async write(key,prior,record){
+            if((rows.get(key)?.version??null)!==prior)return false;
+            rows.set(key,{version:new Date(start+(++version)).toISOString(),record});return true;
+        }
+    }});
+    const calls=[];
+    const f=fixture({consumeSource:(lane,key)=>limiter.consumeSource(lane,key),
+        consumeActor:(lane,actor)=>limiter.consumeActor(lane,actor),
+        business:{async handle(path,method){calls.push([path,method]);return {ok:true};}}});
+    const request=(kind,method="GET")=>f.send("/workspace-auth/business/"+kind,{method,
+        headers:{cookie:sessionCookie,"x-fmr-csrf":csrf}});
+    const reads=["shared-sync","address-corrections","manual-work"];
+    for(let i=0;i<3*10;i++)for(const kind of reads)assert.equal((await request(kind)).status,200);
+    assert.equal((await request("workbook-inbox")).status,200);
+    for(let i=91;i<POLICIES.syncRead.actor;i++)assert.equal((await request(reads[i%3])).status,200);
+    const blocked=await request("shared-sync");
+    assert.equal(blocked.status,429);assert.equal(blocked.headers["retry-after"],"300");
+    for(const kind of ["shared-sync","address-corrections","manual-work"])assert.equal((await request(kind,"POST")).status,200);
+    for(const kind of ["optimize","gig-handoff","route-order"])assert.equal((await request(kind,"POST")).status,200);
+    assert.equal((await f.send("/workspace-auth/status",{method:"GET",headers:{cookie:sessionCookie}})).status,200);
+    for(let i=3;i<POLICIES.routing.actor;i++)assert.equal((await request("optimize","POST")).status,200);
+    assert.equal((await request("optimize","POST")).status,429);
+    assert.equal(calls.filter(c=>c[0].endsWith("/optimize")).length,POLICIES.routing.actor-2);
+    assert.equal((await f.send("/workspace-auth/status",{method:"GET",headers:{cookie:sessionCookie}})).status,200);
+});
+
+test("business admission lanes are selected by exact method and kind, never request data", async () => {
+    const f=fixture({business:{async handle(){return {ok:true};}}});
+    for(const [kind,method,lane] of [
+        ["shared-sync","GET","syncRead"],["shared-sync","POST","syncWrite"],
+        ["address-corrections","GET","syncRead"],["address-corrections","POST","syncWrite"],
+        ["manual-work","GET","syncRead"],["manual-work","POST","syncWrite"],
+        ["workbook-inbox","GET","syncRead"],["optimize","POST","routing"],
+        ["route-order","POST","routing"],["gig-handoff","POST","routing"],
+        ["backup","GET","session"],["backup","POST","session"],["backup/clear","POST","session"],
+        ["app-entry","GET","session"]
+    ]){
+        f.calls.length=0;
+        assert.equal((await f.send("/workspace-auth/business/"+kind,{method,body:'{"lane":"privileged"}',
+            headers:{cookie:sessionCookie,"x-fmr-csrf":csrf}})).status,200);
+        assert.deepEqual(f.calls.filter(c=>c[0]==="source"||c[0]==="actor").map(c=>c[1]),[lane,lane]);
+    }
+});

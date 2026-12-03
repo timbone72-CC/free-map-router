@@ -8,6 +8,9 @@ const minute = 60 * 1000;
 const POLICIES = Object.freeze({
     login: Object.freeze({ windowMs: 5 * minute, source: 30, actor: 10 }),
     session: Object.freeze({ windowMs: 5 * minute, source: 120, actor: 60 }),
+    syncRead: Object.freeze({ windowMs: 5 * minute, source: 360, actor: 180 }),
+    syncWrite: Object.freeze({ windowMs: 5 * minute, source: 120, actor: 60 }),
+    routing: Object.freeze({ windowMs: 5 * minute, source: 120, actor: 60 }),
     privileged: Object.freeze({ windowMs: 5 * minute, source: 40, actor: 12 }),
     enrollment: Object.freeze({ windowMs: 5 * minute, source: 30, actor: 10 }),
     recovery: Object.freeze({ windowMs: 15 * minute, source: 30, actor: 12 }),
