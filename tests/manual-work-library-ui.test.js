@@ -66,7 +66,7 @@ test("Delete Gig and Build Route removal do not delete the permanent property", 
         /Delete this \$\{gig\.source\} manual gig\? The saved address and Manual Work Library property will be kept\./,
     );
     assert.match(manualGigSource, /setPropertyArchived\(/);
-    assert.match(manualGigSource, /Archive the property first/);
+    assert.doesNotMatch(manualGigSource, /Archive the property first/);
     assert.doesNotMatch(manualGigSource, /Delete Gig[\s\S]{0,500}setPropertyArchived/);
 });
 

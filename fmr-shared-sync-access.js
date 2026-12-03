@@ -42,7 +42,7 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
             const removal = write && operation?.changes?.some(c => ["delete","readd"].includes(c.kind));
             if (write && (!verifyOperation || !revalidateSession ||
                 !Array.isArray(operation?.changes) ||
-                (removal && (!allowRemoval || operation.changes.length!==1)) ||
+                (removal && (!allowRemoval || (operation.changes.length!==1 && !operation.changes.every(c=>c.kind==="delete")))) ||
                 verifyOperation(operation) !== true)) throw deny();
             const intent = removal ? "delete" : action;
             expiry();

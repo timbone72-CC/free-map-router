@@ -207,3 +207,20 @@ test("discarding an entire local plan preserves the newest pending workbook expo
     assert.equal(workbookRouteRelation(next,before.pending.sourceUpdatedAt),"same");
     assert.equal(workbookRouteRelation(next,"2026-08-22T14:00:00.000Z"),"newer");
 });
+
+
+test("selected stop removal preserves unrelated route work, pending route, and revisions",()=>{
+    const {removeSelectedStops}=require("../route-work-clear.js");
+    const before=normalizeRouteHistory(mixedHistory(),validIds),serialized=JSON.stringify(before);
+    const after=removeSelectedStops(before,["ade"],"2026-12-03T19:00:00.000Z");
+    assert.equal(JSON.stringify(before),serialized);
+    assert.deepEqual(after.google.routeIds,["gig","shared","manual"]);
+    assert.deepEqual(after.basic.routeIds,["manual","shared","gig"]);
+    assert.deepEqual(after.google.orderIdsByStopId,{shared:["ADE-2"]});
+    assert.deepEqual(after.google.gigIdsByStopId,before.google.gigIdsByStopId);
+    assert.deepEqual(after.pending,before.pending);
+    assert.equal(after.google.optimizationStatus,"manually_changed");
+    assert.equal(after.activePlan.revision,before.activePlan.revision+1);
+    assert.ok(after.activePlan.workItems.every(w=>w.stopId!=="ade"));
+    assert.ok(after.activePlan.workItems.some(w=>w.workItemId==="ADE-2"));
+});

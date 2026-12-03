@@ -127,13 +127,14 @@
         }
         async function beforeDispatch(envelope){
             if(!isRemoval(envelope.operation))return true;
-            return checkRemoval(await baseline(),envelope.operation.changes[0]);
+            const state=await baseline();
+            return envelope.operation.changes.every(c=>checkRemoval(state,c));
         }
         async function applyIntent(envelope){
             const state=await baseline(),r=state.snapshot.record;
             requireOk(envelope.operation.epoch===r.epoch);
             const changes=envelope.operation.changes;
-            if(isRemoval(envelope.operation))return checkRemoval(state,changes[0]);
+            if(isRemoval(envelope.operation))return changes.every(c=>checkRemoval(state,c));
             if(changes.some(c=>c.kind==="private")){
                 requireOk(changes.length===1,"SYNC_OPERATION_INVALID");
                 const c=changes[0];
@@ -231,6 +232,12 @@
                 equal(homeValue(state.applied.home),snapshot.record.ownerPrivate.home.value)&&
                 (pref(snapshot.record).value===null||pref(snapshot.record).value===state.applied.homeByEnabled)&&
                 equal(current,state.applied.stops)&&equal(home,state.applied.home)&&preference===state.applied.homeByEnabled)return true;
+            if(envelope.operation.changes.every(c=>c.kind==="delete")){
+                // Delete intents make no local changes before confirmation.
+                // Adopt only the reviewed shared snapshot on rejection.
+                await projectSnapshot(state,snapshot);
+                return true;
+            }
             for(const c of envelope.operation.changes){
                 if(c.kind==="private"){
                     if(c.field==="homeByEnabled")applied.homeByEnabled=c.value;
@@ -437,19 +444,25 @@
                     proof:{homeByEnabled:state.snapshot.proofs.preferences.homeByEnabled}};
             });
         }
-        function deleteStop(stop){
-            stop=clone(stop);
+        function deleteStops(stops){
+            stops=clone(stops);
             return submit((state,pending)=>{
                 requireOk(isConnected()&&pending.length===0,"SYNC_PENDING_REVIEW");
-                const r=state.snapshot.record,serverId=state.mapping[stop.id],remote=r.stops[serverId];
-                requireOk(remote&&equal(state.applied.stops[stop.id],stop)&&
-                    equal(groups(stop),remoteGroups(remote)),"SYNC_LOCAL_CONFLICT");
-                const change={kind:"delete",id:serverId,generation:remote.generation,
-                    baseRecordRevision:Math.max(...FIELDS.map(f=>remote[f].revision))};
-                checkRemoval(state,change);
-                return {change,proof:{removal:state.snapshot.proofs.removals.deletes[serverId]}};
+                requireOk(Array.isArray(stops)&&stops.length>0&&stops.length<=100&&
+                    new Set(stops.map(s=>s.id)).size===stops.length,"SYNC_OPERATION_INVALID");
+                const r=state.snapshot.record;
+                return stops.map(stop=>{
+                    const serverId=state.mapping[stop.id],remote=r.stops[serverId];
+                    requireOk(remote&&equal(state.applied.stops[stop.id],stop)&&
+                        equal(groups(stop),remoteGroups(remote)),"SYNC_LOCAL_CONFLICT");
+                    const change={kind:"delete",id:serverId,generation:remote.generation,
+                        baseRecordRevision:Math.max(...FIELDS.map(f=>remote[f].revision))};
+                    checkRemoval(state,change);
+                    return {change,proof:{removal:state.snapshot.proofs.removals.deletes[serverId]}};
+                });
             });
         }
+        function deleteStop(stop){return deleteStops([stop]);}
         function deletedMatch(state,stop){
             const matching=Object.values(state.snapshot.record.tombstones).filter(t=>
                 t.addressKeys.some(k=>keys(stop).includes(k)));
@@ -606,10 +619,16 @@
                 const snapshot=validateSnapshot(await request("sharedSync"),scope);
                 checkProgress(state.snapshot,snapshot);
                 const only=entries.length===1?entries[0]:null;
+                const staleDeletion=Boolean(only&&only.envelope.operation.changes.every(c=>c.kind==="delete")&&
+                    only.envelope.operation.changes.some(c=>{
+                        const row=snapshot.record.stops[c.id];
+                        return !row||row.generation!==c.generation||
+                            Math.max(...FIELDS.map(f=>row[f].revision))!==c.baseRecordRevision;
+                    }));
                 const resolvable=Boolean(only&&only.intentApplied&&!only.receipt&&!only.resolution&&
-                    only.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private"));
+                    (staleDeletion||only.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")));
                 lastReview=resolvable?{operationId:only.envelope.operation.operationId,snapshot}:null;
-                return {resolvable,entries:entries.map(e=>({operationId:e.envelope.operation.operationId,
+                return {resolvable,staleDeletion,entries:entries.map(e=>({operationId:e.envelope.operation.operationId,
                     confirmed:e.receipt!==null,resolving:Boolean(e.resolution),changes:e.envelope.operation.changes.map(c=>{
                         const remote=snapshot.record.stops[c.id];
                         if(c.kind==="edit")return {kind:c.kind,address:remote?.identity.value.address??"Removed address",
@@ -639,7 +658,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,wasDeleted,readdStop,verifyRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

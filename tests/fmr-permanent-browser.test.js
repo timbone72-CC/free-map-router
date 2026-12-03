@@ -212,10 +212,10 @@ test("quiet library checks never upload a local delta or hydrate an absent share
     const clean=libraryOwner(f,library.emptyLibrary(date));
     clean.localStorage.setItem("fmr_manual_work_observed_v1",f.files.manualWork);
     f.files.manualWork=JSON.stringify(local);
-    const deferred=await clean.syncManualWorkLibrary("Synced",{quiet:true});
-    assert.equal(deferred.deferred,true);assert.equal(clean.jobs.length,0);assert.equal(clean.persistCount,0);
-    clean.jobs=[{id:"existing",address:"100 Main St"}];
-    assert.equal((await clean.syncManualWorkLibrary("Synced",{quiet:true})).saved,true);
-    assert.equal(clean.persistCount,1);
+    const refreshed=await clean.syncManualWorkLibrary("Synced",{quiet:true});
+    assert.equal(refreshed.saved,true);assert.equal(clean.jobs.length,0);assert.equal(clean.persistCount,1);
+    assert.equal((await clean.syncManualWorkLibrary("Synced")).saved,true);
+    assert.equal(clean.jobs.length,0);
+    assert.equal(library.readManualWork(clean.localStorage).properties.length,1);
     assert.equal(f.calls.filter(c=>c.options.method==="POST").length,0);
 });

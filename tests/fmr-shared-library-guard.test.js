@@ -51,14 +51,12 @@ function fixture(){
     const record=()=>JSON.parse(files.shared.contents);
     const save=changes=>storage.save(auth,{schemaVersion:1,epoch:record().epoch,operationId:randomUUID(),baseRevision:record().revision,changes});
     const saveLibrary=record=>writer.manualWork("token",{expectedDigest:hash(files.library.contents),record});
-    return {lib,save,saveLibrary,record,guard,reservations,writes:()=>writes,pause:fn=>{hold=fn;}};
+    return {lib,save,saveLibrary,record,guard,reservations,libraryRecord:()=>JSON.parse(files.library.contents),writes:()=>writes,pause:fn=>{hold=fn;}};
 }
-test("real governed writers share a reservation and protect active library properties across removal and re-add",async()=>{
+test("governed writers preserve recurring library independently of saved address deletion and re-add",async()=>{
     const f=fixture();
     const id=(await f.save([{kind:"create",localId:"local",...fields}])).receipt.idRemap.local;
     const del=()=>({kind:"delete",id,generation:1,baseRecordRevision:1});
-    await assert.rejects(f.save([del()]),{code:"PROTECTED_REFERENCE"});
-    assert.equal(f.writes(),1);
     const archived=setPropertyArchived(f.lib,"prop-1",true,new Date(now.getTime()+1000));
     let entered,release;
     const waiting=new Promise(r=>{entered=r;});
@@ -67,12 +65,33 @@ test("real governed writers share a reservation and protect active library prope
     assert.deepEqual(await f.guard.store.read("sharedSync"),await f.reservations.read("manualWork"));
     await assert.rejects(f.save([del()]));
     release();await pending;f.pause(null);
-    await f.save([del()]);
     const reactivated=setPropertyArchived(archived,"prop-1",false,new Date(now.getTime()+2000));
-    await assert.rejects(f.saveLibrary(reactivated),{code:"PROTECTED_REFERENCE"});
-    assert.ok(f.record().tombstones[id+":1"]);
-    await f.save([{kind:"readd",id,generation:1,deletedRevision:f.record().tombstones[id+":1"].deletedRevision,...fields}]);
     await f.saveLibrary(reactivated);
+    await f.save([del()]);
+    assert.ok(f.record().tombstones[id+":1"]);
+    assert.equal(f.record().stops[id],undefined);
+    // Active library properties are valid while the saved stop is absent.
+    const updated=setPropertyArchived(reactivated,"prop-1",false,new Date(now.getTime()+2500));
+    const result=await f.saveLibrary(updated);
+    assert.ok(!JSON.parse(result.contents).properties[0].archived);
+    await f.save([{kind:"readd",id,generation:1,deletedRevision:f.record().tombstones[id+":1"].deletedRevision,...fields}]);
     assert.equal(f.record().stops[id].generation,2);
+    assert.equal((await f.reservations.read("manualWork")).pending,null);
+});
+
+test("governed storage deletes thirty distinct exact records in one verified write without modifying the active library",async()=>{
+    const f=fixture();
+    const created=await f.save(Array.from({length:30},(_,i)=>({
+        kind:"create",localId:"test-"+i,...fields,
+        identity:{address:i===0?address:(i+1)+" Example St",addressAliases:[]}
+    })));
+    const ids=Object.values(created.receipt.idRemap);
+    const before=f.libraryRecord();
+    const changes=ids.map(id=>({kind:"delete",id,generation:1,baseRecordRevision:1}));
+    await f.save(changes);
+    assert.equal(f.writes(),2);
+    assert.equal(Object.keys(f.record().stops).length,0);
+    assert.equal(Object.keys(f.record().tombstones).length,30);
+    assert.deepEqual(f.libraryRecord(),before);
     assert.equal((await f.reservations.read("manualWork")).pending,null);
 });
