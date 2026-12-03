@@ -98,15 +98,40 @@
         return { ...result, cached: false };
     }
 
+    function propertyMatch(address, result) {
+        const number = /^\s*(\d+[a-z]?(?:-\d+[a-z]?)?)\s/i.exec(address)?.[1];
+        const rank = result?.rank;
+        const confidence = value => typeof value === "number" && Number.isFinite(value) && value >= 0.95 && value <= 1;
+        const optionalConfidence = value => value == null || confidence(value);
+        return Boolean(number && result?.country_code === "us" &&
+            result.result_type === "building" &&
+            String(result.housenumber || "").toLowerCase() === number.toLowerCase() &&
+            rank?.match_type === "full_match" && confidence(rank.confidence) &&
+            optionalConfidence(rank.confidence_building_level) &&
+            optionalConfidence(rank.confidence_street_level) &&
+            optionalConfidence(rank.confidence_city_level) &&
+            result.lat != null && result.lat !== "" && result.lon != null && result.lon !== "" &&
+            Number.isFinite(Number(result.lat)) && Math.abs(Number(result.lat)) <= 90 &&
+            Number.isFinite(Number(result.lon)) && Math.abs(Number(result.lon)) <= 180);
+    }
+
+    function pinLookupError(message, code) {
+        const error = new Error(message);
+        error.code = code;
+        return error;
+    }
+
     async function findAddressWithGeoapify(address, apiKey, options = {}) {
         const key = addressKey(address);
         const cleanApiKey = (apiKey || "").trim();
+        const strict = options.requirePropertyMatch === true;
         if (!key) throw new Error("Enter an address first.");
         if (!cleanApiKey) throw new Error("Save the Geoapify key in Settings.");
 
         const storage = options.storage;
         const cache = readCache(storage);
-        if (cache[key]) {
+        // Legacy cached coordinates do not retain the provider's match evidence.
+        if (!strict && cache[key]) {
             return { ...cache[key], cached: true };
         }
 
@@ -133,15 +158,23 @@
         url.searchParams.set("limit", "1");
         url.searchParams.set("apiKey", cleanApiKey);
 
-        const response = await fetchFn(url.toString(), {
-            headers: { Accept: "application/json" },
-        });
-        if (!response.ok) {
-            throw new Error("Geoapify could not process the address.");
+        let response, data;
+        try {
+            response = await fetchFn(url.toString(), {
+                headers: { Accept: "application/json" },
+                ...(strict && typeof globalThis.AbortSignal?.timeout === "function"
+                    ? {signal: globalThis.AbortSignal.timeout(15000)} : {}),
+            });
+            if (!response.ok) throw new Error("Geoapify could not process the address.");
+            data = await response.json();
+        } catch (error) {
+            if (strict) throw pinLookupError("Address lookup unavailable. Try again later.", "PIN_LOOKUP_UNAVAILABLE");
+            throw error;
         }
-
-        const data = await response.json();
         const first = Array.isArray(data?.results) ? data.results[0] : null;
+        if (strict && !propertyMatch(address, first)) {
+            throw pinLookupError("No high-confidence property match.", "PIN_REVIEW");
+        }
         const latitude = Number(first?.lat);
         const longitude = Number(first?.lon);
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {

@@ -134,3 +134,27 @@ test("Geoapify lookup requires a saved key", async () => {
 test("Geoapify requests stay below the free rate limit", () => {
     assert.equal(GEOAPIFY_MIN_REQUEST_INTERVAL_MS, 250);
 });
+
+test("bulk lookup checks fresh property-level evidence instead of trusting legacy cache", async () => {
+    const address="400 N 6th St, Weatherford, OK 73096";
+    const storage=memoryStorage();
+    storage.setItem(CACHE_KEY,JSON.stringify({[address.toLowerCase()]:{latitude:1,longitude:2}}));
+    const property={lat:35.5262,lon:-98.7076,formatted:address,housenumber:"400",
+        country_code:"us",result_type:"building",rank:{confidence:1,match_type:"full_match",confidence_building_level:1}};
+    let requests=0;
+    const lookup=result=>findAddressWithGeoapify(address,"test-key",{storage,requirePropertyMatch:true,
+        waitFn:async()=>{},fetchFn:async()=>{requests++;return {ok:true,json:async()=>({results:result?[result]:[]})};}});
+    const found=await lookup(property);
+    assert.equal(found.latitude,property.lat);
+    assert.equal(found.cached,false);
+    assert.equal(requests,1);
+    for(const rejected of [
+        null,{...property,result_type:"street"},{...property,housenumber:"401"},
+        {...property,country_code:"ca"},{...property,rank:{confidence:.8,match_type:"full_match"}},
+        {...property,rank:{confidence:1,match_type:"match_by_street"}},
+        {...property,rank:{confidence:1,match_type:"full_match",confidence_building_level:.5}},
+        {...property,rank:null},{...property,lat:null},{...property,lon:181},
+    ]) await assert.rejects(lookup(rejected),{code:"PIN_REVIEW"});
+    await assert.rejects(findAddressWithGeoapify(address,"test-key",{requirePropertyMatch:true,
+        waitFn:async()=>{},fetchFn:async()=>({ok:false,status:429})}),{code:"PIN_LOOKUP_UNAVAILABLE"});
+});
