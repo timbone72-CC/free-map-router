@@ -23,6 +23,8 @@
         const ROUTE_HISTORY_CHANGED_EVENT = "fmr:route-history-changed";
         const DAY_CONTEXT_REPLACE = Symbol("fmr-day-context-replace");
         const RESTORE_REPLACE = Symbol("fmr-route-history-restore-replace");
+        const DISCARD_GOOGLE_SCHEDULE = Symbol("fmr-route-history-discard-google-schedule");
+        const EXPECTED_REPLAN_BASIS = Symbol("fmr-route-history-expected-replan-basis");
         const COMPAT_INPUT = Symbol("fmr-route-history-compat-input");
         const OPTIMIZATION_STATUSES = new Set([
             "not_optimized",
@@ -1216,6 +1218,8 @@
                 history?.[DAY_CONTEXT_REPLACE],
             );
             const restoreReplacement = Boolean(history?.[RESTORE_REPLACE]);
+            const discardGoogleSchedule = Boolean(history?.[DISCARD_GOOGLE_SCHEDULE]);
+            const expectedReplanBasis = history?.[EXPECTED_REPLAN_BASIS];
             let normalized = normalizeRouteHistory(history, validIds);
             let stored = null;
 
@@ -1229,6 +1233,18 @@
                 }
             } catch {
                 stored = null;
+            }
+
+            if (expectedReplanBasis !== undefined) {
+                if (!stored?.activePlan || JSON.stringify(stored.activePlan) !== expectedReplanBasis) {
+                    throw new Error("The active Route Plan changed before saving. Nothing was changed.");
+                }
+                // Replanning does not own the pending workbook inbox. Preserve
+                // the latest persisted value even if only the inbox changed.
+                normalized = attachCompatibility({
+                    activePlan: normalized.activePlan,
+                    pending: stored.pending,
+                });
             }
 
             if (
@@ -1288,6 +1304,7 @@
 
             if (
                 !restoreReplacement &&
+                !discardGoogleSchedule &&
                 !normalized.google?.schedule &&
                 canPreserveStoredGoogleSchedule(normalized, stored)
             ) {
@@ -1981,6 +1998,98 @@
             );
         }
 
+        // Capture the exact active slot without changing selection, work, or storage.
+        function prepareRemainingReplan(storage, slot, validIds = null) {
+            if (slot !== "google" && slot !== "basic") {
+                throw new Error("Choose Basic or Google Route before replanning.");
+            }
+            const current = readRouteHistory(storage, validIds);
+            const plan = current.activePlan;
+            const day = activeDay(plan);
+            const snapshot = day?.[slot];
+            if (!plan || !snapshot?.routeIds.length) {
+                throw new Error("There are no remaining stops on the selected route.");
+            }
+            // Fail closed if any saved address disappeared. Reading with a
+            // filtered ID set must not quietly turn missing work into a subset.
+            const unfiltered = readRouteHistory(storage);
+            if (!samePlanContent(plan, unfiltered.activePlan)) {
+                throw new Error("A saved route address is missing. Reload before replanning.");
+            }
+            return {
+                planId: plan.planId,
+                planRevision: plan.revision,
+                dayId: day.dayId,
+                dayRevision: day.revision,
+                slot,
+                originalIds: snapshot.routeIds.slice(),
+                // Exact plan basis protects even same-revision replacement/restore.
+                planBasis: JSON.stringify(plan),
+            };
+        }
+
+        function commitRemainingReplan(storage, expected, orderedIds, validIds = null) {
+            if (typeof storage?.getItem !== "function" ||
+                typeof storage?.setItem !== "function") {
+                throw new Error("Route storage is unavailable. Nothing was changed.");
+            }
+            const currentBasis = prepareRemainingReplan(storage, expected?.slot, validIds);
+            if (
+                currentBasis.planId !== expected.planId ||
+                currentBasis.planRevision !== expected.planRevision ||
+                currentBasis.dayId !== expected.dayId ||
+                currentBasis.dayRevision !== expected.dayRevision ||
+                currentBasis.planBasis !== expected.planBasis ||
+                !sameIds(currentBasis.originalIds, expected.originalIds)
+            ) {
+                throw new Error("The active Route Plan changed during replanning. Nothing was changed.");
+            }
+            const originalIds = new Set(currentBasis.originalIds);
+            if (!Array.isArray(orderedIds) ||
+                orderedIds.length !== originalIds.size ||
+                new Set(orderedIds).size !== originalIds.size ||
+                orderedIds.some(id => !originalIds.has(id))) {
+                throw new Error("The proposed route must contain every remaining stop exactly once. Nothing was changed.");
+            }
+            const current = readRouteHistory(storage, validIds);
+            if (!current.activePlan || JSON.stringify(current.activePlan) !== expected.planBasis) {
+                throw new Error("The active Route Plan changed during replanning. Nothing was changed.");
+            }
+            const day = activeDay(current.activePlan);
+            const slot = currentBasis.slot;
+            // No membership enrichment/reassignment: only this snapshot order
+            // and its optimization confidence may change.
+            const now = nextTimestamp();
+            const nextDay = {
+                ...day,
+                revision: day.revision + 1,
+                updatedAt: now,
+                [slot]: {
+                    ...day[slot],
+                    routeIds: orderedIds.slice(),
+                    optimizationStatus: slot === "google" ? "google_optimized" : "basic_optimized",
+                    schedule: null,
+                },
+            };
+            const next = attachCompatibility({
+                activePlan: normalizeRoutePlan({
+                    ...current.activePlan,
+                    revision: current.activePlan.revision + 1,
+                    updatedAt: now,
+                    days: current.activePlan.days.map(item =>
+                        item.dayId === day.dayId ? nextDay : item),
+                }),
+                pending: current.pending,
+            });
+            // An equal-order Google replan still invalidates the old Home-based
+            // schedule. Do not allow the generic writer to restore it.
+            if (slot === "google") {
+                Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
+            }
+            Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: expected.planBasis });
+            return writeRouteHistory(storage, next, validIds);
+        }
+
         function commitGoogleInsertion(
             storage,
             {
@@ -2192,6 +2301,8 @@
             ROUTE_HISTORY_VERSION,
             canInsertSavedStop,
             commitGoogleInsertion,
+            commitRemainingReplan,
+            prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,
             localDateTimeExists,
