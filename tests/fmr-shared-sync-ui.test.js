@@ -59,12 +59,12 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.5":file==="fmr-shared-sync-queue.js"?"?v=1.0.4":"?v=1.0.2");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.6":file==="fmr-shared-sync-queue.js"?"?v=1.0.4":"?v=1.0.3");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.9","manual-gigs.js?v=2.1.14"]){
+    for(const ref of ["app.js?v=3.36.11","manual-gigs.js?v=2.1.16"]){
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};

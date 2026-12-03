@@ -1241,6 +1241,27 @@
         return stored;
     }
 
+    function verifyIncomingAddressDeletionGigs(entries) {
+        // A busy gig writer must not hold an unrelated address deletion.
+        // If none of the removed addresses has an attached occurrence,
+        // verify that exact empty membership without writing gig storage.
+        // The synchronous projection cannot interleave with a gig write;
+        // any later gig creation must still resolve a valid saved stop.
+        if (Array.isArray(entries) && entries.length &&
+            new Set(entries.map(entry=>entry.stopId)).size===entries.length &&
+            entries.every(entry=>Array.isArray(entry.gigs)&&entry.gigs.length===0)) {
+            const ids=new Set(entries.map(entry=>entry.stopId));
+            const stored=readGigs(localStorage);
+            if(stored.some(gig=>ids.has(gig.stopId)) ||
+                manualGigs.some(gig=>ids.has(gig.stopId)))
+                throw Error("Attached gigs changed during review. Retry shared deletion sync.");
+            return stored;
+        }
+        if (gigMutationBusy || entries.some(entry=>entry.gigs.some(gig=>gig.id===editingGigId)))
+            throw Error("Finish or cancel the current manual gig edit before applying shared deletions.");
+        return verifyAddressDeletionGigs(entries);
+    }
+
     function removeReviewedAddressGigs(entries) {
         const stored = verifyAddressDeletionGigs(entries);
         const removed = entries.flatMap(entry => entry.gigs);
@@ -1262,6 +1283,7 @@
 
     root.FMRManualGigs = Object.freeze({
         verifyAddressDeletionGigs,
+        verifyIncomingAddressDeletionGigs,
         removeReviewedAddressGigs,
 
         list() {

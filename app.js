@@ -2884,6 +2884,40 @@ function currentProtectedRouteIds(history) {
     }
     return protectedIds;
 }
+function incomingDeletionGigEntries(ids) {
+    const gigs=readGigs(localStorage);
+    return ids.map(stopId=>({stopId,gigs:gigs.filter(gig=>gig.stopId===stopId)}));
+}
+function verifyIncomingDeletionGigs(ids) {
+    const work=globalThis.FMRManualGigs;
+    if(!work||typeof work.verifyIncomingAddressDeletionGigs!=="function"||
+        typeof work.removeReviewedAddressGigs!=="function")
+        throw Error("Manual gig records are not ready for shared deletion sync.");
+    const entries=incomingDeletionGigEntries(ids);
+    work.verifyIncomingAddressDeletionGigs(entries);
+    return entries;
+}
+function applyIncomingDeletionReferences(stops) {
+    const ids=stops.map(stop=>stop.id),removed=new Set(ids);
+    const entries=verifyIncomingDeletionGigs(ids);
+    const before=readRouteHistory(localStorage);
+    const protectedIds=currentProtectedRouteIds(before);
+    if(ids.some(id=>protectedIds.has(id))){
+        const next=globalThis.FMRRouteWorkClear.removeSelectedStops(before,ids);
+        if(JSON.stringify(next)!==JSON.stringify(before))routeHistory=writeRouteHistory(localStorage,next);
+        else routeHistory=before;
+        routeIds=routeIds.filter(id=>!removed.has(id));
+        const remaining=currentProtectedRouteIds(readRouteHistory(localStorage));
+        if(ids.some(id=>remaining.has(id)))
+            throw Error("Shared deletion route references could not be removed.");
+    }
+    if(entries.some(entry=>entry.gigs.length)){
+        const expected=entries.reduce((sum,entry)=>sum+entry.gigs.length,0);
+        if(globalThis.FMRManualGigs.removeReviewedAddressGigs(entries)!==expected)
+            throw Error("Shared deletion gig removal could not be verified.");
+    }
+    return !readGigs(localStorage).some(gig=>removed.has(gig.stopId));
+}
 function clearEntireLocalRoutePlan() {
     if (routeProjectionBusy()) throw Error("Finish the current edit or route operation first.");
     const before=readRouteHistory(localStorage,savedJobIds());
@@ -2983,7 +3017,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             globalThis.FMRWorkdayContext.writeHomeByPreference(localStorage, value);
             return true;
         },
-        canProject({ changedLocalIds, homeChanged, preferenceChanged }) {
+        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
@@ -2994,7 +3028,16 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             }
             const storedHistory=readRouteHistory(localStorage);
             const protectedIds=currentProtectedRouteIds(storedHistory);
-            const affected=changedLocalIds.filter(id=>protectedIds.has(id));
+            const confirmed=new Set(confirmedRemovedIds);
+            if(confirmed.size){
+                try {verifyIncomingDeletionGigs(confirmedRemovedIds);}
+                catch(error){
+                    sharedProjectionBlock={reason:error?.message||"Finish the current manual gig action.",
+                        addresses:[],canClearPlan:false};
+                    return false;
+                }
+            }
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id));
             const routeBlocked=affected.length || ((homeChanged || preferenceChanged) && protectedIds.size);
             if (routeBlocked) {
                 const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
@@ -3015,12 +3058,13 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             }
             return true;
         },
+        applyConfirmedRemovals:applyIncomingDeletionReferences,
         canRemove(stop) {
             if (!globalThis.FMRSharedAddressControls.local.canProject({changedLocalIds:[stop.id],homeChanged:false,preferenceChanged:false})) return false;
             const gigs = readGigs(localStorage);
             return !gigs.some(gig => gig.stopId === stop.id);
         },
-        onProjection({ changedLocalIds, homeChanged, preferenceChanged }) {
+        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] }) {
             if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);
             // Also refresh in-memory state after recovery of an already
             // committed local write; no route/history writes here.
@@ -3032,6 +3076,9 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                 jobs = readStops(localStorage).stops;
                 globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
                 renderJobsList();
+                if(confirmedRemovedIds.length){
+                    renderRouteList();renderRouteChoice();renderNewRouteAvailable();
+                }
                 refreshAddressSuggestions();
             }
         },

@@ -78,9 +78,11 @@ versions of one job route, and opens the selected version in Google Maps.
     app. It does not delete Home, settings, workbook history, Google Doc history,
     or older backup files. In shared mode, explicit address deletion includes
     the reviewed attached local manual gigs and selected route references in
-    one confirmation; never orphan an occurrence. Legacy and incoming shared
-    projection still protect unresolved local work. A saved address may be
-    deleted independently of its Manual
+    one confirmation; never orphan an occurrence. Each approved device applies
+    verified canonical deletions to the exact mapped local addresses and their
+    local gig and route references, without another confirmation. Unrelated
+    work, active edits and unresolved local writes remain protected. A saved
+    address may be deleted independently of its Manual
     Work Library property; no archive is required and recurring work remains.
 13. The app retains exactly two usable route versions: **Google Route** and
     **Basic Route**. Each remains saved in the current browser until replaced or
