@@ -145,6 +145,7 @@
             throw new Error("The manual gig address could not be saved.");
         }
 
+        if(root.FMRSharedAddressControls?.active)return root.FMRSharedAddressControls.ensureLibraryStop(stop);
         await saveLibraryStops([...jobs, stop]);
         return jobs.find((job) => job.id === stop.id) || stop;
     }
@@ -217,12 +218,8 @@
                 }
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const verified = result.record;
-                const restored = restoreLibraryPropertiesToStops(verified, jobs);
-                if (quiet && restored.restoredCount > 0) return {saved:false,deferred:true,restoredCount:0};
-                if (restored.restoredCount > 0) {
-                    if (root.FMRSharedAddressControls?.active) await root.FMRSharedAddressControls.saveStops(restored.stops, jobs);
-                    else writeJobs(restored.stops);
-                }
+                // Synchronizing properties never creates saved addresses.
+                const restored = {restoredCount:0};
                 if (JSON.stringify(manualWorkLibrary) !== baseline ||
                     JSON.stringify(readManualWork(localStorage)) !== storedBaseline) {
                     setManualWorkStatus("Newer library changes remain on this device. Sync Library to review.");
@@ -265,10 +262,7 @@
                 ? parseManualWorkRecord(remoteRaw)
                 : emptyLibrary(new Date(0));
             const merged = mergeManualWorkLibraries(remote, manualWorkLibrary);
-            const restored = restoreLibraryPropertiesToStops(merged, jobs);
-            if (restored.restoredCount > 0) {
-                await saveLibraryStops(restored.stops);
-            }
+            const restored = {restoredCount:0};
             persistManualWork(merged);
             await saveManualWorkToDrive(token, manualWorkLibrary);
             renderManualWorkList();
@@ -722,9 +716,15 @@
         if (state.code === "upcoming") return;
 
         try {
-            const restored = restoreLibraryPropertiesToStops(manualWorkLibrary, jobs);
-            if (restored.restoredCount > 0) await saveLibraryStops(restored.stops);
-            const stop = jobs.find((job) => propertyMatchesStop(property, job));
+            let stop = jobs.find(job=>propertyMatchesStop(property,job));
+            if(!stop){
+                const restored=restoreLibraryPropertiesToStops({...manualWorkLibrary,properties:[property],templates:[]},jobs);
+                const candidate=restored.stops.find(job=>propertyMatchesStop(property,job));
+                if(candidate){
+                    if(root.FMRSharedAddressControls?.active)stop=await root.FMRSharedAddressControls.ensureLibraryStop(candidate);
+                    else{await saveLibraryStops(restored.stops);stop=jobs.find(job=>propertyMatchesStop(property,job));}
+                }
+            }
             if (!stop) {
                 throw new Error("The scheduled property could not be restored as a saved address.");
             }
@@ -808,10 +808,7 @@
             editingSchedulePropertyId = null;
         }
 
-        if (!archived) {
-            const restored = restoreLibraryPropertiesToStops(manualWorkLibrary, jobs);
-            if (restored.restoredCount > 0) await saveLibraryStops(restored.stops);
-        }
+        // Restore means restore the library property, not every saved address.
 
         renderManualWorkList();
         renderHomeDueSummary();
@@ -1075,13 +1072,7 @@
             return;
         }
 
-        const property = activePropertyForStop(job);
-        if (!property) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        alert(
-            "This address is protected by the permanent Manual Work Library. Archive the property first if you really want to remove the saved address. Archiving keeps the Drive copy recoverable.",
-        );
+
     }
 
     function guardSelectionDelete(event) {
@@ -1090,14 +1081,12 @@
         const buttonText = button.textContent.trim();
 
         if (buttonText === "Delete All Addresses") {
-            const activeProperties = manualWorkLibrary.properties.filter(
-                (property) => !property.archived,
-            );
-            if (manualGigs.length > 0 || activeProperties.length > 0) {
+            if(root.FMRSharedAddressControls?.active)return;
+            if (manualGigs.length > 0) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 alert(
-                    "Manual work is protected. Delete gig occurrences and archive active Manual Work Library properties before using Delete All Addresses.",
+                    "Resolve attached manual gigs before using Delete All Addresses.",
                 );
             }
             return;
@@ -1105,16 +1094,12 @@
 
         if (buttonText !== "Delete" || root.FMRSharedAddressControls?.active) return;
         const gigBlocked = routeIds.filter((stopId) => attachedGigCount(stopId) > 0);
-        const propertyBlocked = routeIds.filter((stopId) => {
-            const stop = jobs.find((job) => job.id === stopId);
-            return Boolean(activePropertyForStop(stop));
-        });
-        if (gigBlocked.length === 0 && propertyBlocked.length === 0) return;
+        if(gigBlocked.length===0)return;
 
         event.preventDefault();
         event.stopImmediatePropagation();
         alert(
-            "One or more selected addresses are protected by manual gigs or the permanent Manual Work Library. Delete gig occurrences and archive the property before deleting the saved address.",
+            "One or more selected addresses have attached manual gigs. Resolve those occurrences first.",
         );
     }
 
@@ -1230,79 +1215,7 @@
         }
     }
 
-    // Guided deletion archives only the exact reviewed property rows.
-    // Use the existing governed record writer, not a local-only archive or
-    // an unreviewed full-library synchronization.
-    async function archiveForAddressDeletion(entries, stillReviewed) {
-        if (!root.FMRStartup || !root.FMRSharedAddressControls?.active ||
-            !root.FMRPermanentRecords || manualWorkSyncPromise ||
-            editingGigId !== null || editingSchedulePropertyId !== null ||
-            !Array.isArray(entries) || !entries.length || entries.length > 100 ||
-            typeof stillReviewed !== "function")
-            throw Error("Shared Work Library is not ready for archive review.");
-        const api=root.FMRPermanentRecords;
-        const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-        const observedKey="fmr_manual_work_observed_v1";
-        const reviewed=JSON.parse(JSON.stringify(entries));
-        const local=readManualWork(localStorage);
-        const observedRaw=localStorage.getItem(observedKey);
-        const observed=observedRaw===null?null:parseManualWorkRecord(observedRaw);
-        const rowsEqual=(a,b)=>a&&b&&same(a.properties,b.properties)&&same(a.templates,b.templates);
-        if(!rowsEqual(local,manualWorkLibrary)||!rowsEqual(local,observed))
-            throw Error("Sync the Work Library before archiving selected addresses.");
-        const validate=()=>{
-            if(!stillReviewed()||!rowsEqual(readManualWork(localStorage),local)||
-                !rowsEqual(manualWorkLibrary,local)||localStorage.getItem(observedKey)!==observedRaw||
-                editingGigId!==null||editingSchedulePropertyId!==null)
-                throw Error("Address or Work Library changed during archive review.");
-            const ids=new Set();
-            for(const entry of reviewed){
-                const matches=local.properties.filter(p=>!p.archived&&propertyMatchesStop(p,entry.stop));
-                const templates=local.templates.filter(t=>matches.some(p=>p.propertyId===t.propertyId));
-                if(!matches.length||!same(matches,entry.properties)||!same(templates,entry.templates))
-                    throw Error("Reviewed property or schedule changed.");
-                for(const p of matches){
-                    const stops=jobs.filter(job=>propertyMatchesStop(p,job));
-                    if(ids.has(p.propertyId)||stops.length!==1||stops[0].id!==entry.stop.id||
-                        attachedGigCount(entry.stop.id)>0||readGigs(localStorage).some(g=>g.stopId===entry.stop.id))
-                        throw Error("Property has associated work or ambiguous address identity.");
-                    ids.add(p.propertyId);
-                }
-            }
-            return ids;
-        };
-        const pending=(async()=>{
-            const ids=validate();
-            const remote=await api.read("manualWork",parseManualWorkRecord);
-            validate();
-            if(!rowsEqual(remote.record,local))throw Error("Another device changed the Work Library. Sync and review again.");
-            let target=remote.record;
-            const now=new Date();
-            for(const id of ids)target=setPropertyArchived(target,id,true,now);
-            const delta=api.planDelta("manualWork",remote.record,target,remote.record);
-            if(!delta.changed||delta.record.templates.length||
-                delta.record.properties.length!==ids.size||
-                delta.record.properties.some(p=>!ids.has(p.propertyId)||!p.archived))
-                throw Error("Archive delta was not limited to the approved properties.");
-            validate();
-            const result=await api.save("manualWork",delta.record,remote.digest,parseManualWorkRecord);
-            // No local commit unless all requested changes and preserved rows
-            // are confirmed. The remote write may be uncertain: stop deletion.
-            if(!rowsEqual(result.record,target))throw Error("Shared archive result was not fully confirmed.");
-            validate();
-            persistManualWork(result.record);
-            if(!rowsEqual(readManualWork(localStorage),result.record))throw Error("Archive saved remotely but local verification failed.");
-            localStorage.setItem(observedKey,JSON.stringify(result.record));
-            renderManualWorkList();renderHomeDueSummary();renderJobsList();
-            return {archived:ids.size};
-        })();
-        manualWorkSyncPromise=pending;
-        try{return await pending;}
-        finally{if(manualWorkSyncPromise===pending)manualWorkSyncPromise=null;}
-    }
-
     root.FMRManualGigs = Object.freeze({
-        archiveForAddressDeletion,
         list() {
             return manualGigs.map((gig) => ({ ...gig }));
         },

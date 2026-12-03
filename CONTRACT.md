@@ -77,8 +77,8 @@ versions of one job route, and opens the selected version in Google Maps.
     unprotected saved stops plus Google, Basic, and pending routes from this
     app. It does not delete Home, settings, workbook history, Google Doc history,
     or older backup files. Address deletion must stop rather than orphan a
-    manual gig, and an active Manual Work Library property must be archived
-    before its local saved address can be deleted.
+    manual gig. A saved address may be deleted independently of its Manual
+    Work Library property; no archive is required and recurring work remains.
 13. The app retains exactly two usable route versions: **Google Route** and
     **Basic Route**. Each remains saved in the current browser until replaced or
     cleared under the approved route controls.
@@ -177,9 +177,10 @@ versions of one job route, and opens the selected version in Google Maps.
     Drive storage did not complete.
 22. Manual Work Library synchronization merges records by immutable
     `propertyId` and per-property `updatedAt`; a newer archive/update must not be
-    silently replaced by an older device copy. A non-archived remote property
-    missing from the current browser may be restored as one unselected saved
-    address. Sync never adds it to Google Route or Basic Route.
+    silently replaced by an older device copy. Library synchronization never
+    restores missing saved addresses. Explicitly adding due work or an
+    address can recreate its saved address using the authorized add/re-add
+    path. Sync never adds it to Google Route or Basic Route.
 23. A normal Manual Work Library removal is **Archive**, not permanent delete.
     Archived properties stay in the permanent record and can be restored.
     Permanent hard-delete of Manual Work Library property records is not part of

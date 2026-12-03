@@ -76,11 +76,10 @@ identity, or a script that can affect the Address page.
 - [ ] Refresh preserves saved addresses.
 - [ ] An address with attached manual gigs cannot be deleted until those gigs
       are deleted, so no gig is orphaned.
-- [ ] An active Manual Work Library property is protected from ordinary address
-      deletion until the property is archived.
-- [ ] Archiving a manual property does not delete its saved address by itself;
-      after archive and with no attached gig, normal local address deletion is
-      available if the operator still wants it.
+- [ ] A saved address can be deleted without archiving a matching Work Library
+      property or altering its repeat schedule.
+- [ ] Sync does not recreate a deleted saved address from the Work Library.
+- [ ] Archiving a manual property does not delete its saved address by itself.
 
 ## Manual gig checks
 

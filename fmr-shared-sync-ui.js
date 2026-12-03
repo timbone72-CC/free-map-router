@@ -76,7 +76,7 @@
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume,resumeAfterImport}),corrections);
+            controls.bind(Object.freeze({...controller,resume,resumeAfterImport,resumeAddresses:()=>controller.resume()}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
             async function reviewChanges(){
@@ -116,9 +116,11 @@
                     }
                     if(review.resolvable){
                         const button=doc.createElement("button");button.type="button";button.className="btn btnSmall";
-                        button.textContent="Use shared values";
+                        button.textContent=review.staleDeletion?"Resolve rejected deletion":"Use shared values";
                         button.addEventListener("click",async()=>{
-                            if(!root.confirm("Use the shared values shown above? Your conflicting local edit will be replaced only after the server verifies that its original request was rejected. To keep your edit, note its value and enter it again after the shared version is applied."))return;
+                            if(!root.confirm(review.staleDeletion
+                                ?"Resolve this stale deletion? A confirmed earlier deletion will be kept; a definitively rejected deletion will be canceled. You can select remaining addresses again."
+                                :"Use the shared values shown above? Your conflicting local edit will be replaced only after the server verifies that its original request was rejected. To keep your edit, note its value and enter it again after the shared version is applied."))return;
                             button.disabled=true;
                             try{
                                 await controller.acceptSharedReview(review.entries[0].operationId);

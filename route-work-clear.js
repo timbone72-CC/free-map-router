@@ -198,7 +198,38 @@
         },validIds);
     }
 
+    function removeSelectedStops(history, stopIds, now = new Date().toISOString()) {
+        const before=normalizeRouteHistory(history);
+        const remove=new Set(stopIds);
+        const retained=new Set();
+        for(const snapshot of [before.google,before.basic,before.pending,
+            ...(before.activePlan?.days||[]).flatMap(d=>[d.google,d.basic])])
+            for(const id of snapshot?.routeIds||[])if(!remove.has(id))retained.add(id);
+        for(const item of [...(before.activePlan?.workItems||[]),...(before.activePlan?.standaloneStops||[])])
+            if(!remove.has(item.stopId))retained.add(item.stopId);
+        const next=normalizeRouteHistory(before,retained);
+        const adjust=(old,snapshot)=>{
+            if(!old?.routeIds.some(id=>remove.has(id))||!snapshot)return;
+            snapshot.optimizationStatus=nextOptimizationStatus(old,true,snapshot.routeIds);
+            snapshot.schedule=null;
+        };
+        adjust(before.pending,next.pending);
+        if(next.activePlan){
+            let changed=JSON.stringify(next.activePlan)!==JSON.stringify(before.activePlan);
+            for(const day of next.activePlan.days){
+                const old=before.activePlan.days.find(d=>d.dayId===day.dayId);
+                adjust(old.google,day.google);adjust(old.basic,day.basic);
+                if(JSON.stringify(old)!==JSON.stringify(day)){
+                    day.revision=old.revision+1;day.updatedAt=now;changed=true;
+                }
+            }
+            if(changed){next.activePlan.revision=before.activePlan.revision+1;next.activePlan.updatedAt=now;}
+        }
+        return normalizeRouteHistory(next);
+    }
+
     return Object.freeze({
+        removeSelectedStops,
         clearEntireLocalPlan,
         clearInspectorAdeRouteWork,
         clearManualGigRouteWork,

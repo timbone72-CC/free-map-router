@@ -654,7 +654,10 @@ function clearLocalRouteSelection() {
 }
 
 function deleteAllAddresses() {
-    if (blockSharedAddressDeletion()) return;
+    if (sharedAddressController) {openAddressDeletion(jobs.map(j=>j.id));return;}
+    if (globalThis.FMRDeviceRecovery?.sharedManaged(localStorage)) {
+        alert("Shared synchronization is not ready. Connect before deleting.");return;
+    }
     if (jobs.length === 0) {
         alert("No saved addresses to delete.");
         return;
@@ -729,7 +732,8 @@ function deleteSelectedJobs() {
     renderAll();
 }
 
-const ADDRESS_DELETE_LIMIT = 100;
+const ADDRESS_DELETE_LIMIT = 5000;
+const ADDRESS_DELETE_BATCH = 100;
 let addressCleanupMode = false;
 const addressCleanupSelected = new Set();
 let pendingAddressDeletion = null;
@@ -743,7 +747,7 @@ function updateCleanupControls() {
     const clear = document.getElementById("addressSelectionClear");
     const all = document.getElementById("addressDeleteAll");
     if (clear) clear.textContent = addressCleanupMode ? "Clear Selection" : "Clear Route";
-    if (all) all.hidden = addressCleanupMode;
+    if (all) all.hidden = false;
     const status = document.getElementById("addressCleanupStatus");
     if (status) status.textContent = addressCleanupMode
         ? "Cleanup mode: " + addressCleanupSelected.size + " selected (up to " + ADDRESS_DELETE_LIMIT + "). Route selections are unchanged."
@@ -759,36 +763,40 @@ function toggleAddressCleanupMode() {
 }
 
 function addressDeletionReview(stop) {
-    const library = globalThis.FMRManualWorkLibrary;
-    if (!library) return {kind:"protected",reason:"Work Library unavailable.",properties:[],templates:[]};
-    const record = library.readManualWork(localStorage);
-    const properties = record.properties.filter(p => !p.archived && library.propertyMatchesStop(p,stop));
-    const templates = record.templates.filter(t => properties.some(p=>p.propertyId===t.propertyId));
-    const gigs = readGigs(localStorage).filter(g=>g.stopId===stop.id);
-    const reasons = [];
+    const gigs=readGigs(localStorage).filter(g=>g.stopId===stop.id);
     const history=readRouteHistory(localStorage);
-    if (currentProtectedRouteIds(history).has(stop.id)) {
+    const reasons=[];
+    const routed=currentProtectedRouteIds(history).has(stop.id);
+    if(routed){
         const locations=[];
         if(routeIds.includes(stop.id))locations.push("current route selection");
-        for(const slot of ["google","basic","pending"])
-            if(history[slot]?.routeIds.includes(stop.id))locations.push(slot==="pending"?"pending workbook route":slot+" route");
-        for(const [i,day] of (history.activePlan?.days||[]).entries())
-            if([...(day.google?.routeIds||[]),...(day.basic?.routeIds||[])].includes(stop.id))locations.push("Day "+(i+1));
-        reasons.push("Saved route or Day assignment"+(locations.length?": "+locations.join(", "):"")+". Resolve the route reference first.");
+        const add=(snapshot,label)=>{
+            if(!snapshot?.routeIds.includes(stop.id))return;
+            const orders=snapshot.orderIdsByStopId?.[stop.id]||[];
+            const gigIds=snapshot.gigIdsByStopId?.[stop.id]||[];
+            locations.push(label+" stop "+(snapshot.routeIds.indexOf(stop.id)+1)+
+                (orders.length?" (Order IDs: "+orders.join(", ")+")":"")+
+                (gigIds.length?" (Gig IDs: "+gigIds.join(", ")+")":""));
+        };
+        for(const slot of ["google","basic","pending"])add(history[slot],slot==="pending"?"pending workbook route":slot+" route");
+        for(const [i,day] of (history.activePlan?.days||[]).entries()){
+            add(day.google,"Day "+(i+1)+" Google");add(day.basic,"Day "+(i+1)+" Basic");
+        }
+        for(const item of history.activePlan?.workItems||[])if(item.stopId===stop.id)
+            locations.push("retained "+(item.kind==="gig"?"Gig ID":"Order ID")+" "+item.workItemId);
+        if((history.activePlan?.standaloneStops||[]).some(item=>item.stopId===stop.id))
+            locations.push("retained standalone stop");
+        reasons.push("Exact saved record is in "+(locations.join("; ")||"a saved route or Day")+". Deleting it removes only this record from the local route plan.");
     }
-    if (gigs.length) reasons.push("Manual gigs: " + gigs.map(g=>g.source + (g.workOrderId ? " / " + g.workOrderId : "")).join(", ") + ". Resolve these work occurrences first.");
-    if (properties.some(p=>jobs.filter(j=>library.propertyMatchesStop(p,j)).length!==1))
-        reasons.push("A Work Library property matches multiple saved addresses. Resolve the address identity first.");
-    if (reasons.length) return {kind:"protected",reason:reasons.join(" "),properties,templates};
-    if (properties.length) return {kind:"archive",reason:"Archive the matching Work Library property before deleting. Its history is kept; repeat due work is paused.",properties,templates};
-    return {kind:"ready",reason:"Ready to delete.",properties,templates};
+    if(gigs.length)reasons.push("Manual gigs: "+gigs.map(g=>g.source+(g.workOrderId?" / "+g.workOrderId:"")).join(", ")+". Resolve those work occurrences first.");
+    return {kind:gigs.length?"protected":routed?"route":"ready",reason:reasons.join(" ")||"Ready to delete."};
 }
 
 function currentDeletionReview(row) {
     const stop=jobs.find(j=>j.id===row.stop.id);
     const stored=readStops(localStorage).stops.find(j=>j.id===row.stop.id);
     if (JSON.stringify(stop)!==JSON.stringify(row.stop) || JSON.stringify(stored)!==JSON.stringify(row.stop))
-        return {kind:"protected",reason:"Saved address changed during review. Start a fresh review.",properties:[],templates:[]};
+        return {kind:"protected",reason:"Saved address changed during review. Select it again to delete."};
     return addressDeletionReview(stop);
 }
 
@@ -804,9 +812,11 @@ function openAddressDeletion(ids) {
     if (!unique.length) {alert("Select addresses to delete first.");return;}
     if (unique.length>ADDRESS_DELETE_LIMIT) {alert("Review up to "+ADDRESS_DELETE_LIMIT+" addresses at a time.");return;}
     const rows=unique.map(id=>jobs.find(j=>j.id===id)).filter(Boolean)
-        .map(stop=>({stop:JSON.parse(JSON.stringify(stop)),review:addressDeletionReview(stop),status:"waiting",archived:0}));
+        .map(stop=>({stop:JSON.parse(JSON.stringify(stop)),review:addressDeletionReview(stop),status:"waiting"}));
     if (!rows.length) {alert("Those saved addresses are no longer available.");return;}
-    const state={rows,stage:"summary",running:false,halted:false,selected:new Set(),message:""};
+    const state={rows,stage:"summary",running:false,halted:false,message:"",
+        routeBasis:JSON.stringify(readRouteHistory(localStorage)),
+        routeSelectionBasis:JSON.stringify(routeIds),routeRemoved:0};
     pendingAddressDeletion=state;
     renderAddressDeletion(state);
     deletionElement("addressDeleteDialog").showModal();
@@ -823,144 +833,123 @@ function deletionButton(parent,label,handler,disabled=false) {
     button.type="button";button.className="btn btnSmall";button.textContent=label;
     button.disabled=disabled;button.addEventListener("click",handler);parent.appendChild(button);
 }
-function deletionRow(parent,row,selectable=false,state=null) {
-    const line=document.createElement("div");
-    const title=document.createElement("strong");title.textContent=row.stop.address;line.appendChild(title);
-    const detail=document.createElement("p");detail.className="tiny";
-    detail.textContent=(row.status==="waiting" ? row.review.reason : row.status==="deleted" ? "Deleted" : row.status==="skipped" ? "Skipped — kept" : row.review.reason)
-        + (row.archived ? " Confirmed archived properties: "+row.archived+"." : "");
-    line.appendChild(detail);
-    if (row.status==="waiting" && row.review.properties.length) {
-        for (const p of row.review.properties) {
-            const item=document.createElement("p");item.className="tiny muted";
-            item.textContent="Property: "+p.address+(row.review.templates.some(t=>t.propertyId===p.propertyId&&t.active)?" (repeat schedule paused by archive)":"");
-            line.appendChild(item);
-        }
-    }
-    if (selectable) {
-        const label=document.createElement("label"),input=document.createElement("input");
-        input.type="checkbox";input.checked=state.selected.has(row.stop.id);
-        input.style.cssText="width:auto;flex:none;";
-        input.addEventListener("change",()=>{
-            if(state.running||pendingAddressDeletion!==state)return;
-            if(input.checked)state.selected.add(row.stop.id);else state.selected.delete(row.stop.id);
-            renderAddressDeletion(state);
-        });
-        label.appendChild(input);label.appendChild(document.createTextNode(" Archive and delete"));line.appendChild(label);
-    }
-    parent.appendChild(line);
+function deletionRow(parent,row) {
+    const line=document.createElement("div"),title=document.createElement("strong"),detail=document.createElement("p");
+    title.textContent=row.stop.address;line.appendChild(title);
+    detail.className="tiny";
+    detail.textContent=(row.status==="deleted"?"Deleted":row.status==="skipped"?"Kept — "+row.review.reason:row.review.reason);
+    line.appendChild(detail);parent.appendChild(line);
 }
 function renderAddressDeletion(state) {
-    if (pendingAddressDeletion!==state) return;
+    if(pendingAddressDeletion!==state)return;
     const summary=deletionElement("addressDeleteSummary"),list=deletionElement("addressDeleteRows"),actions=deletionElement("addressDeleteActions");
-    const scrollTop=list.scrollTop;
     list.textContent="";actions.textContent="";
     const waiting=state.rows.filter(r=>r.status==="waiting");
-    const ready=waiting.filter(r=>r.review.kind==="ready");
-    const archive=waiting.filter(r=>r.review.kind==="archive");
+    const ready=waiting.filter(r=>r.review.kind==="ready"||r.review.kind==="route");
+    const routed=ready.filter(r=>r.review.kind==="route");
     const protectedRows=waiting.filter(r=>r.review.kind==="protected");
-    const deleted=state.rows.filter(r=>r.status==="deleted").length;
-    const skipped=state.rows.filter(r=>r.status==="skipped").length;
-    const unconfirmed=state.rows.filter(r=>r.status==="unconfirmed").length;
-    const archived=state.rows.reduce((n,r)=>n+r.archived,0);
-    summary.textContent=state.rows.length+" selected · "+deleted+" deleted · "+archived+" properties archived · "+skipped+" skipped · "+unconfirmed+" unconfirmed · "+waiting.length+" remaining";
+    const count=status=>state.rows.filter(r=>r.status===status).length;
+    summary.textContent=state.rows.length+" selected · "+count("deleted")+" deleted · "+count("skipped")+" kept · "+count("unconfirmed")+" unconfirmed · "+waiting.length+" remaining";
     deletionElement("addressDeleteProgress").textContent=state.message;
-    if(state.running || state.halted || !waiting.length) {
-        state.rows.forEach(row=>deletionRow(list,row));
-        deletionButton(actions,state.running?"Working…":"Done",closeAddressDeletion,state.running);
-        return;
-    }
-    if(state.stage==="summary") {
+    if(state.stage==="summary"){
         const counts=document.createElement("p");
-        counts.textContent=ready.length+" ready to delete; "+archive.length+" require archive; "+protectedRows.length+" protected by work or route references."
-            + (!addressCleanupMode && protectedRows.length ? " Route checkboxes are saved route selections. Use Select for deletion for independent cleanup; resolve any existing route references first." : "");
-        list.appendChild(counts);state.rows.forEach(row=>deletionRow(list,row));
+        counts.textContent=ready.length+" to delete; "+protectedRows.length+" have attached manual gigs and will be kept. Work Library properties and recurring schedules are unaffected."
+            +(routed.length?" "+routed.length+" selected records will also be removed from this device's route plan (including their Day and work references). These local removals happen before shared deletion and remain removed if sync fails. Workbook records remain unchanged.":"");
+        list.appendChild(counts);
+    }
+    state.rows.forEach(row=>deletionRow(list,row));
+    if(state.running){deletionButton(actions,"Deleting…",closeAddressDeletion,true);return;}
+    if(state.stage==="summary"){
         deletionButton(actions,"Cancel",closeAddressDeletion);
-        deletionButton(actions,"Continue",()=>void runAddressDeletion(state,ready,false));
+        deletionButton(actions,"Delete "+ready.length+(ready.length===1?" address":" addresses")+(routed.length?" & remove route references":""),()=>void runAddressDeletion(state),!ready.length);
         return;
     }
-    if(state.stage==="all") {
-        waiting.forEach(row=>deletionRow(list,row,row.review.kind==="archive",state));
-        list.scrollTop=scrollTop;
-        deletionButton(actions,"Archive selected & delete ("+state.selected.size+")",()=>void runAddressDeletion(state,archive.filter(r=>state.selected.has(r.stop.id)),true),!state.selected.size);
-        deletionButton(actions,"Back to individual review",()=>{state.stage="review";renderAddressDeletion(state);});
-        deletionButton(actions,"Done — keep remaining",closeAddressDeletion);
-        return;
-    }
-    const row=waiting[0];
-    deletionRow(list,row);
-    if(row.review.kind==="archive") deletionButton(actions,"Archive Property & Delete Address",()=>void runAddressDeletion(state,[row],true));
-    if(row.review.kind==="ready") deletionButton(actions,"Delete Address",()=>void runAddressDeletion(state,[row],false));
-    if(row.review.kind==="protected" && row.review.reason.startsWith("Saved route"))
-        deletionButton(actions,"Review Route Work",()=>{closeAddressDeletion();showPage("route");});
-    else if(row.review.kind==="protected" && row.review.reason.includes("Manual gigs:"))
-        deletionButton(actions,"Review Manual Gigs",()=>{
-            closeAddressDeletion();showPage("addresses");
-            const view=document.getElementById("addressViewManualGigs");if(view)view.checked=true;
-        });
-    deletionButton(actions,"Skip & Next",()=>{row.status="skipped";state.selected.delete(row.stop.id);renderAddressDeletion(state);});
-    deletionButton(actions,"Review All Remaining Addresses",()=>{state.stage="all";state.selected.clear();renderAddressDeletion(state);});
-    deletionButton(actions,"Done — keep remaining",closeAddressDeletion);
+    deletionButton(actions,"Done",closeAddressDeletion);
 }
-async function runAddressDeletion(state,rows,archiveFirst) {
-    if(pendingAddressDeletion!==state||state.running||state.halted)return;
-    if(archiveFirst && (!rows.length || !confirm("Archive "+rows.reduce((n,r)=>n+r.review.properties.length,0)+" selected Work Library properties, then delete "+rows.length+" saved addresses? Archived history is kept; repeat due work pauses.")))return;
-    state.running=true;state.message="Verifying selected addresses…";renderAddressDeletion(state);
-    let current=null,archiving=[];
-    try {
-        const busy=routeProjectionBusyReason();
-        if(busy)throw Error(busy);
-        const work=globalThis.FMRManualGigs;
-        if(!work || !work.canAutoRefresh())throw Error("Finish the Work Library edit or sync before deleting addresses.");
+async function runAddressDeletion(state) {
+    if(pendingAddressDeletion!==state||state.running||state.stage!=="summary")return;
+    state.running=true;state.stage="processing";state.message="Deleting selected addresses…";renderAddressDeletion(state);
+    let attempted=[];
+    try{
+        const busy=routeProjectionBusyReason();if(busy)throw Error(busy);
+        // Recheck every originally approved ready row before dispatch. A
+        // changed or previously protected row is never silently included.
         const eligible=[];
-        for(const row of rows) {
-            if(row.status!=="waiting")continue;
+        const controller=sharedAddressController;
+        if(typeof controller.inspect==="function"&&(await controller.inspect()).length)
+            throw Error("A prior shared operation needs synchronization review first.");
+        const resume=()=>typeof controller.resumeAddresses==="function"?controller.resumeAddresses():controller.resume();
+        for(const row of state.rows){
             const latest=currentDeletionReview(row);
-            if(JSON.stringify(latest)!==JSON.stringify(row.review) || latest.kind!==(archiveFirst?"archive":"ready")){
-                row.review=latest.kind==="protected"?latest:{...latest,kind:"protected",reason:"Address or associated work changed. Start a fresh review."};
-                continue;
+            if(!["ready","route"].includes(row.review.kind)||latest.kind!==row.review.kind||
+                JSON.stringify(latest)!==JSON.stringify(row.review)){
+                row.review={...latest,reason:latest.kind==="protected"?latest.reason:"Address or route references changed. Select it again."};
+                row.status="skipped";continue;
             }
             eligible.push(row);
         }
-        if(archiveFirst && eligible.length) {
-            state.message="Archiving selected properties in the shared Work Library…";renderAddressDeletion(state);
-            // This owner verifies remote identity and confirmed archive before
-            // returning. No deletion may proceed on ambiguous archive results.
-            archiving=eligible;
-            await work.archiveForAddressDeletion(eligible.map(row=>({stop:row.stop,properties:row.review.properties,templates:row.review.templates})),
-                ()=>eligible.every(row=>JSON.stringify(currentDeletionReview(row))===JSON.stringify(row.review)));
-            for(const row of eligible){row.archived=row.review.properties.length;row.review=currentDeletionReview(row);}
-            archiving=[];
-        }
-        for(const row of eligible) {
-            current=row;
-            const latest=currentDeletionReview(row);
-            if(latest.kind!=="ready"){row.review=latest;continue;}
-            if(routeProjectionBusyReason())throw Error("Another route or address operation is active.");
-            state.message="Deleting "+row.stop.address+"…";renderAddressDeletion(state);
-            if(await sharedAddressController.deleteStop(row.stop)!==true)throw Error("Shared deletion was not queued.");
-            const result=await sharedAddressController.resume();
-            if(jobs.some(job=>job.id===row.stop.id)||readStops(localStorage).stops.some(job=>job.id===row.stop.id))
-                throw Error("Shared removal is not confirmed on this device. Check Sync now before retrying.");
-            row.status="deleted";addressCleanupSelected.delete(row.stop.id);state.selected.delete(row.stop.id);
+        for(let offset=0;offset<eligible.length;offset+=ADDRESS_DELETE_BATCH){
+            const chunk=[];
+            for(const row of eligible.slice(offset,offset+ADDRESS_DELETE_BATCH)){
+                const latest=currentDeletionReview(row);
+                // Earlier approved chunks can shift route positions. The
+                // exact route basis below detects any outside route changes.
+                if(!["ready","route"].includes(latest.kind)||latest.kind!==row.review.kind){
+                    row.review={...latest,reason:latest.kind==="protected"?latest.reason:"Address or route references changed. Select it again."};
+                    row.status="skipped";
+                }else chunk.push(row);
+            }
+            if(!chunk.length)continue;
+            if(routeProjectionBusyReason())throw Error("Finish the current route or address operation.");
+            // Route detachment is explicitly included in the one confirmation.
+            // Only approved exact IDs are removed, never the entire plan.
+            const routed=chunk.filter(row=>row.review.kind==="route");
+            if(routed.length){
+                const before=readRouteHistory(localStorage);
+                if(JSON.stringify(before)!==state.routeBasis||JSON.stringify(routeIds)!==state.routeSelectionBasis||
+                    JSON.stringify(routeIds)!==JSON.stringify(before[activeRouteSlot]?.routeIds||[])){
+                    for(const row of routed){
+                        row.status="skipped";row.review={kind:"protected",reason:"Route changed during review. Select it again."};
+                    }
+                }else{
+                    const ids=routed.map(row=>row.stop.id);
+                    const next=globalThis.FMRRouteWorkClear.removeSelectedStops(before,ids);
+                    routeHistory=writeRouteHistory(localStorage,next);
+                    routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+                    state.routeBasis=JSON.stringify(readRouteHistory(localStorage));
+                    state.routeSelectionBasis=JSON.stringify(routeIds);
+                    state.routeRemoved+=ids.length;
+                    renderJobsList();renderRouteList();renderRouteChoice();
+                    for(const row of routed){
+                        const latest=currentDeletionReview(row);
+                        if(latest.kind!=="ready"){row.status="skipped";row.review=latest;}
+                    }
+                }
+            }
+            const approved=chunk.filter(row=>row.status==="waiting");
+            if(!approved.length)continue;
+            attempted=approved;
+            if(await controller.deleteStops(approved.map(r=>r.stop))!==true)throw Error("Deletion was not queued.");
+            const result=await resume();
+            const remaining=new Set([...jobs,...readStops(localStorage).stops].map(s=>s.id));
+            for(const row of approved)if(!remaining.has(row.stop.id)){
+                row.status="deleted";addressCleanupSelected.delete(row.stop.id);
+            }
             globalThis.FMRAddressFilters.savePinReviewHistory(localStorage,jobs);
-            if(!result||result.paused||result.pending||result.status==="paused"||result.status==="pending")
-                throw Error("Deletion projected, but synchronization needs review before further removals.");
-            current=null;
+            if(approved.some(r=>r.status!=="deleted")||!result||result.paused||result.pending||["paused","pending"].includes(result.status))
+                throw Error("Shared deletion needs synchronization review"+(result?.code?" ("+result.code+")":"")+".");
+            attempted=[];
         }
-        state.message="Review remaining addresses individually, or select archive-only properties together.";
-    } catch(error) {
+        state.message="Deletion finished. Addresses with attached manual gigs or changed references were kept. No properties were archived.";
+    }catch(error){
         state.halted=true;
-        for(const row of archiving){
-            row.status="unconfirmed";row.review={...row.review,reason:"Archive not confirmed; no address deletion attempted. Sync and inspect the property before retrying."};
+        for(const row of attempted)if(row.status!=="deleted"){
+            row.status="unconfirmed";row.review={kind:"protected",reason:"Deletion not confirmed. Check Sync now before retrying."};
         }
-        if(current && current.status!=="deleted"){
-            current.status="unconfirmed";current.review={...current.review,reason:"Removal not confirmed; kept for synchronization review."};
-        }
-        state.message=(error?.message||"Shared deletion or archive could not be confirmed.")+" No further changes attempted. Check shared sync and review before retrying.";
-    } finally {
-        state.running=false;state.stage="review";state.selected.clear();
-        renderAddressDeletion(state);updateCleanupControls();
+        state.message=(error?.message||"Deletion not confirmed.")+" No further changes attempted.";
+    }finally{
+        if(state.routeRemoved)state.message+=" "+state.routeRemoved+" selected addresses were detached from this device's route plan.";
+        state.running=false;state.stage="finished";renderAddressDeletion(state);updateCleanupControls();
     }
 }
 
@@ -2899,6 +2888,18 @@ globalThis.FMRSharedAddressControls = Object.freeze({
     clearEntireLocalPlan: clearEntireLocalRoutePlan,
     openSyncReview() { showPage("settings"); },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },
+    async ensureLibraryStop(stop) {
+        if (!sharedAddressController || routeProjectionBusyReason()) throw Error("Finish the current edit and connect before adding work.");
+        const controller=sharedAddressController;
+        const deleted=await controller.wasDeleted(stop);
+        if(deleted)await controller.readdStop(stop);
+        else await controller.saveStop(stop,null);
+        const result=await (controller.resumeAddresses?.()??controller.resume());
+        if(result?.paused||result?.pending)throw Error("Address add needs shared synchronization review.");
+        const matches=jobs.filter(j=>[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>[stop.address,...(stop.addressAliases||[])].map(addressKey).includes(k)));
+        if(matches.length!==1)throw Error("Saved address could not be verified.");
+        return matches[0];
+    },
     async savePreference(value, expected) {
         if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
         await sharedAddressController.savePreference(value, expected);
@@ -2983,10 +2984,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         canRemove(stop) {
             if (!globalThis.FMRSharedAddressControls.local.canProject({changedLocalIds:[stop.id],homeChanged:false,preferenceChanged:false})) return false;
             const gigs = readGigs(localStorage);
-            const library = globalThis.FMRManualWorkLibrary;
-            if (!library || gigs.some(gig => gig.stopId === stop.id)) return false;
-            return !library.readManualWork(localStorage).properties.some(property =>
-                !property.archived && library.propertyMatchesStop(property, stop));
+            return !gigs.some(gig => gig.stopId === stop.id);
         },
         onProjection({ changedLocalIds, homeChanged, preferenceChanged }) {
             if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);

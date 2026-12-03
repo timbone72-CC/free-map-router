@@ -71,7 +71,8 @@
             !exact(p,["root","changes"]) || typeof p.root !== "string" || !HASH.test(p.root) ||
             !Array.isArray(p.changes) || p.changes.length !== o.changes.length ||
             !o.changes.every((c,i)=>validChange(c,p.changes[i])) ||
-            (o.changes.some(c=>["delete","readd"].includes(c.kind))&&o.changes.length!==1) ||
+            (o.changes.some(c=>c.kind==="delete")&&(!o.changes.every(c=>c.kind==="delete")||new Set(o.changes.map(c=>c.id)).size!==o.changes.length)) ||
+            (o.changes.some(c=>c.kind==="readd")&&o.changes.length!==1) ||
             bytes(o) > 65536 || bytes(e) > 131072) throw fail("SYNC_OPERATION_INVALID");
     }
     async function digest(crypto, op) {
@@ -223,14 +224,25 @@
             if(!applyResolution||typeof verifyReview!=="function")throw fail("SYNC_CONFIGURATION_INVALID");
             return locked(async()=>{
                 local();const q=await read(),e=q.entries[0];
+                const deletion=e?.envelope.operation.changes.every(c=>c.kind==="delete");
+                const staleDeletion=deletion&&e.envelope.operation.changes.some(c=>{
+                    const row=review?.record?.stops?.[c.id];
+                    return !row||row.generation!==c.generation||
+                        Math.max(...["identity","pin","label","source","notes"].map(f=>row[f]?.revision??-1))!==c.baseRecordRevision;
+                });
                 if(!isConnected()||q.entries.length!==1||!e.intentApplied||e.receipt||e.resolution||
                     e.envelope.operation.operationId!==operationId||
-                    !e.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private"))
+                    !(staleDeletion||e.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")))
                     throw fail("SYNC_PENDING_REVIEW");
+                // A fresh stale generation/record revision cannot become the
+                // old revision again. An exact retry is safe: success can
+                // only be the original receipt; never discard a lost success.
+                if(staleDeletion&&await verifyReview(clone(review))!==true)throw fail("SYNC_REVIEW_CHANGED");
                 let result;
                 try{result=await request("sharedSync",clone(e.envelope));}
                 catch(error){
-                    if(error?.code!=="FIELD_CONFLICT"||error?.statusCode!==409)throw error;
+                    if(error?.statusCode!==409||
+                        !(error.code==="FIELD_CONFLICT"||(staleDeletion&&error.code==="STALE_GENERATION")))throw error;
                     if(await verifyReview(clone(review))!==true)throw fail("SYNC_REVIEW_CHANGED");
                     local();
                     e.resolution=clone(review);

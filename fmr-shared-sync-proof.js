@@ -44,7 +44,7 @@ function createSharedSyncProof({ key, workspaceId, subject, fileId, allowRemoval
     function verify(operation, proof, deviceId) {
         validateOperation(operation);
         if (operation.changes.some(c => c.kind === "delete" || c.kind === "readd") &&
-            (!allowRemoval || operation.changes.length !== 1)) fail("SHARED_REFERENCE_CHECK_REQUIRED");
+            (!allowRemoval || (operation.changes.length !== 1 && !operation.changes.every(c => c.kind === "delete")))) fail("SHARED_REFERENCE_CHECK_REQUIRED");
         if (!exact(proof, ["root","changes"]) || !Array.isArray(proof.changes) ||
             proof.changes.length !== operation.changes.length) fail("BASELINE_INVALID");
         const sign = selector => mac(deviceId,operation.epoch,operation.baseRevision,selector);

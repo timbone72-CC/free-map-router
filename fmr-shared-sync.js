@@ -174,7 +174,12 @@ function validateOperation(op) {
         default: throw new SyncError("INVALID_SHARED_DATA");
         }
     }
-    requireValid(op.changes.filter(c => c.kind === "delete").length <= 1, "BULK_DELETE_UNSUPPORTED");
+    if (op.changes.some(c => c.kind === "delete")) {
+        requireValid(op.changes.every(c => c.kind === "delete") &&
+            new Set(op.changes.map(c => c.id)).size === op.changes.length, "BULK_DELETE_UNSUPPORTED");
+    }
+    if (op.changes.some(c => c.kind === "readd"))
+        requireValid(op.changes.length === 1, "BULK_DELETE_UNSUPPORTED");
     size(op, LIMITS.operationBytes);
 }
 function canonical(value) {
