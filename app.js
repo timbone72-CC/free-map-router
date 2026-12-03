@@ -4002,14 +4002,19 @@ function renderRemainingReplanDialog(state) {
     replanElement("replanHeading").disabled = !state?.context.assumedStop || state.calculating;
     replanElement("replanHeading").textContent = state?.context.assumedStop
         ? "Use Heading Here — " + state.context.assumedStop.address : "Use Heading Here (not set)";
-    const addressSelect = replanElement("replanStartAddress");
     const addresses = state?.context.startingAddresses || [];
     const search = replanElement("replanAddressSearch");
     search.disabled = !state || state.calculating || !addresses.length;
     const matches = globalThis.FMRRemainingReplan.filterStartingAddresses(addresses, search.value);
-    addressSelect.disabled = !state || state.calculating || !matches.length;
-    replanElement("replanUseAddress").disabled = addressSelect.disabled ||
-        !matches.some(origin => origin.savedStopId === addressSelect.value);
+    for (const button of replanElement("replanStartAddress").children) {
+        button.disabled = !state || state.calculating;
+        const selected = button.value === state?.selectedAddressId;
+        button.setAttribute("aria-pressed", String(selected));
+        button.style.fontWeight = selected ? "bold" : "";
+        button.style.outline = selected ? "2px solid currentColor" : "";
+    }
+    replanElement("replanUseAddress").disabled = !state || state.calculating ||
+        !matches.some(origin => origin.savedStopId === state.selectedAddressId);
     replanElement("replanApply").disabled = !ready || state.calculating;
     replanElement("replanPreview").hidden = !ready;
     replanElement("replanStatus").textContent = state?.message || "";
@@ -4027,23 +4032,32 @@ function renderRemainingReplanDialog(state) {
     }
 }
 
-function populateReplanStartingAddresses(addresses) {
-    const select = replanElement("replanStartAddress");
-    const previous = select.value;
+function populateReplanStartingAddresses(state) {
+    const list = replanElement("replanStartAddress");
+    const addresses = state.context.startingAddresses;
     const matches = globalThis.FMRRemainingReplan.filterStartingAddresses(addresses, replanElement("replanAddressSearch").value);
-    select.textContent = "";
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = !addresses.length ? "No saved addresses with map pins"
-        : matches.length ? "Choose saved address" : "No matching addresses";
-    select.appendChild(placeholder);
+    if (!matches.some(origin => origin.savedStopId === state.selectedAddressId)) state.selectedAddressId = "";
+    list.textContent = "";
+    replanElement("replanAddressMatchCount").textContent = !addresses.length ? "No saved addresses with map pins."
+        : matches.length ? matches.length + " matching address" + (matches.length === 1 ? "" : "es") : "No matching addresses.";
     for (const origin of matches) {
-        const option = document.createElement("option");
-        option.value = origin.savedStopId;
-        option.textContent = origin.label.replace("Assumed start — ", "");
-        select.appendChild(option);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btnSmall";
+        button.style.cssText = "width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;";
+        button.value = origin.savedStopId;
+        button.textContent = origin.label.replace("Assumed start — ", "");
+        button.setAttribute("aria-pressed", String(origin.savedStopId === state.selectedAddressId));
+        button.addEventListener("click", () => {
+            if (pendingRemainingReplan !== state || state.calculating) return;
+            state.selectedAddressId = origin.savedStopId;
+            state.result = null;
+            state.origin = null;
+            state.message = "Selected: " + button.textContent + ". Press Use this address.";
+            renderRemainingReplanDialog(state);
+        });
+        list.appendChild(button);
     }
-    select.value = matches.some(origin => origin.savedStopId === previous) ? previous : "";
 }
 
 function beginRemainingReplan() {
@@ -4052,13 +4066,12 @@ function beginRemainingReplan() {
     try {
         const context = remainingReplanContext();
         pendingRemainingReplan = {
-            context, calculating: false, result: null, origin: null,
+            context, calculating: false, result: null, origin: null, selectedAddressId: "",
             message: (context.slot === "basic" ? "Basic" : "Google") +
                 " Route — " + context.stops.length + " remaining stops. Choose your starting location.",
         };
         replanElement("replanAddressSearch").value = "";
-        replanElement("replanStartAddress").value = "";
-        populateReplanStartingAddresses(context.startingAddresses);
+        populateReplanStartingAddresses(pendingRemainingReplan);
         renderRemainingReplanDialog(pendingRemainingReplan);
         dialog.showModal();
     } catch (error) {
@@ -4087,7 +4100,7 @@ async function calculateRemainingReplan(source) {
             ? await api.requestGps(globalThis.navigator?.geolocation)
             : source === "heading" ? api.headingOrigin(state.context.assumedStop)
                 : api.filterStartingAddresses(state.context.startingAddresses, replanElement("replanAddressSearch").value)
-                    .find(item => item.savedStopId === replanElement("replanStartAddress").value);
+                    .find(item => item.savedStopId === state.selectedAddressId);
         if (!origin) throw new Error("Choose a saved starting address with a map pin.");
         if (pendingRemainingReplan !== state) return;
         const current = remainingReplanContext();
@@ -4154,18 +4167,10 @@ replanElement("replanHeading")?.addEventListener("click", () => void calculateRe
 replanElement("replanAddressSearch")?.addEventListener("input", () => {
     const state = pendingRemainingReplan;
     if (!state || state.calculating) return;
-    populateReplanStartingAddresses(state.context.startingAddresses);
+    populateReplanStartingAddresses(state);
     state.result = null;
     state.origin = null;
     state.message = "Choose a matching saved address, then use this address.";
-    renderRemainingReplanDialog(state);
-});
-replanElement("replanStartAddress")?.addEventListener("change", () => {
-    const state = pendingRemainingReplan;
-    if (!state || state.calculating) return;
-    state.result = null;
-    state.origin = null;
-    state.message = "Use the selected starting address to preview the route.";
     renderRemainingReplanDialog(state);
 });
 replanElement("replanUseAddress")?.addEventListener("click", () => void calculateRemainingReplan("address"));

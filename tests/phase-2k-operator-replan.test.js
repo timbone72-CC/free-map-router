@@ -69,6 +69,8 @@ function setup(slot = "basic", options = {}) {
         hidden: false, disabled: false, open: false, value: "", children: [], listeners: {},
         get textContent() { return this.text || ""; },
         set textContent(value) { this.text = value; this.children = []; },
+        style: {}, attributes: {},
+        setAttribute(name,value) { this.attributes[name]=value; },
         addEventListener(name, callback) { this.listeners[name] = callback; },
         appendChild(child) { this.children.push(child); },
         showModal() { this.open = true; },
@@ -374,12 +376,11 @@ test("laptop GPS rejection offers an address fallback without weakening the accu
     assert.equal(h.get("replanApply").disabled, true);
     assert.equal(h.writes(), writes);
     const select = h.get("replanStartAddress");
-    assert.deepEqual(select.children.map(o => o.value), ["", "done", "b", "a", "later"].sort((a,b) => {
-        const labels = {"":"",done:"Completed",b:"Near field",a:"Near Home",later:"Tomorrow"};
+    assert.deepEqual(select.children.map(o => o.value), ["done", "b", "a", "later"].sort((a,b) => {
+        const labels = {done:"Completed",b:"Near field",a:"Near Home",later:"Tomorrow"};
         return labels[a].localeCompare(labels[b]);
     }));
-    select.value = "done";
-    select.listeners.change();
+    select.children.find(o=>o.value==="done").listeners.click();
     assert.equal(h.get("replanUseAddress").disabled, false);
     await s.calculateRemainingReplan("address");
     assert.match(h.get("replanOriginSummary").textContent, /Assumed start — Completed/);
@@ -403,8 +404,7 @@ test("Google can use a saved address assigned to a different day without adding 
     const before = h.current();
     const writes = h.writes();
     h.get("replanRemaining").listeners.click();
-    h.get("replanStartAddress").value = "later";
-    h.get("replanStartAddress").listeners.change();
+    h.get("replanStartAddress").children.find(o=>o.value==="later").listeners.click();
     await s.calculateRemainingReplan("address");
     assert.equal(h.googleCalls(), 1);
     assert.equal(h.gpsCalls(), 0);
@@ -422,12 +422,10 @@ test("changing the selected starting address invalidates the preview; a changed 
     const writes = h.writes();
     h.get("replanRemaining").listeners.click();
     const select = h.get("replanStartAddress");
-    select.value = "done";
-    select.listeners.change();
+    select.children.find(o=>o.value==="done").listeners.click();
     await s.calculateRemainingReplan("address");
     assert.equal(h.get("replanApply").disabled, false);
-    select.value = "later";
-    select.listeners.change();
+    select.children.find(o=>o.value==="later").listeners.click();
     assert.equal(h.get("replanApply").disabled, true);
     assert.equal(h.get("replanApply").listeners.click(), false);
     await s.calculateRemainingReplan("address");
@@ -460,6 +458,7 @@ test("starting-address search matches partial address words case-insensitively a
     ]);
     const match = query => Replan.filterStartingAddresses(origins, query).map(o=>o.savedStopId);
     assert.deepEqual(match("1000 rand"),["one"]);
+    assert.deepEqual(match("all elk"),["one"]);
     assert.deepEqual(match("ELK CITY"),["one","two"]);
     assert.deepEqual(match("park, elk"),["two"]);
     assert.deepEqual(match("73632"),["three"]);
@@ -474,38 +473,39 @@ test("search filters the actual selector, invalidates stale previews and makes n
     s.beginRemainingReplan();
     const search=h.get("replanAddressSearch");
     const select=h.get("replanStartAddress");
-    select.value="done";
-    select.listeners.change();
+    select.children.find(o=>o.value==="done").listeners.click();
     await s.calculateRemainingReplan("address");
     assert.equal(h.get("replanApply").disabled,false);
     search.value="near f";
     search.listeners.input();
-    assert.deepEqual(select.children.map(o=>o.value),["","b"]);
-    assert.equal(select.value,"");
+    assert.deepEqual(select.children.map(o=>o.value),["b"]);
+    assert.equal(h.get("replanAddressMatchCount").textContent,"1 matching address");
+    assert.equal(s.pendingRemainingReplan.selectedAddressId,"");
     assert.equal(h.get("replanApply").disabled,true);
     assert.equal(h.get("replanUseAddress").disabled,true);
-    select.value="b";
-    select.listeners.change();
+    select.children.find(o=>o.value==="b").listeners.click();
+    assert.equal(h.get("remainingReplanDialog").open,true);
+    assert.equal(select.children[0].attributes["aria-pressed"],"true");
     assert.equal(h.get("replanUseAddress").disabled,false);
     await s.calculateRemainingReplan("address");
     assert.match(h.get("replanOriginSummary").textContent,/Near field/);
     search.value="no such address";
     search.listeners.input();
-    assert.equal(select.children[0].textContent,"No matching addresses");
-    assert.equal(select.disabled,true);
+    assert.equal(select.children.length,0);
+    assert.equal(h.get("replanAddressMatchCount").textContent,"No matching addresses.");
     assert.equal(h.get("replanUseAddress").disabled,true);
     assert.equal(s.applyRemainingReplan(),false);
     // A stale ID cannot bypass the filtered list.
-    select.value="b";
+    s.pendingRemainingReplan.selectedAddressId="b";
     await s.calculateRemainingReplan("address");
     assert.equal(h.get("replanApply").disabled,true);
     search.value="";
     search.listeners.input();
-    assert.equal(select.children.length,5);
+    assert.equal(select.children.length,4);
     h.get("replanCancel").listeners.click();
     s.beginRemainingReplan();
     assert.equal(search.value,"");
-    assert.equal(select.value,"");
+    assert.equal(s.pendingRemainingReplan.selectedAddressId,"");
     assert.equal(h.writes(),writes);
     assert.equal(h.gpsCalls(),0);
     assert.equal(h.googleCalls(),0);
