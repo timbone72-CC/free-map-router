@@ -1,7 +1,7 @@
-# Free Map Router — Field Work Expansion Roadmap
+# Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** IN PROGRESS — PHASE 2I MULTI-DAY ROUTE PLANS COMPLETE / PHASE 2J NEXT / PHASE 3 DESIGN AUDIT STARTED  
-**Updated:** 2026-09-08  
+**Status:** IN PROGRESS — PHASE 2J HISTORICAL CLOSEOUT COMPLETE / PHASE 2K CANDIDATE SOAK AND REMAINING WORK / SHARED-ADDRESS DELETION ACCEPTED  
+**Updated:** 2026-12-03  
 **Primary repo:** `timbone72-CC/free-map-router`
 
 ## Purpose
@@ -20,7 +20,7 @@ Implement the public-facing rebrand as a separate bounded change: visible app br
 
 ## Approved Authentication Reliability Correction — 2026-11-28
 
-The recurring Google sign-in defect is an approved, bounded maintenance project. Track its six tasks and evidence in the [Authentication Replacement Plan](2026-11-28_AUTHENTICATION_REPLACEMENT_PLAN.md), the authoritative record for this correction. Task 1 (required behavior and approval) is verified; Task 2 (live Google Cloud configuration and architecture feasibility) is next. This reference does not change the existing expansion phase sequence or authorize unrelated runtime changes.
+The recurring Google sign-in defect is an approved, bounded maintenance project. Track its six tasks and evidence in the [Authentication Replacement Plan](2026-11-28_AUTHENTICATION_REPLACEMENT_PLAN.md) and subsequent workspace/device change records. The candidate now has authenticated workspace access, approved devices, persistent sign-in, bounded offline authorization, and governed shared storage. Both phones and the laptop have used the candidate. The earlier Task 2-next statement is superseded; do not equate candidate acceptance with general production publication. Final authentication publication/closeout and any outstanding integration acceptance remain separate gates.
 
 ## Data Ownership Rules
 
@@ -46,7 +46,7 @@ The recurring Google sign-in defect is an approved, bounded maintenance project.
 5. Optimize each chosen day using the existing Basic or Google route paths; Google remains the traffic-aware time-planning authority while Basic remains the protected fallback route-order option.
 6. Show expected route pay, work-item count, physical-stop count, estimated service time, and estimated finish/home time for the selected day where the available data supports it.
 7. Use the built-in known-road/construction-avoidance capability when field knowledge says a road or corridor should not be used even if Google's current road data has not caught up. The capability is a standard part of route planning, while entering a restriction is only necessary when there is actually something to avoid.
-8. When the route changes after work has started, use an explicit future **Replan Remaining From Here** path that replans only unfinished work from the current/chosen position back to Home rather than pretending the vehicle is still at Home.
+8. When the route changes after work has started, use the explicit **Replan Remaining From Here** path that replans only unfinished work from the current/chosen position back to Home rather than pretending the vehicle is still at Home.
 9. Tap an HNP stop to open its job/work-order view.
 10. Capture or attach required job-site photos from the phone using an evidence plan tied to the exact gig/work order, not merely a loose camera roll.
 11. Keep each photo tied to the correct `Gig_ID`, work order, evidence category/line item, and capture session from the moment it enters the job workflow.
@@ -80,13 +80,11 @@ Early route-planner phases should establish the permanent structural concepts th
 
 Plain early UI is acceptable. Do not spend implementation time polishing temporary layouts that the roadmap already intends to replace.
 
-## Future True-Sync Readiness Boundary
+## Shared Data and Future Route-Plan Synchronization Boundary
 
-True cross-device synchronization is a future capability, not part of the current route-planner runtime phases.
+Shared permanent-address synchronization is implemented and candidate-tested. It uses the authenticated workspace/device scope, governed shared storage, durable local queue, canonical record revisions, exact identity mapping, deletion tombstones and recoverable projection journal. Saved addresses, pins, Home and the general Home By enabled preference participate; permanent address corrections and the Manual Work Library use their existing governed record owners. Foreground, reconnect and bounded read-only periodic refresh are implemented, with local conflict and offline protections.
 
-Prepare for it now by keeping Route Plan / Day / work-item state capable of record-level revision/stale-write protection and by avoiding a permanent assumption that one browser/device is the master copy. Backup/restore remains recovery behavior and must not be mislabeled as live synchronization.
-
-A later dedicated design may compare an authenticated central store such as Firestore with a database behind the existing backend. Provider choice, live-sync runtime, offline queueing, conflict UI, and any new permissions are intentionally deferred and require their own governed design before implementation.
+Route Plans, Day assignments, temporary completion state and individual manual-gig occurrences are still device-local. A confirmed shared deletion removes that exact address's local route/gig references on each receiving device; this is not general cross-device editing of gigs or Route Plans. Backup/restore remains recovery, not live plan synchronization. Keep stable identities and stale-write boundaries; any broader route-plan synchronization needs its own approved design. See [shared sync application integration](2026-12-02_SHARED_SYNC_APPLICATION_INTEGRATION.md) and [confirmed deletion projection](2026-12-03_PHASE_2K_CONFIRMED_DELETION_PROJECTION.md).
 
 ## Product Lanes
 
@@ -340,6 +338,8 @@ Day summary direction:
 
 ### Phase 2J — Day-Aware Workbook Return and Print
 
+**Status:** Historical implementation, deployment and cross-system acceptance completed on 2026-09-09. See [Phase 2J closeout](PHASE_2J_DAY_AWARE_WORKBOOK_RETURN_AND_PRINT_PLAN_2026-09-08.md). The new candidate's workbook connection/handoff permissions and end-to-end acceptance must be tracked separately; the historical gate is not proof that the new candidate handoff is complete.
+
 Make the workbook/FMR integration understand that one active day's route may be a deliberate subset of a larger Route Plan.
 
 Required boundary:
@@ -357,7 +357,33 @@ This phase is cross-application work and must use the Integration Contract / Cro
 
 ### Phase 2K — Replanning, Persistence, Road Avoidance, and Real-World Soak
 
-Finish the route-planning track by protecting it against the changes that happen during actual field work.
+**Status — 2026-12-03:** IN PROGRESS. The following work is merged and included in the verified candidate revision `fmr-route-optimizer-00138-vxj` (runtime commit `0b5b11ff19149278592575b8109987ea8de9eb73`). Production traffic remains on `00098-ln5`. The latest exact-head CI passed 1,188/1,188 tests. Do not treat candidate deployment as production cutover or assume that every earlier feature has completed live field acceptance.
+
+#### Implemented and candidate-deployed
+
+| Work | Evidence / status |
+| --- | --- |
+| Shared workspace, device authorization and permanent data synchronization | PRs #250–257 and earlier workspace/shared-sync implementation records; reviewed join, correction/library sync, reconnect/foreground refresh, bounded periodic reads, clock and offline fixes, routing quota isolation. |
+| Replan Remaining From Here | PRs #258–260; separate field origin and Home destination; one-shot GPS or confirmed Heading Here, preview/cancel, guarded active-Day Apply, exact unfinished work identities, Basic/Google support. Field route acceptance and full real-work soak remain open. |
+| Starting address usability | PRs #261–264; saved-address fallback, searchable visible results, nearby GPS-based search and pin filters. No continuous location tracking. |
+| Find Missing Pins | PRs #265–266; explicit bounded Geoapify batches, conservative property-pin acceptance, cancellation and manual-pin/stale-record protection. Device-local review history avoids repeating previously reviewed unresolved addresses; explicit retry and correction invalidation remain available. |
+| Independent address deletion | PRs #268–270; one confirmation, selected addresses or Delete All, exact attached local gigs/route references, no compulsory archive, no automatic resurrection by the Manual Work Library. Recurring templates, reusable properties and unrelated work are preserved. PR #267 is superseded and must not be merged. |
+| Cross-device deletion | PR #271; verified canonical tombstones project exact address/gig/route removals on every approved device without a second confirmation. Unrelated route-edit conflicts cannot block the confirmed removal phase. Genuine pending writes, active edits, stale generations and invalid snapshots remain protected. |
+
+**Live acceptance — confirmed by operator on 2026-12-03:** The four-address deletion with attached gigs worked after PR #270. Following PR #271 deployment, the laptop and both Android phones each reported 389 saved addresses; the previously reported phone count of 512 converged to 389 without repeating the cleanup. The 123-address regression also passed in the two-controller fixture. This closes the reported deletion synchronization issue; it does not establish unrestricted synchronization of other device-local work. Local reference removals may precede shared confirmation or a journal recovery; do not revive tombstones or downgrade to an incompatible reader during an unsettled journal.
+
+Implementation evidence: [operator replan](2026-12-03_PHASE_2K_OPERATOR_REPLAN.md), [nearby and pin filters](2026-12-03_PHASE_2K_NEARBY_AND_PIN_FILTERS.md), [bulk pins](2026-12-03_PHASE_2K_BULK_MISSING_PINS.md), [pin review history](2026-12-03_PHASE_2K_PIN_REVIEW_HISTORY.md), [independent deletion](2026-12-03_PHASE_2K_INDEPENDENT_ADDRESS_DELETION.md), [confirmed gig deletion](2026-12-03_PHASE_2K_CONFIRMED_ADDRESS_GIG_DELETION.md), [cross-device deletion](2026-12-03_PHASE_2K_CONFIRMED_DELETION_PROJECTION.md).
+
+#### Remaining Phase 2K work
+
+- Reconcile incomplete route-execution work, including any unmerged pause/resume changes, against the accepted candidate before resuming implementation. Do not reuse a stale branch or undo the deletion fixes.
+- Finish the candidate's live replan, navigation, completion, reopen/backup and active-Day workbook return acceptance where evidence is outstanding; distinguish existing historical workbook acceptance from the current candidate.
+- Settle the operator-controlled handling of new work arriving during an active multi-day plan without silently disturbing started/completed/locked work.
+- Design and perform the approved controlled road/construction-avoidance test before selecting an enforcement method.
+- Finish real-work soak/calibration and then the separate responsive usability/visual-polish slice. Preserve the simple ordinary workflow; do not add unnecessary setup steps.
+- Broader live Route Plan / gig synchronization and production cutover remain separate governed decisions, not part of this deletion closeout.
+
+The detailed approved requirements below remain the acceptance target. Finish the route-planning track by protecting it against the changes that happen during actual field work.
 
 Replanning and persistence:
 
@@ -369,7 +395,7 @@ Replanning and persistence:
 - the first version does not require continuous background GPS/fleet tracking. A user-invoked current-location or chosen-current-point replan is sufficient;
 - backups/restores must preserve the multi-day plan and its exact work-item identity;
 - any future true multi-device route-plan editing must use stale-safe revision rules and an authenticated central authority rather than treating backup/restore as live synchronization;
-- Firestore, a central database behind the existing backend, or another sync provider is not selected by this roadmap update; true-sync implementation remains a separate future governed design;
+- the existing shared permanent-record service is in candidate use; extending that authority to Route Plans, Days and individual gig occurrences remains a separate future governed design;
 - API usage should be guarded so FMR performs local/geographic candidate splitting first and sends only serious day candidates to Google rather than brute-force retrying many combinations.
 
 #### Standard known-road / construction avoidance
@@ -417,7 +443,7 @@ The following are deliberately **not** locked into the first route-planner imple
 
 - exact placement/suggestion behavior for new work arriving during an active multi-day plan;
 - the exact technical enforcement method for arbitrary known-road avoidance until the controlled Google behavior test is performed;
-- the central true-sync provider, offline-sync queue, conflict-resolution UI, and live synchronization runtime;
+- the provider/model, offline queue and conflict resolution for broader live Route Plan/Day/gig synchronization (permanent-address shared sync is already implemented);
 - permanent detailed completed-route history;
 - continuous GPS/fleet tracking;
 - automatic background replanning;
@@ -569,11 +595,13 @@ Future work must preserve unless a later approved change explicitly says otherwi
 - current Google Maps navigation behavior unless a later road-avoidance design explicitly changes it;
 - known-road/construction avoidance is a standard built-in planning capability, while ordinary routing remains usable with no restriction entries when nothing is known to be blocked;
 - future Route Plan completion tracking must remain lightweight and bounded rather than creating an unbounded permanent detailed route-history archive;
-- backup/restore remains recovery behavior until a separately approved true-sync phase exists;
+- backup/restore remains recovery behavior; permanent-record synchronization does not make backups a live Route Plan synchronization mechanism;
 - InspectorADE prediction/history isolation from unrelated gigs;
 - workbook ownership of `Actual_Pay`.
 
 ## Risk and Change-Control Notes
+
+- 2026-12-03 reconciliation: Level 1 documentation-only change to this master roadmap, reflecting merged candidate work and operator-reported acceptance. The prior runtime baseline is `0b5b11f`. Existing route, deletion, synchronization, authentication, storage, permissions, workbook contracts, deployment and historical phase decisions are protected. Verify the documentation diff against merged PRs, deployed revision and operator acceptance, plus repository CI. No workbook/router integration impact. No runtime feature or deployment is authorized by this record.
 
 - This 2026-09-02 route-planner roadmap consolidation is documentation-only Level 1 work based on `docs/2026-09-02_ROUTE_PLANNER_PRODUCT_AUDIT.md` and the operator's accepted follow-up decisions. It authorizes no runtime, storage-schema, handoff, API-permission, route-algorithm, Drive, workbook-data, synchronization-service, or deployment change.
 - Changed surfaces for this consolidation: `docs/FIELD_WORK_EXPANSION_PLAN.md` and `docs/2026-09-02_ROUTE_PLANNER_ROADMAP_CONSOLIDATION_CHANGE_RECORD.md` only.
