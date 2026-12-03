@@ -36,6 +36,13 @@ const paths = Object.freeze({
     "/workspace-auth/status": ["GET", "session"],
     "/workspace-auth/sign-out": ["POST", "session"],
 });
+// Only the validated server-owned operation kind selects admission lanes.
+function businessLane(kind) {
+    if (["sharedSyncRead", "corrections", "manualWork", "inbox"].includes(kind)) return "syncRead";
+    if (["sharedSyncWrite", "saveCorrections", "saveManualWork"].includes(kind)) return "syncWrite";
+    if (["optimize", "routeOrder", "gigHandoff"].includes(kind)) return "routing";
+    return "session";
+}
 const headers = Object.freeze({
     "cache-control": "no-store", "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff", "x-frame-options": "DENY",
@@ -136,7 +143,7 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
             const enrolling = Object.hasOwn(enrollmentPaths, url.pathname);
             const accepting = url.pathname === "/workspace-auth/invite/accept" && invitations !== null;
             const operation = business && businessSpec(url.pathname, request.method);
-            const spec = operation ? [request.method, "session"] : accepting ? ["POST", "enrollment"] : enrolling && enrollment ? enrollmentPaths[url.pathname] :
+            const spec = operation ? [request.method, businessLane(operation.kind)] : accepting ? ["POST", "enrollment"] : enrolling && enrollment ? enrollmentPaths[url.pathname] :
                 managed && management ? managementPaths[url.pathname] :
                 Object.hasOwn(paths, url.pathname) ? paths[url.pathname] : null;
             if (!spec) throw fail(404, "NOT_FOUND");

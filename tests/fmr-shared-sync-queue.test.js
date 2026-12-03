@@ -101,17 +101,20 @@ test("visible focus and page navigation refresh already-connected devices withou
             fire(k){events.get(k)?.();}};
     }
     const document=Object.assign(target(),{visibilityState:"visible"}),window=target(),pageMenu=target();
-    let connected=true,subscriber,resumes=0,release;
+    let connected=true,subscriber,resumes=0,release,now=10000;
     const settle=()=>new Promise(setImmediate);
-    const stop=attachLifecycle({document,window,pageMenu,
+    const stop=attachLifecycle({document,window,pageMenu,clock:()=>now,
         connection:{isConnected:()=>connected,subscribe(fn){subscriber=fn;fn(connected);return()=>{subscriber=null;};}},
         queue:{async resume(){resumes++;if(resumes===2)await new Promise(resolve=>{release=resolve;});}}});
     await settle();assert.equal(resumes,1);
-    window.fire("focus");pageMenu.fire("change");subscriber(true);
+    window.fire("focus");pageMenu.fire("change");
+    await settle();assert.equal(resumes,1);
+    now+=10000;window.fire("focus");pageMenu.fire("change");subscriber(true);
     await settle();assert.equal(resumes,2);
     pageMenu.fire("change");await settle();assert.equal(resumes,2);
     release();await settle();
-    pageMenu.fire("change");await settle();assert.equal(resumes,3);
+    pageMenu.fire("change");await settle();assert.equal(resumes,2);
+    now+=10000;pageMenu.fire("change");await settle();assert.equal(resumes,3);
     document.visibilityState="hidden";window.fire("focus");pageMenu.fire("change");
     await settle();assert.equal(resumes,3);
     document.visibilityState="visible";connected=false;window.fire("focus");pageMenu.fire("change");
