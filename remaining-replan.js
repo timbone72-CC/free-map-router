@@ -3,11 +3,30 @@
         ? require("./routing.js") : root.FMRRouting;
     const google = typeof module === "object" && module.exports
         ? require("./google-route-browser.js") : null;
-    const api = factory(routing, () => google || root.FMRGoogleRouteBrowser);
+    const addressFilters = typeof module === "object" && module.exports
+        ? require("./address-filters.js") : root.FMRAddressFilters;
+    const api = factory(routing, () => google || root.FMRGoogleRouteBrowser, addressFilters);
     if (typeof module === "object" && module.exports) module.exports = api;
     if (root) root.FMRRemainingReplan = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function buildRemainingReplan(routing, googleApi) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function buildRemainingReplan(routing, googleApi, addressFilters) {
     "use strict";
+
+    const RADIUS_OPTIONS = Object.freeze(["1", "5", "10", "25", "all"]);
+    const RADIUS_KEY = "fmr.replanRadiusMiles.v1";
+
+    function normalizeRadius(value) {
+        return RADIUS_OPTIONS.includes(value) ? value : "5";
+    }
+
+    function readRadiusPreference(storage) {
+        try { return normalizeRadius(storage.getItem(RADIUS_KEY)); } catch { return "5"; }
+    }
+
+    function writeRadiusPreference(storage, value) {
+        const radius = normalizeRadius(value);
+        try { storage.setItem(RADIUS_KEY, radius); } catch { /* current dialog still works */ }
+        return radius;
+    }
 
     function point(value, label) {
         const { latitude, longitude } = value || {};
@@ -50,7 +69,7 @@
     function savedAddressOrigins(savedStops) {
         const origins = [];
         for (const stop of savedStops || []) {
-            if (!stop?.id || !stop.address || !["manual", "geocoded"].includes(stop.pinStatus)) continue;
+            if (!stop?.id || !stop.address || !addressFilters.hasMapPin(stop)) continue;
             try {
                 origins.push({
                     ...point(stop, "Starting address"),
@@ -74,6 +93,17 @@
             const words = address.split(/\s+/);
             return terms.every(term => words.some(word => word.includes(term)));
         });
+    }
+
+    function nearbyStartingAddresses(origins, query, location, radius) {
+        const rows = filterStartingAddresses(origins, query).map(origin => ({
+            origin, miles: location ? routing.distanceMiles(location, origin) : null,
+        }));
+        if (!location) return rows;
+        const limit = normalizeRadius(radius);
+        return rows.filter(row => Number.isFinite(row.miles) && (limit === "all" || row.miles <= Number(limit)))
+            .sort((a, b) => a.miles - b.miles || a.origin.label.localeCompare(b.origin.label) ||
+                a.origin.savedStopId.localeCompare(b.origin.savedStopId));
     }
 
     function savedOriginIsCurrent(origin, savedStops) {
@@ -182,5 +212,5 @@
         return { currentLocation: true, label: "Current location (Maps)" };
     }
 
-    return Object.freeze({ point, requestGps, headingOrigin, savedAddressOrigins, filterStartingAddresses, savedOriginIsCurrent, googleTiming, calculate, mapBasis, mapOrigin });
+    return Object.freeze({ RADIUS_OPTIONS, readRadiusPreference, writeRadiusPreference, nearbyStartingAddresses, point, requestGps, headingOrigin, savedAddressOrigins, filterStartingAddresses, savedOriginIsCurrent, googleTiming, calculate, mapBasis, mapOrigin });
 });

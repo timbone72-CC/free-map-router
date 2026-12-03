@@ -388,6 +388,14 @@
                                 </select>
                             </label>
                         </div>
+                        <label for="addressPinFilter">
+                            Map pin
+                            <select id="addressPinFilter">
+                                <option value="All">All addresses</option>
+                                <option value="Has pin">Has pin</option>
+                                <option value="Needs pin">Needs pin</option>
+                            </select>
+                        </label>
                         <p id="addressFilterCount" class="tiny muted" aria-live="polite"></p>
                     </div>
                     <ul id="jobList"></ul>
@@ -705,15 +713,29 @@
 
             <dialog id="remainingReplanDialog" class="panel" aria-labelledby="remainingReplanTitle" style="max-width: min(480px, 90vw); border-radius: 12px;">
                 <h3 id="remainingReplanTitle">Replan remaining stops</h3>
-                <p class="tiny muted">Only the selected route for this Day changes. No work is completed. GPS is requested once and not saved. Google routing sends the selected starting point to Google.</p>
+                <p class="tiny muted">Only the selected route for this Day changes. No work is completed. GPS is requested only when you choose a GPS action and is not saved. Google routing sends the selected starting point to Google.</p>
                 <div class="btnRow">
                     <button id="replanGps" type="button" class="btn btnSmall">Use current GPS</button>
                     <button id="replanHeading" type="button" class="btn btnSmall">Use Heading Here</button>
                 </div>
-                <label for="replanAddressSearch">Search starting addresses (not GPS)</label>
-                <input id="replanAddressSearch" type="search" placeholder="Street number, name or city" autocomplete="off" style="width:100%; box-sizing:border-box;" />
-                <p id="replanAddressMatchCount" class="tiny" role="status" aria-live="polite"></p>
-                <div id="replanStartAddress" role="group" aria-label="Matching saved starting addresses" style="display:grid;gap:4px;max-height:24vh;overflow:auto;min-width:0;"></div>
+                <details id="replanAddressPicker">
+                    <summary id="replanAddressSummary">Choose starting address</summary>
+                    <div class="btnRow">
+                        <button id="replanFindNearby" type="button" class="btn btnSmall">Find nearby (GPS)</button>
+                    </div>
+                    <div role="group" aria-label="Search radius in miles" class="btnRow">
+                        <button id="replanRadius1" type="button" class="btn btnSmall" aria-pressed="false">1 mi</button>
+                        <button id="replanRadius5" type="button" class="btn btnSmall" aria-pressed="true">5 mi</button>
+                        <button id="replanRadius10" type="button" class="btn btnSmall" aria-pressed="false">10 mi</button>
+                        <button id="replanRadius25" type="button" class="btn btnSmall" aria-pressed="false">25 mi</button>
+                        <button id="replanRadiusall" type="button" class="btn btnSmall" aria-pressed="false">All</button>
+                    </div>
+                    <p id="replanRadiusStatus" class="tiny" role="status" aria-live="polite"></p>
+                    <label for="replanAddressSearch">Search saved starting addresses</label>
+                    <input id="replanAddressSearch" type="search" placeholder="Street number, name or city" autocomplete="off" style="width:100%; box-sizing:border-box;" />
+                    <p id="replanAddressMatchCount" class="tiny" role="status" aria-live="polite"></p>
+                    <div id="replanStartAddress" role="group" aria-label="Matching saved starting addresses" style="display:grid;gap:4px;max-height:24vh;overflow:auto;min-width:0;"></div>
+                </details>
                 <div class="btnRow">
                     <button id="replanUseAddress" type="button" class="btn btnSmall" disabled>Use this address</button>
                 </div>
@@ -893,7 +915,7 @@
         <script src="fmr-rolling-backup-ui.js?v=1.0.0"></script>
         <script src="inbox.js?v=1.6.0"></script>
         <script src="address-corrections.js?v=1.0.2"></script>
-        <script src="address-filters.js?v=1.0.1"></script>
+        <script src="address-filters.js?v=1.1.0"></script>
         <script src="https://accounts.google.com/gsi/client" async></script>
         <script src="google-drive.js?v=1.9.1"></script>
         <script src="manual-work-drive.js?v=1.0.0"></script>
@@ -911,8 +933,8 @@
         <script src="planner-model.js?v=1.0.0"></script>
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
-        <script src="remaining-replan.js?v=1.3.0"></script>
-        <script src="app.js?v=3.35.6"></script>
+        <script src="remaining-replan.js?v=1.4.0"></script>
+        <script src="app.js?v=3.35.8"></script>
         <script src="google-route-browser.js?v=1.11.0"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
