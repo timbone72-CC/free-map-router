@@ -394,6 +394,7 @@
                                 <option value="All">All addresses</option>
                                 <option value="Has pin">Has pin</option>
                                 <option value="Needs pin">Needs pin</option>
+                                <option value="Needs review">Needs review</option>
                             </select>
                         </label>
                         <p id="addressFilterCount" class="tiny muted" aria-live="polite"></p>
@@ -402,7 +403,7 @@
                     <p id="bulkPinStatus" class="tiny" role="status" aria-live="polite"></p>
                     <dialog id="bulkPinDialog" class="panel" aria-labelledby="bulkPinTitle" style="max-width:min(480px,90vw);border-radius:12px;">
                         <h3 id="bulkPinTitle">Find missing map pins</h3>
-                        <p class="tiny muted">Select saved addresses needing pins in your current filters. This does not add them to a route. High-confidence property matches are saved as automatic pins; uncertain matches need manual review.</p>
+                        <p class="tiny muted">Select unattempted addresses needing pins in your current filters. This does not add them to a route. High-confidence matches are saved; uncertain matches are remembered on this device. Use Needs review to edit or explicitly retry them.</p>
                         <div class="btnRow">
                             <button id="bulkPinSelectAll" type="button" class="btn btnSmall">Select all (up to 100)</button>
                             <button id="bulkPinClear" type="button" class="btn btnSmall">Clear selection</button>
@@ -932,7 +933,7 @@
         <script src="fmr-rolling-backup-ui.js?v=1.0.0"></script>
         <script src="inbox.js?v=1.6.0"></script>
         <script src="address-corrections.js?v=1.0.2"></script>
-        <script src="address-filters.js?v=1.1.0"></script>
+        <script src="address-filters.js?v=1.2.0"></script>
         <script src="https://accounts.google.com/gsi/client" async></script>
         <script src="google-drive.js?v=1.9.1"></script>
         <script src="manual-work-drive.js?v=1.0.0"></script>
@@ -951,7 +952,7 @@
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
         <script src="remaining-replan.js?v=1.4.0"></script>
-        <script src="app.js?v=3.36.0"></script>
+        <script src="app.js?v=3.36.2"></script>
         <script src="google-route-browser.js?v=1.11.0"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>

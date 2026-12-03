@@ -132,7 +132,7 @@ test("Saved Addresses UI connects four filters and starts at all addresses", () 
     assert.match(savedPane[1], /<option value="All">All companies \/ sources<\/option>/);
     assert.match(savedPane[1], /<option value="All">All towns<\/option>/);
     assert.match(savedPane[1], /<option value="All">All counties<\/option>/);
-    assert.ok(html.indexOf("address-filters.js?v=1.1.0") < html.indexOf("app.js?v="));
+    assert.ok(html.indexOf("address-filters.js?v=1.2.0") < html.indexOf("app.js?v="));
     assert.doesNotMatch(savedPane[1], /localStorage|sessionStorage|onchange=/);
 });
 
@@ -207,4 +207,25 @@ test("pin filter distinguishes valid saved pins from missing or unverified coord
     assert.match(app,/FMRAddressFilters.hasMapPin\(job\)/);
     assert.match(app,/Map pin saved/);
     assert.match(app,/Needs map pin/);
+});
+
+test("review history is device-local, exact-address bound, and separate from saved pin status",()=>{
+    const values=new Map();
+    const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)};
+    const missing={...stops[0],pinStatus:"unverified"},other={...stops[1],pinStatus:"unverified"};
+    const saved={...stops[3],pinStatus:"manual",latitude:35,longitude:-99};
+    const all=[missing,other,saved];
+    const original=JSON.stringify(all);
+    assert.equal(filters.savePinReviewHistory(storage,all,[missing,saved]),true);
+    const rows=filters.describeStops(all,[],filters.readPinReviewHistory(storage,all));
+    assert.deepEqual(filters.filterRows(rows,{pin:"Needs review"}).map(r=>r.stop.id),[missing.id]);
+    assert.deepEqual(filters.filterRows(rows,{pin:"Needs pin"}).map(r=>r.stop.id),[other.id]);
+    assert.deepEqual(filters.filterRows(rows,{pin:"Has pin"}).map(r=>r.stop.id),[saved.id]);
+    assert.equal(JSON.stringify(all),original);
+    const changed={...missing,address:"999 Main St, Elk City, OK"};
+    assert.equal(filters.readPinReviewHistory(storage,[changed,other,saved]).size,0);
+    assert.equal(filters.savePinReviewHistory(storage,[changed,other,saved]),true);
+    assert.equal(filters.readPinReviewHistory(storage,all).size,0);
+    assert.equal(filters.readPinReviewHistory({getItem(){throw Error("unavailable");}},all).size,0);
+    assert.match(html,/<option value="Needs review">Needs review<\/option>/);
 });

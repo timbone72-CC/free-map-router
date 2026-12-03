@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const filters = require("../address-filters.js");
 
 class FakeElement {
     constructor(tagName) {
@@ -108,6 +109,12 @@ function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false
         { id: "stop-1", address: "111 First St" },
         { id: "stop-2", address: "222 Second St" },
     ];
+    const values = new Map();
+    const storage = {
+        getItem: key => values.get(key) ?? null,
+        setItem: (key, value) => values.set(key, value),
+    };
+    assert.equal(filters.savePinReviewHistory(storage, saved, saved), true);
     const addressInput = { value: "", focus() {} };
     const els = {
         jobForm: {
@@ -134,7 +141,8 @@ function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false
         routeIds,
         routeHistory: { google: { routeIds: routeIds.slice() } },
         activeRouteSlot: "google",
-        localStorage: {},
+        localStorage: storage,
+        FMRAddressFilters: filters,
         normalizeAddress: (value) => String(value || "").trim(),
         toNumberOrNull: (value) => value ? Number(value) : null,
         applyStopEdit: (records, id, draft) => {
@@ -196,6 +204,8 @@ function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false
         calls,
         routeIds,
         submit: () => handlers.submit({ preventDefault() {} }),
+        reviews: () => [...filters.readPinReviewHistory(storage, sandbox.jobs).keys()],
+        rawReviews: () => JSON.parse(storage.getItem(filters.PIN_REVIEW_KEY)),
     };
 }
 
@@ -203,6 +213,9 @@ test("saving a route-originated address returns to its stop and preserves route 
     const editor = makeSaveHarness({ routeOrigin: true });
     await editor.submit();
     assert.ok(editor.calls.includes("save:stop-2"));
+    assert.ok(!editor.calls.some(call => call.startsWith("alert:")));
+    assert.deepEqual(editor.reviews(), ["stop-1"]);
+    assert.deepEqual(editor.rawReviews(), [["stop-1", "111 first st"]]);
     assert.deepEqual(
         editor.calls.filter((call) => call.startsWith("page:") || call.startsWith("focus:") || call.startsWith("scroll:")),
         ["page:route", "focus:stop-2", "scroll:nearest"],
@@ -215,6 +228,10 @@ test("address-page edits do not automatically navigate back to Build Route", asy
     await editor.submit();
     assert.ok(editor.calls.includes("save:stop-2"));
     assert.equal(editor.calls.some((call) => call.startsWith("page:")), false);
+    assert.ok(!editor.calls.some(call => call.startsWith("alert:")));
+    assert.ok(editor.calls.includes("reset"));
+    assert.deepEqual(editor.reviews(), ["stop-1"]);
+    assert.deepEqual(editor.rawReviews(), [["stop-1", "111 first st"]]);
     assert.deepEqual(editor.routeIds, ["stop-1", "stop-2"]);
 });
 
@@ -222,6 +239,8 @@ test("a failed route-originated save stays in the editor", async () => {
     const editor = makeSaveHarness({ routeOrigin: true, failSave: true });
     await editor.submit();
     assert.ok(editor.calls.includes("alert:Correction rejected"));
+    assert.deepEqual(editor.reviews(), ["stop-1", "stop-2"]);
+    assert.deepEqual(editor.rawReviews(), [["stop-1", "111 first st"], ["stop-2", "222 second st"]]);
     assert.equal(editor.calls.some((call) => call.startsWith("page:")), false);
     assert.equal(editor.calls.includes("reset"), false);
     assert.deepEqual(editor.routeIds, ["stop-1", "stop-2"]);
@@ -233,6 +252,9 @@ test("shared route-originated save returns to the same stop without changing rou
     await editor.submit();
     assert.ok(editor.calls.includes("shared:stop-2"));
     assert.ok(editor.calls.includes("resume"));
+    assert.ok(!editor.calls.some(call => call.startsWith("alert:")));
+    assert.deepEqual(editor.reviews(), ["stop-1"]);
+    assert.deepEqual(editor.rawReviews(), [["stop-1", "111 first st"]]);
     assert.deepEqual(
         editor.calls.filter(call => /^(page|focus|scroll):/.test(call)),
         ["page:route", "focus:stop-2", "scroll:nearest"],
@@ -244,6 +266,8 @@ test("rejected shared route-originated save stays in the editor", async () => {
     const editor = makeSaveHarness({ routeOrigin: true, shared: true, failShared: true });
     await editor.submit();
     assert.ok(editor.calls.includes("alert:Shared save rejected"));
+    assert.deepEqual(editor.reviews(), ["stop-1", "stop-2"]);
+    assert.deepEqual(editor.rawReviews(), [["stop-1", "111 first st"], ["stop-2", "222 second st"]]);
     assert.ok(!editor.calls.includes("resume"));
     assert.ok(!editor.calls.includes("reset"));
     assert.ok(!editor.calls.some(call => call.startsWith("page:")));

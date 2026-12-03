@@ -812,7 +812,8 @@ function updateAddressFilterOptions(select, options, allLabel) {
 
 function getFilteredAddressRows() {
     const filters = globalThis.FMRAddressFilters;
-    const rows = filters.describeStops(jobs, readGigs(localStorage, savedJobIds()));
+    const rows = filters.describeStops(jobs, readGigs(localStorage, savedJobIds()),
+        filters.readPinReviewHistory(localStorage, jobs));
     const options = filters.availableFilters(rows);
     updateAddressFilterOptions(
         els.addressSourceFilter,
@@ -1247,8 +1248,17 @@ function renderJobsList() {
         const pinIndicator = document.createElement("div");
         pinIndicator.className = "tiny";
         const hasPin = globalThis.FMRAddressFilters.hasMapPin(job);
-        pinIndicator.textContent = hasPin ? "📍 Map pin saved" : "⚠ Needs map pin";
+        pinIndicator.textContent = hasPin ? "📍 Map pin saved" :
+            row.needsPinReview ? "Needs review — automatic lookup attempted" : "⚠ Needs map pin";
         li.appendChild(pinIndicator);
+        if (row.needsPinReview) {
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.textContent = "Retry lookup";
+            retry.style.width = "auto";
+            retry.addEventListener("click", () => openBulkPinLookup(job.id));
+            li.appendChild(retry);
+        }
         li.appendChild(checkbox);
         li.appendChild(document.createTextNode(" "));
         li.appendChild(sourceLabel);
@@ -1790,13 +1800,17 @@ function renderBulkPinControls(state) {
     }
 }
 
-function openBulkPinLookup() {
+function openBulkPinLookup(retryId = null) {
     if (pendingBulkPins) return;
     const reason = routeProjectionBusyReason();
     if (reason) { bulkPinElement("bulkPinStatus").textContent = reason; return; }
-    const candidates = getFilteredAddressRows().map(row => row.stop).filter(needsBulkPin)
+    const retry = typeof retryId === "string";
+    const candidates = getFilteredAddressRows().filter(row => retry
+        ? row.stop.id === retryId && row.needsPinReview
+        : !row.needsPinReview).map(row => row.stop).filter(needsBulkPin)
         .map(stop => ({...stop}));
-    const state = {candidates, selected:new Set(), running:false, saving:false, finished:false};
+    const state = {candidates, retry, selected:new Set(retry ? candidates.map(stop => stop.id) : []),
+        running:false, saving:false, finished:false};
     pendingBulkPins = state;
     const list = bulkPinElement("bulkPinList");
     list.textContent = "";
@@ -1820,8 +1834,8 @@ function openBulkPinLookup() {
         list.appendChild(label);
     }
     bulkPinElement("bulkPinProgress").textContent = candidates.length
-        ? candidates.length + " addresses needing lookup in the current filters."
-        : "No automatically eligible missing pins in the current filters. Manual pins require manual review.";
+        ? (retry ? "Explicit retry of this review address." : candidates.length + " unattempted addresses in the current filters.")
+        : "No unattempted missing pins in the current filters. Use Needs review to edit or retry previously attempted addresses.";
     renderBulkPinControls(state);
     bulkPinElement("bulkPinDialog").showModal();
 }
@@ -1844,8 +1858,8 @@ async function findBulkMissingPins() {
         bulkPinElement("bulkPinProgress").textContent = "Connect to the internet for address lookup."; return;
     }
     const selected = state.candidates.filter(stop => state.selected.has(stop.id));
-    const matches = new Map();
-    let attempted = 0, review = 0, skipped = 0, saved = 0, unavailable = false, saveFailed = false;
+    const matches = new Map(), reviewed = new Map();
+    let attempted = 0, review = 0, skipped = 0, saved = 0, unavailable = false, saveFailed = false, historyFailed = false;
     state.running = true;
     renderBulkPinControls(state);
     const currentMatches = (current, original) => needsBulkPin(current) &&
@@ -1853,7 +1867,10 @@ async function findBulkMissingPins() {
     try {
         for (const stop of selected) {
             if (pendingBulkPins !== state) return;
-            if (!currentMatches(jobs.find(job => job.id === stop.id), stop)) { skipped++; continue; }
+            if (!currentMatches(jobs.find(job => job.id === stop.id), stop) ||
+                (!state.retry && globalThis.FMRAddressFilters.readPinReviewHistory(localStorage, jobs).has(stop.id))) {
+                skipped++; continue;
+            }
             attempted++;
             bulkPinElement("bulkPinProgress").textContent = "Finding " + attempted + " of " + selected.length + ": " + stop.address;
             try {
@@ -1864,7 +1881,7 @@ async function findBulkMissingPins() {
                 matches.set(stop.id, {original:stop, found});
             } catch (error) {
                 if (pendingBulkPins !== state) return;
-                if (error?.code === "PIN_REVIEW") { review++; continue; }
+                if (error?.code === "PIN_REVIEW") { reviewed.set(stop.id, stop); continue; }
                 unavailable = true;
                 break;
             }
@@ -1888,6 +1905,17 @@ async function findBulkMissingPins() {
             await saveSharedStopList(next, before, {resumeAfter:false});
             saved = changed;
         }
+        // Store only completed uncertain matches for unchanged eligible rows.
+        // An outage, cancellation or stale response is not a review result.
+        const unchangedReviews = [...reviewed.values()].filter(stop =>
+            currentMatches(jobs.find(job => job.id === stop.id), stop));
+        skipped += reviewed.size - unchangedReviews.length;
+        const filters = globalThis.FMRAddressFilters;
+        if (unchangedReviews.length || saved) {
+            if (filters.savePinReviewHistory(localStorage, jobs, unchangedReviews))
+                review = unchangedReviews.length;
+            else historyFailed = true;
+        }
     } catch {
         saveFailed = true;
     } finally {
@@ -1898,7 +1926,8 @@ async function findBulkMissingPins() {
             const remaining = selected.length - saved;
             const summary = (saveFailed ? "Pin save was not confirmed." :
                 saved + " pins saved. " + remaining + " not updated in this batch.") +
-                (review ? " " + review + " need manual review." : "") +
+                (review ? " " + review + " need manual review (remembered on this device)." : "") +
+                (historyFailed ? " Review history could not be saved; those addresses may be retried." : "") +
                 (skipped ? " " + skipped + " changed or were skipped." : "") +
                 (unavailable ? " Lookup service unavailable; remaining requests stopped." : "") +
                 (saveFailed ? " Save needs review. Check shared sync before retrying." : "") +
@@ -1918,7 +1947,7 @@ async function findBulkMissingPins() {
     }
 }
 
-bulkPinElement("bulkPinOpen")?.addEventListener("click", openBulkPinLookup);
+bulkPinElement("bulkPinOpen")?.addEventListener("click", () => openBulkPinLookup());
 bulkPinElement("bulkPinSelectAll")?.addEventListener("click", () => {
     const state = pendingBulkPins;
     if (!state || state.running || state.finished) return;
@@ -2682,6 +2711,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             }
             if (changedLocalIds.length) {
                 jobs = readStops(localStorage).stops;
+                globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
                 renderJobsList();
                 refreshAddressSuggestions();
             }
@@ -3447,6 +3477,8 @@ if (els.jobForm) {
                     routeIds =
                         routeHistory[activeRouteSlot]?.routeIds.slice() || [];
                 }
+                // A changed address or resolved pin invalidates old local review history.
+                globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
                 const proposal = proposeStreetCorrection(previousAddress, address);
                 const approvedRule = proposal && confirm(
                     "Also remember this street-name correction for other house numbers " +
