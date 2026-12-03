@@ -66,7 +66,9 @@ function setup(slot = "basic", options = {}) {
     h = Routes.writeRouteHistory(localStorage, Routes.completeActivePlanStop(h, "done", ids, now), ids);
     const nodes = new Map();
     const node = () => ({
-        hidden: false, disabled: false, open: false, textContent: "", children: [], listeners: {},
+        hidden: false, disabled: false, open: false, value: "", children: [], listeners: {},
+        get textContent() { return this.text || ""; },
+        set textContent(value) { this.text = value; this.children = []; },
         addEventListener(name, callback) { this.listeners[name] = callback; },
         appendChild(child) { this.children.push(child); },
         showModal() { this.open = true; },
@@ -447,4 +449,64 @@ test("starting address list omits missing and unverified pins", () => {
     assert.equal(origins.find(o => o.savedStopId === "b").pinStatus, "manual");
     assert.equal(Replan.savedOriginIsCurrent(origins[0], jobs), true);
     assert.equal(Replan.savedOriginIsCurrent(origins[0], jobs.filter(s => s.id !== origins[0].savedStopId)), false);
+});
+
+test("starting-address search matches partial address words case-insensitively and keeps exact eligible IDs", () => {
+    const origins = Replan.savedAddressOrigins([
+        {id:"one",address:"1000 N Randall Ave, Elk City, OK 73644",latitude:35,longitude:-99,pinStatus:"manual"},
+        {id:"two",address:"207 Parkview Pl, Elk City, OK 73644",latitude:35,longitude:-99,pinStatus:"geocoded"},
+        {id:"three",address:"801 N Market St, New Cordell, OK 73632",latitude:35,longitude:-99,pinStatus:"manual"},
+        {id:"bad",address:"1000 Randall Ave",latitude:35,longitude:-99,pinStatus:"unverified"},
+    ]);
+    const match = query => Replan.filterStartingAddresses(origins, query).map(o=>o.savedStopId);
+    assert.deepEqual(match("1000 rand"),["one"]);
+    assert.deepEqual(match("ELK CITY"),["one","two"]);
+    assert.deepEqual(match("park, elk"),["two"]);
+    assert.deepEqual(match("73632"),["three"]);
+    assert.deepEqual(match("nonexistent"),[]);
+    assert.deepEqual(match(""),["one","two","three"]);
+});
+
+test("search filters the actual selector, invalidates stale previews and makes no writes or paid calls", async () => {
+    const h=setup();
+    const s=h.sandbox;
+    const writes=h.writes();
+    s.beginRemainingReplan();
+    const search=h.get("replanAddressSearch");
+    const select=h.get("replanStartAddress");
+    select.value="done";
+    select.listeners.change();
+    await s.calculateRemainingReplan("address");
+    assert.equal(h.get("replanApply").disabled,false);
+    search.value="near f";
+    search.listeners.input();
+    assert.deepEqual(select.children.map(o=>o.value),["","b"]);
+    assert.equal(select.value,"");
+    assert.equal(h.get("replanApply").disabled,true);
+    assert.equal(h.get("replanUseAddress").disabled,true);
+    select.value="b";
+    select.listeners.change();
+    assert.equal(h.get("replanUseAddress").disabled,false);
+    await s.calculateRemainingReplan("address");
+    assert.match(h.get("replanOriginSummary").textContent,/Near field/);
+    search.value="no such address";
+    search.listeners.input();
+    assert.equal(select.children[0].textContent,"No matching addresses");
+    assert.equal(select.disabled,true);
+    assert.equal(h.get("replanUseAddress").disabled,true);
+    assert.equal(s.applyRemainingReplan(),false);
+    // A stale ID cannot bypass the filtered list.
+    select.value="b";
+    await s.calculateRemainingReplan("address");
+    assert.equal(h.get("replanApply").disabled,true);
+    search.value="";
+    search.listeners.input();
+    assert.equal(select.children.length,5);
+    h.get("replanCancel").listeners.click();
+    s.beginRemainingReplan();
+    assert.equal(search.value,"");
+    assert.equal(select.value,"");
+    assert.equal(h.writes(),writes);
+    assert.equal(h.gpsCalls(),0);
+    assert.equal(h.googleCalls(),0);
 });

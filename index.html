@@ -710,7 +710,9 @@
                     <button id="replanGps" type="button" class="btn btnSmall">Use current GPS</button>
                     <button id="replanHeading" type="button" class="btn btnSmall">Use Heading Here</button>
                 </div>
-                <label for="replanStartAddress">Choose starting address (not GPS)</label>
+                <label for="replanAddressSearch">Search starting addresses (not GPS)</label>
+                <input id="replanAddressSearch" type="search" placeholder="Street number, name or city" autocomplete="off" style="width:100%; box-sizing:border-box;" />
+                <label for="replanStartAddress">Choose matching address</label>
                 <div class="btnRow">
                     <select id="replanStartAddress" aria-label="Choose saved starting address" disabled style="max-width:100%; min-width:0;"></select>
                     <button id="replanUseAddress" type="button" class="btn btnSmall" disabled>Use this address</button>
@@ -909,8 +911,8 @@
         <script src="planner-model.js?v=1.0.0"></script>
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
-        <script src="remaining-replan.js?v=1.1.0"></script>
-        <script src="app.js?v=3.35.2"></script>
+        <script src="remaining-replan.js?v=1.2.0"></script>
+        <script src="app.js?v=3.35.4"></script>
         <script src="google-route-browser.js?v=1.11.0"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
