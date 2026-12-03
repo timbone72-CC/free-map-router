@@ -52,3 +52,16 @@ No requirement to repeat unrelated workflows.
 Rollback: revert this PR and deploy the previous compatible candidate
 00133-z7z. The prior runtime ignores the new local history key. Successful
 pin saves are not undone by code rollback; no stale shared backup restore.
+
+## CI correction
+
+Initial CI run 47162250487 passed 1158/1160 tests. Two route-originated
+address-edit tests failed because their isolated VM omitted the real
+FMRAddressFilters dependency and did not provide persistent local storage.
+The production startup already loads the dependency. Corrected the fixture
+to use the actual module and seed review history for two addresses. Original
+route-return and membership assertions are unchanged; successful local and
+shared edits must prune only the changed review entry, reset/navigate as
+appropriate, and produce no alert. Failed edits must leave both entries
+intact. No runtime change. Combined targeted regression: 26/26 passed.
+Fresh exact-head CI required before merge.
