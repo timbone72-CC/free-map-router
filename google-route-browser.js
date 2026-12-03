@@ -934,6 +934,30 @@
             }
         }
 
+        // Reuse the authenticated optimizer and its single-flight gate. This
+        // calculation never applies a route; the app owns preview and commit.
+        bridge.registerRemainingReplanOptimizer?.(async snapshot => {
+            if (!authorized()) {
+                throw new Error("Connect Google in Settings before replanning.");
+            }
+            if (optimizing) throw new Error("Another Google calculation is in progress.");
+            optimizing = true;
+            optimizeButton.disabled = true;
+            if (newStopButton) newStopButton.disabled = true;
+            try {
+                return await optimizeWithGoogle({ snapshot, idToken, sessionRequest });
+            } catch (error) {
+                if (error?.statusCode === 401 || error?.statusCode === 403) rejectGoogleIdentity(error);
+                throw error;
+            } finally {
+                optimizing = false;
+                optimizeButton.disabled = !authorized();
+                if (newStopButton && newStopSelect) {
+                    newStopButton.disabled = !authorized() || !newStopSelect.value || newStopSelect.disabled;
+                }
+            }
+        });
+
         async function refreshBackendWorkbookInbox({
             allowStaleConfirmation = false,
         } = {}) {

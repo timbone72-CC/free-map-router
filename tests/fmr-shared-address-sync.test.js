@@ -394,7 +394,7 @@ test("actual workbook refresh and projection guard recover shared changes before
     const context={...history,...inbox,...corrections,localStorage,
         FMRRouteConnection:{isConnected:()=>true},FMRRouteWorkClear:require("../route-work-clear.js"),
         driveInboxSyncPromise:null,workbookInboxApplying:false,editingJobId:null,routeOrderSendPromise:null,
-        googleInsertionBusy:false,pendingAssumedRouteLocation:null,jobs:[a],routeHistory:plan,routeIds:[a.id],
+        googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,jobs:[a],routeHistory:plan,routeIds:[a.id],
         activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},readStops:()=>({stops:f.local.readStops()}),
         loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
         confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
@@ -406,6 +406,19 @@ test("actual workbook refresh and projection guard recover shared changes before
         slice("let sharedAddressController = null;","\nasync function saveSharedAddress")+"\n"+
         slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
     context.FMRSharedAddressControls.bind(c);
+    // A replan preview is an active operator action. It must block shared
+    // projection and destructive plan clearing until Apply or Cancel.
+    const controls=context.FMRSharedAddressControls;
+    const beforePreview=localStorage.getItem(history.STORAGE_KEY);
+    context.pendingRemainingReplan={context:{slot:"google"},result:null};
+    assert.equal(controls.canAutoRefresh(),false);
+    assert.equal(controls.local.canProject({changedLocalIds:[a.id],homeChanged:false,preferenceChanged:false}),false);
+    assert.equal(controls.getProjectionBlock().canClearPlan,false);
+    assert.match(controls.getProjectionBlock().reason,/Apply or cancel the remaining-route preview/);
+    assert.throws(()=>controls.clearEntireLocalPlan(),/Finish the current edit or route operation first/);
+    assert.equal(localStorage.getItem(history.STORAGE_KEY),beforePreview);
+    context.pendingRemainingReplan=null;
+    assert.equal(controls.canAutoRefresh(),true);
     let checks=0;
     f.local.canProject=args=>{
         checks++;

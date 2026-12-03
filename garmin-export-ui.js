@@ -56,6 +56,10 @@
     }
 
     function exportGarminGpx() {
+        if (globalThis.FMRRouteBridge?.fieldStartActive?.()) {
+            alert("A field route starts from a live or assumed location. Use Google Maps for this route; Garmin export is available for Home-based routes.");
+            return;
+        }
         const home = globalThis.FMRContract.readHome(localStorage);
         if (!home) {
             alert("Save your Home / Route Base first.");

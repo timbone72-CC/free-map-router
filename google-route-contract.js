@@ -448,6 +448,17 @@
             );
         }
 
+        // A stale backend may silently ignore an unknown origin field. Refuse
+        // to present a Home-based calculation as a field replan.
+        let origin = null;
+        if (normalizedRequest.origin) {
+            try { origin = normalizePoint(response.origin, "response.origin"); }
+            catch { fail("FIELD_ORIGIN_UNCONFIRMED", "Google could not confirm the field starting point. Update the app and retry."); }
+            if (origin.latitude !== normalizedRequest.origin.latitude ||
+                origin.longitude !== normalizedRequest.origin.longitude) {
+                fail("FIELD_ORIGIN_UNCONFIRMED", "Google returned a different field starting point. No route was changed.");
+            }
+        }
         const expectedIds = normalizedRequest.stops.map((stop) => stop.id);
         const orderedStopIds = validateOrderedStopIds(
             expectedIds,
@@ -473,6 +484,7 @@
 
         return {
             requestId,
+            ...(origin ? { origin } : {}),
             orderedStopIds,
             skippedStopIds: [],
             totalDistanceMeters: optionalNonnegativeNumber(

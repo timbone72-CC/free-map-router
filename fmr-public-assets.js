@@ -16,7 +16,7 @@ const PUBLIC_FILES = Object.freeze([
     "route-order-ui.js", "google-route-contract.js", "routing.js", "garmin-gpx.js",
     "manual-gigs.js", "work-item-planning-runtime.js", "gig-handoff-ui.js",
     "route-work-controls.js", "planner-model.js", "route-plan-controls.js",
-    "assumed-route-location.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
+    "assumed-route-location.js", "remaining-replan.js", "app.js", "google-route-browser.js", "garmin-export-ui.js",
     "vendor/leaflet.css", "vendor/leaflet.js", "fmr-connection-ui.js",
     "fmr-device-recovery.js", "fmr-rolling-backup-ui.js", "fmr-startup.js", "work-item-planning-controls.js",
     "fmr-shared-sync-queue.js", "fmr-shared-address-sync.js", "fmr-shared-sync-ui.js",
@@ -126,7 +126,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
     const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
     // Distinct workspace asset URLs prevent an old service worker from
     // serving a mixed release during a network-only Update App.
-    if (workspace) html = html.replace("app.js?v=3.34.27","app.js?v=3.34.29")
+    if (workspace) html = html.replace("app.js?v=3.35.0","app.js?v=3.35.1")
         .replace("manual-gigs.js?v=2.1.5","manual-gigs.js?v=2.1.8")
         .replace("manual-work-library.js?v=2.0.0","manual-work-library.js?v=2.0.1")
         .replace("workday-context.js?v=1.0.1","workday-context.js?v=1.0.2")

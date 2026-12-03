@@ -476,6 +476,7 @@
             return {
                 routeIds,
                 sourceUpdatedAt,
+                ...(routeIds.length && value.fieldStart === true ? { fieldStart: true } : {}),
                 ...(planningDate ? { planningDate } : {}),
                 optimizationStatus:
                     routeIds.length === 0
@@ -499,7 +500,7 @@
                     value.gigManagedStopIds,
                     routeIds,
                 ),
-                schedule: allowGoogleSchedule
+                schedule: allowGoogleSchedule && value.fieldStart !== true
                     ? normalizeStoredGoogleSchedule(value.schedule, routeIds)
                     : null,
             };
@@ -768,6 +769,7 @@
                 routeIds: snapshot.routeIds,
                 sourceUpdatedAt: snapshot.sourceUpdatedAt,
                 optimizationStatus: snapshot.optimizationStatus,
+                fieldStart: snapshot.fieldStart === true,
                 orderIdsByStopId: snapshot.orderIdsByStopId,
                 workbookPayByStopId: snapshot.workbookPayByStopId,
                 gigIdsByStopId: snapshot.gigIdsByStopId,
@@ -1345,7 +1347,7 @@
             return slot === "basic" ? "basic" : "google";
         }
 
-        function replaceRoute(history, slot, routeIds, validIds = null) {
+        function replaceRoute(history, slot, routeIds, validIds = null, { fromHome = false } = {}) {
             const normalized = normalizeRouteHistory(history, validIds);
             const key = normalizedSlot(slot);
             const existing = normalized[key];
@@ -1353,6 +1355,7 @@
                 {
                     routeIds,
                     sourceUpdatedAt: existing?.sourceUpdatedAt || null,
+                    fieldStart: !fromHome && existing?.fieldStart === true,
                     optimizationStatus:
                         existing?.optimizationStatus || "not_optimized",
                     orderIdsByStopId: existing?.orderIdsByStopId,
@@ -1965,7 +1968,7 @@
             const plan = history?.activePlan;
             const day = plan?.days?.find((item) => item.dayId === plan.activeDayId);
             const google = day?.google;
-            if (!google?.routeIds?.length || !stopId || google.routeIds.includes(stopId)) {
+            if (!google?.routeIds?.length || google.fieldStart || !stopId || google.routeIds.includes(stopId)) {
                 return false;
             }
             if (plan.days.some((item) =>
@@ -2067,6 +2070,7 @@
                 [slot]: {
                     ...day[slot],
                     routeIds: orderedIds.slice(),
+                    fieldStart: true,
                     optimizationStatus: slot === "google" ? "google_optimized" : "basic_optimized",
                     schedule: null,
                 },
