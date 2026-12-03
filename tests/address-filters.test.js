@@ -132,7 +132,7 @@ test("Saved Addresses UI connects four filters and starts at all addresses", () 
     assert.match(savedPane[1], /<option value="All">All companies \/ sources<\/option>/);
     assert.match(savedPane[1], /<option value="All">All towns<\/option>/);
     assert.match(savedPane[1], /<option value="All">All counties<\/option>/);
-    assert.ok(html.indexOf("address-filters.js?v=1.0.1") < html.indexOf("app.js?v="));
+    assert.ok(html.indexOf("address-filters.js?v=1.1.0") < html.indexOf("app.js?v="));
     assert.doesNotMatch(savedPane[1], /localStorage|sessionStorage|onchange=/);
 });
 
@@ -183,4 +183,28 @@ test("app filters the displayed address list and Select All through one read-onl
     assert.ok(ctx.els.addressSourceFilter.options.some((option) => option.value === "NEW CLIENT"));
     assert.match(app, /const filtered = getFilteredJobs\(\);[\s\S]*for \(const j of filtered\)/);
     assert.match(app, /for \(const row of filtered\) \{\s*const job = row.stop/);
+});
+
+test("pin filter distinguishes valid saved pins from missing or unverified coordinates", () => {
+    const fixture = [
+        {...stops[0], latitude:35, longitude:-99, pinStatus:"manual"},
+        {...stops[1], latitude:34, longitude:-98, pinStatus:"geocoded"},
+        {...stops[2], latitude:null, longitude:null, pinStatus:"unverified"},
+        {...stops[3], latitude:35, longitude:-99, pinStatus:"unverified"},
+        {id:"bad",address:"Invalid coordinates",latitude:95,longitude:-99,pinStatus:"manual"},
+        {id:"zero",address:"Zero coordinates",latitude:0,longitude:0,pinStatus:"geocoded"},
+    ];
+    const before=JSON.stringify(fixture);
+    const rows=filters.describeStops(fixture,gigs);
+    assert.deepEqual(filters.filterRows(rows,{pin:"Has pin"}).map(r=>r.stop.id),["one","two","zero"]);
+    assert.deepEqual(filters.filterRows(rows,{pin:"Needs pin"}).map(r=>r.stop.id),["three","four","bad"]);
+    assert.deepEqual(filters.filterRows(rows,{pin:"Needs pin",town:"Elk City"}).map(r=>r.stop.id),["four"]);
+    assert.deepEqual(filters.filterRows(rows,{pin:"Has pin",source:"GIS",query:"101 main"}).map(r=>r.stop.id),["one"]);
+    assert.equal(JSON.stringify(fixture),before);
+    assert.match(html,/id="addressPinFilter"/);
+    assert.match(app,/pin: els.addressPinFilter\?\.value/);
+    assert.match(app,/els.addressPinFilter,\s*\]\)/);
+    assert.match(app,/FMRAddressFilters.hasMapPin\(job\)/);
+    assert.match(app,/Map pin saved/);
+    assert.match(app,/Needs map pin/);
 });

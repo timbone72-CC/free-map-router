@@ -510,3 +510,102 @@ test("search filters the actual selector, invalidates stale previews and makes n
     assert.equal(h.gpsCalls(),0);
     assert.equal(h.googleCalls(),0);
 });
+
+test("nearby saved origins use straight-line radius, nearest-first order, and original origin objects", () => {
+    const fixtures=[
+        {id:"a",address:"101 Main St, Elk City",latitude:35.07,longitude:-99,pinStatus:"manual"},
+        {id:"b",address:"202 Main St, Elk City",latitude:35.01,longitude:-99,pinStatus:"geocoded"},
+        {id:"c",address:"303 Main St, Elk City",latitude:35.08,longitude:-99,pinStatus:"manual"},
+        {id:"d",address:"404 Main St, Elk City",latitude:35.3,longitude:-99,pinStatus:"manual"},
+        {id:"e",address:"505 Main St, Elk City",latitude:35.001,longitude:-99,pinStatus:"unverified"},
+    ];
+    const origins=Replan.savedAddressOrigins(fixtures);
+    const fix={latitude:35,longitude:-99};
+    const before=JSON.stringify(origins);
+    const nearby=(radius,query="",location=fix)=>Replan.nearbyStartingAddresses(origins,query,location,radius);
+    const idsFor=rows=>rows.map(r=>r.origin.savedStopId);
+    assert.deepEqual(idsFor(nearby("1")),["b"]);
+    assert.deepEqual(idsFor(nearby("5")),["b","a"]);
+    assert.deepEqual(idsFor(nearby("10")),["b","a","c"]);
+    assert.deepEqual(idsFor(nearby("25")),["b","a","c","d"]);
+    assert.deepEqual(idsFor(nearby("all")),["b","a","c","d"]);
+    assert.deepEqual(idsFor(nearby("5","101 Main")),["a"]);
+    assert.deepEqual(idsFor(nearby("5","303 Main")),[]);
+    assert.deepEqual(idsFor(nearby("5","",null)),["a","b","c","d"]);
+    assert.equal(nearby("5")[0].origin,origins[1]);
+    assert.equal(Replan.savedOriginIsCurrent(nearby("5")[0].origin,fixtures),true);
+    assert.equal(JSON.stringify(origins),before);
+});
+
+test("nearby lookup uses one explicit GPS request; changing radius never calculates or writes a route", async () => {
+    const h=setup();
+    const s=h.sandbox;
+    const writes=h.writes();
+    s.beginRemainingReplan();
+    const state=s.pendingRemainingReplan;
+    assert.equal(state.radius,"5");
+    assert.equal(h.get("replanAddressPicker").open,false);
+    assert.equal(h.gpsCalls(),0);
+    assert.equal(h.get("replanAddressMatchCount").textContent,"4 saved addresses");
+    await s.findNearbyReplanAddresses();
+    assert.equal(h.gpsCalls(),1);
+    assert.equal(h.googleCalls(),0);
+    assert.equal(h.writes(),writes);
+    assert.equal(h.get("replanAddressPicker").open,true);
+    assert.equal(h.get("replanAddressMatchCount").textContent,"1 nearby address");
+    assert.deepEqual(h.get("replanStartAddress").children.map(o=>o.value),["b"]);
+    assert.match(h.get("replanStartAddress").children[0].textContent,/0.0 mi/);
+    h.get("replanStartAddress").children[0].listeners.click();
+    assert.equal(h.get("replanAddressPicker").open,false);
+    assert.match(h.get("replanAddressSummary").textContent,/Near field/);
+    assert.equal(h.get("replanUseAddress").disabled,false);
+    await s.calculateRemainingReplan("address");
+    assert.equal(h.get("replanApply").disabled,false);
+    h.get("replanRadius25").listeners.click();
+    assert.equal(h.get("replanApply").disabled,true);
+    assert.deepEqual(h.get("replanStartAddress").children.map(o=>o.value),["b","later"]);
+    assert.equal(h.gpsCalls(),1);
+    assert.equal(h.googleCalls(),0);
+    assert.equal(h.writes(),writes);
+    h.get("replanCancel").listeners.click();
+    s.beginRemainingReplan();
+    assert.equal(s.pendingRemainingReplan.radius,"25");
+    assert.equal(s.pendingRemainingReplan.nearbyLocation,null);
+    assert.equal(h.get("replanAddressPicker").open,false);
+    assert.equal(h.gpsCalls(),1);
+    assert.equal(h.writes(),writes);
+});
+
+test("inaccurate nearby GPS falls back to all pinned addresses and ignores late callbacks after cancel", async () => {
+    const h=setup("basic",{accuracy:1001});
+    h.sandbox.beginRemainingReplan();
+    await h.sandbox.findNearbyReplanAddresses();
+    assert.equal(h.sandbox.pendingRemainingReplan.nearbyLocation,null);
+    assert.match(h.get("replanRadiusStatus").textContent,/Searching all pinned addresses/);
+    assert.equal(h.get("replanStartAddress").children.length,4);
+    assert.equal(h.gpsCalls(),1);
+    assert.equal(h.googleCalls(),0);
+    const delayed={};
+    const late=setup("basic",{deferGps:delayed});
+    const writes=late.writes();
+    late.sandbox.beginRemainingReplan();
+    const pending=late.sandbox.findNearbyReplanAddresses();
+    late.get("replanCancel").listeners.click();
+    delayed.resolve();
+    await pending;
+    assert.equal(late.sandbox.pendingRemainingReplan,null);
+    assert.equal(late.get("remainingReplanDialog").open,false);
+    assert.equal(late.writes(),writes);
+});
+
+test("radius preference stores only a validated option and falls back safely on storage failure", () => {
+    const map=new Map();
+    const storage={getItem:k=>map.get(k),setItem:(k,v)=>map.set(k,v)};
+    assert.equal(Replan.readRadiusPreference(storage),"5");
+    assert.equal(Replan.writeRadiusPreference(storage,"10"),"10");
+    assert.equal(Replan.readRadiusPreference(storage),"10");
+    assert.deepEqual([...map.values()],["10"]);
+    assert.equal(Replan.writeRadiusPreference(storage,"invalid"),"5");
+    assert.equal(Replan.readRadiusPreference({getItem(){throw Error("blocked")}}),"5");
+    assert.equal(Replan.writeRadiusPreference({setItem(){throw Error("blocked")}},"all"),"all");
+});

@@ -84,6 +84,14 @@
         ) || UNKNOWN_COUNTY;
     }
 
+    function hasMapPin(stop) {
+        const {latitude, longitude, pinStatus} = stop || {};
+        return ["manual", "geocoded"].includes(pinStatus) &&
+            latitude != null && latitude !== "" && longitude != null && longitude !== "" &&
+            Number.isFinite(Number(latitude)) && Math.abs(Number(latitude)) <= 90 &&
+            Number.isFinite(Number(longitude)) && Math.abs(Number(longitude)) <= 180;
+    }
+
     function describeStops(stops, gigs = []) {
         const gigSourcesByStop = new Map();
         for (const gig of Array.isArray(gigs) ? gigs : []) {
@@ -134,7 +142,7 @@
         };
     }
 
-    function filterRows(rows, { query = "", source = "All", town = "All", county = "All" } = {}) {
+    function filterRows(rows, { query = "", source = "All", town = "All", county = "All", pin = "All" } = {}) {
         const needle = clean(query).toLocaleLowerCase();
         const selectedSource = clean(source) || "All";
         return (Array.isArray(rows) ? rows : []).filter((row) => {
@@ -144,6 +152,8 @@
             ) return false;
             if (town !== "All" && row.town !== town) return false;
             if (county !== "All" && row.county !== county) return false;
+            if (pin === "Has pin" && !hasMapPin(row.stop)) return false;
+            if (pin === "Needs pin" && hasMapPin(row.stop)) return false;
             if (!needle) return true;
             return [
                 row.stop?.address, row.stop?.label, row.stop?.notes,
@@ -152,5 +162,5 @@
         });
     }
 
-    return { describeStops, availableFilters, filterRows, townForStop, countyForStop };
+    return { describeStops, availableFilters, filterRows, townForStop, countyForStop, hasMapPin };
 });

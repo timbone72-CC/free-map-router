@@ -555,6 +555,7 @@ const els = {
     addressSourceFilter: document.getElementById("addressSourceFilter"),
     addressTownFilter: document.getElementById("addressTownFilter"),
     addressCountyFilter: document.getElementById("addressCountyFilter"),
+    addressPinFilter: document.getElementById("addressPinFilter"),
     addressFilterCount: document.getElementById("addressFilterCount"),
     routeList: document.getElementById("routeList"),
     reverseRoute: document.getElementById("reverseRoute"),
@@ -832,6 +833,7 @@ function getFilteredAddressRows() {
         source: els.addressSourceFilter?.value || "All",
         town: els.addressTownFilter?.value || "All",
         county: els.addressCountyFilter?.value || "All",
+        pin: els.addressPinFilter?.value || "All",
     });
 }
 
@@ -1241,6 +1243,11 @@ function renderJobsList() {
             renderAll();
         });
 
+        const pinIndicator = document.createElement("div");
+        pinIndicator.className = "tiny";
+        const hasPin = globalThis.FMRAddressFilters.hasMapPin(job);
+        pinIndicator.textContent = hasPin ? "📍 Map pin saved" : "⚠ Needs map pin";
+        li.appendChild(pinIndicator);
         li.appendChild(checkbox);
         li.appendChild(document.createTextNode(" "));
         li.appendChild(sourceLabel);
@@ -1748,6 +1755,7 @@ for (const filter of [
     els.addressSourceFilter,
     els.addressTownFilter,
     els.addressCountyFilter,
+    els.addressPinFilter,
 ]) {
     filter?.addEventListener(
         filter === els.addressSearch ? "input" : "change",
@@ -3996,6 +4004,13 @@ function remainingReplanContext() {
 
 function replanElement(id) { return document.getElementById(id); }
 
+function replanMatchingAddresses(state) {
+    return globalThis.FMRRemainingReplan.nearbyStartingAddresses(
+        state?.context.startingAddresses || [], replanElement("replanAddressSearch").value,
+        state?.nearbyLocation || null, state?.radius || "5",
+    );
+}
+
 function renderRemainingReplanDialog(state) {
     const ready = Boolean(state?.result);
     replanElement("replanGps").disabled = !state || state.calculating;
@@ -4005,7 +4020,22 @@ function renderRemainingReplanDialog(state) {
     const addresses = state?.context.startingAddresses || [];
     const search = replanElement("replanAddressSearch");
     search.disabled = !state || state.calculating || !addresses.length;
-    const matches = globalThis.FMRRemainingReplan.filterStartingAddresses(addresses, search.value);
+    const matches = replanMatchingAddresses(state);
+    const radius = state?.radius || "5";
+    replanElement("replanFindNearby").disabled = !state || state.calculating || !addresses.length;
+    for (const value of globalThis.FMRRemainingReplan.RADIUS_OPTIONS) {
+        const button = replanElement("replanRadius" + value);
+        button.disabled = !state || state.calculating;
+        button.setAttribute("aria-pressed", String(value === radius));
+        button.style.fontWeight = value === radius ? "bold" : "";
+        button.style.outline = value === radius ? "2px solid currentColor" : "";
+    }
+    replanElement("replanRadiusStatus").textContent = state?.nearbyLocation
+        ? radius === "all" ? "All pinned addresses, nearest first." : "Within " + radius + " mi of GPS (straight-line distance)."
+        : state?.nearbyError || "Find nearby to use GPS. Until then, all pinned addresses are searchable.";
+    const selectedOrigin = matches.find(row => row.origin.savedStopId === state?.selectedAddressId)?.origin;
+    replanElement("replanAddressSummary").textContent = selectedOrigin
+        ? selectedOrigin.label.replace("Assumed start — ", "") : "Choose starting address";
     for (const button of replanElement("replanStartAddress").children) {
         button.disabled = !state || state.calculating;
         const selected = button.value === state?.selectedAddressId;
@@ -4014,7 +4044,7 @@ function renderRemainingReplanDialog(state) {
         button.style.outline = selected ? "2px solid currentColor" : "";
     }
     replanElement("replanUseAddress").disabled = !state || state.calculating ||
-        !matches.some(origin => origin.savedStopId === state.selectedAddressId);
+        !matches.some(row => row.origin.savedStopId === state.selectedAddressId);
     replanElement("replanApply").disabled = !ready || state.calculating;
     replanElement("replanPreview").hidden = !ready;
     replanElement("replanStatus").textContent = state?.message || "";
@@ -4035,25 +4065,33 @@ function renderRemainingReplanDialog(state) {
 function populateReplanStartingAddresses(state) {
     const list = replanElement("replanStartAddress");
     const addresses = state.context.startingAddresses;
-    const matches = globalThis.FMRRemainingReplan.filterStartingAddresses(addresses, replanElement("replanAddressSearch").value);
-    if (!matches.some(origin => origin.savedStopId === state.selectedAddressId)) state.selectedAddressId = "";
+    const matches = replanMatchingAddresses(state);
+    if (!matches.some(row => row.origin.savedStopId === state.selectedAddressId)) state.selectedAddressId = "";
     list.textContent = "";
+    const query = replanElement("replanAddressSearch").value.trim();
+    const nearby = state.nearbyLocation && state.radius !== "all";
     replanElement("replanAddressMatchCount").textContent = !addresses.length ? "No saved addresses with map pins."
-        : matches.length ? matches.length + " matching address" + (matches.length === 1 ? "" : "es") : "No matching addresses.";
-    for (const origin of matches) {
+        : matches.length ? matches.length + (query ? " matching" : nearby ? " nearby" : " saved") +
+            " address" + (matches.length === 1 ? "" : "es")
+        : nearby ? "No addresses found within this radius. Increase the radius or choose All."
+            : "No matching addresses.";
+    for (const {origin, miles} of matches) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn btnSmall";
         button.style.cssText = "width:100%;text-align:left;white-space:normal;overflow-wrap:anywhere;";
         button.value = origin.savedStopId;
-        button.textContent = origin.label.replace("Assumed start — ", "");
+        const address = origin.label.replace("Assumed start — ", "");
+        button.textContent = address + (miles == null ? "" : " — " + miles.toFixed(1) + " mi");
         button.setAttribute("aria-pressed", String(origin.savedStopId === state.selectedAddressId));
         button.addEventListener("click", () => {
-            if (pendingRemainingReplan !== state || state.calculating) return;
+            if (pendingRemainingReplan !== state || state.calculating ||
+                !replanMatchingAddresses(state).some(row => row.origin.savedStopId === origin.savedStopId)) return;
             state.selectedAddressId = origin.savedStopId;
             state.result = null;
             state.origin = null;
-            state.message = "Selected: " + button.textContent + ". Press Use this address.";
+            state.message = "Selected: " + address + ". Press Use this address.";
+            replanElement("replanAddressPicker").open = false;
             renderRemainingReplanDialog(state);
         });
         list.appendChild(button);
@@ -4067,10 +4105,13 @@ function beginRemainingReplan() {
         const context = remainingReplanContext();
         pendingRemainingReplan = {
             context, calculating: false, result: null, origin: null, selectedAddressId: "",
+            radius: globalThis.FMRRemainingReplan.readRadiusPreference(localStorage),
+            nearbyLocation: null, nearbyError: "",
             message: (context.slot === "basic" ? "Basic" : "Google") +
                 " Route — " + context.stops.length + " remaining stops. Choose your starting location.",
         };
         replanElement("replanAddressSearch").value = "";
+        replanElement("replanAddressPicker").open = false;
         populateReplanStartingAddresses(pendingRemainingReplan);
         renderRemainingReplanDialog(pendingRemainingReplan);
         dialog.showModal();
@@ -4099,8 +4140,7 @@ async function calculateRemainingReplan(source) {
         const origin = source === "gps"
             ? await api.requestGps(globalThis.navigator?.geolocation)
             : source === "heading" ? api.headingOrigin(state.context.assumedStop)
-                : api.filterStartingAddresses(state.context.startingAddresses, replanElement("replanAddressSearch").value)
-                    .find(item => item.savedStopId === state.selectedAddressId);
+                : replanMatchingAddresses(state).find(row => row.origin.savedStopId === state.selectedAddressId)?.origin;
         if (!origin) throw new Error("Choose a saved starting address with a map pin.");
         if (pendingRemainingReplan !== state) return;
         const current = remainingReplanContext();
@@ -4125,6 +4165,47 @@ async function calculateRemainingReplan(source) {
             renderRemainingReplanDialog(state);
         }
     }
+}
+
+async function findNearbyReplanAddresses() {
+    const state = pendingRemainingReplan;
+    if (!state || state.calculating || !state.context.startingAddresses.length) return;
+    state.calculating = true;
+    state.result = null;
+    state.origin = null;
+    state.selectedAddressId = "";
+    state.nearbyLocation = null;
+    state.nearbyError = "";
+    state.message = "Getting location for nearby addresses…";
+    renderRemainingReplanDialog(state);
+    try {
+        const fix = await globalThis.FMRRemainingReplan.requestGps(globalThis.navigator?.geolocation);
+        if (pendingRemainingReplan !== state) return;
+        state.nearbyLocation = fix;
+        state.message = "Choose a nearby saved address.";
+    } catch {
+        if (pendingRemainingReplan !== state) return;
+        state.nearbyError = "GPS unavailable or inaccurate. Searching all pinned addresses instead.";
+        state.message = state.nearbyError;
+    } finally {
+        if (pendingRemainingReplan === state) {
+            state.calculating = false;
+            replanElement("replanAddressPicker").open = true;
+            populateReplanStartingAddresses(state);
+            renderRemainingReplanDialog(state);
+        }
+    }
+}
+
+function changeReplanRadius(value) {
+    const state = pendingRemainingReplan;
+    if (!state || state.calculating) return;
+    state.radius = globalThis.FMRRemainingReplan.writeRadiusPreference(localStorage, value);
+    state.result = null;
+    state.origin = null;
+    state.message = state.nearbyLocation ? "Choose a starting address." : "Find nearby to apply the radius.";
+    populateReplanStartingAddresses(state);
+    renderRemainingReplanDialog(state);
 }
 
 function applyRemainingReplan() {
@@ -4164,6 +4245,10 @@ function applyRemainingReplan() {
 replanElement("replanRemaining")?.addEventListener("click", beginRemainingReplan);
 replanElement("replanGps")?.addEventListener("click", () => void calculateRemainingReplan("gps"));
 replanElement("replanHeading")?.addEventListener("click", () => void calculateRemainingReplan("heading"));
+replanElement("replanFindNearby")?.addEventListener("click", () => void findNearbyReplanAddresses());
+for (const value of globalThis.FMRRemainingReplan.RADIUS_OPTIONS) {
+    replanElement("replanRadius" + value)?.addEventListener("click", () => changeReplanRadius(value));
+}
 replanElement("replanAddressSearch")?.addEventListener("input", () => {
     const state = pendingRemainingReplan;
     if (!state || state.calculating) return;
