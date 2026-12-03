@@ -106,6 +106,9 @@
                 }
                 try{
                     const review=await controller.reviewPending();
+                    if(Number.isInteger(review.localCount)&&Number.isInteger(review.sharedCount))
+                        addLine(doc,details,review.localCount+" local addresses; "+review.sharedCount+" shared addresses.");
+                    if(state.code)addLine(doc,details,"Sync status: "+state.code);
                     if(!review.entries.length){addLine(doc,details,"No pending address operations. If sync is deferred, finish the protected route or edit, then Sync now.");return;}
                     for(const e of review.entries){
                         addLine(doc,details,(e.confirmed?"Confirmed, awaiting local application":"Pending")+" — "+e.operationId);

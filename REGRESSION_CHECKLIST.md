@@ -77,6 +77,10 @@ identity, or a script that can affect the Address page.
 - [ ] Shared address deletion lists the exact attached manual gigs and deletes
       them with the selected addresses after one confirmation. No unrelated
       gig is removed or orphaned; stale gig snapshots are refused.
+- [ ] A confirmed shared deletion removes the exact mapped addresses and their
+      local gig/route references on the other approved devices. Unrelated
+      route edits cannot block those deletions. Restart resumes a partially
+      applied deletion journal without recreating removed work.
 - [ ] A saved address can be deleted without archiving a matching Work Library
       property or altering its repeat schedule.
 - [ ] Sync does not recreate a deleted saved address from the Work Library.

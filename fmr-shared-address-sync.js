@@ -185,7 +185,17 @@
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
             requireOk(snapshot.record.epoch===envelope.operation.epoch&&snapshot.record.revision>=receipt.revision,"SYNC_BASELINE_REQUIRED");
             if(isRemoval(envelope.operation)){
-                await projectSnapshot(state,snapshot);
+                const onlyConfirmedRemovals=hasRemovalOwner&&envelope.operation.changes.every(c=>c.kind==="delete");
+                if(onlyConfirmedRemovals)
+                    for(const c of envelope.operation.changes)
+                        requireOk(!snapshot.record.stops[c.id]&&
+                            snapshot.record.tombstones[c.id+":"+c.generation]?.deletedRevision===receipt.revision,
+                            "SYNC_DELETION_REVIEW");
+                await projectSnapshot(state,snapshot,{onlyConfirmedRemovals});
+                if(onlyConfirmedRemovals){
+                    const after=await baseline();
+                    requireOk(envelope.operation.changes.every(c=>!findLocal(after,c.id)),"SYNC_LOCAL_APPLY_REQUIRED");
+                }
                 return true;
             }
             const mapping={...state.mapping};
@@ -518,6 +528,29 @@
         };
         const changedIds=(before,after)=>Array.from(new Set([...Object.keys(before),...Object.keys(after)]))
             .filter(k=>!equal(before[k]??null,after[k]??null));
+        const hasRemovalOwner=typeof local.applyConfirmedRemovals==="function";
+        function confirmedRemovedIds(state,snapshot){
+            // Progress and mapped-generation checks precede this helper.
+            return Object.keys(state.mapping).filter(k=>{
+                const serverId=state.mapping[k];
+                if(Object.hasOwn(snapshot.record.stops,serverId))return false;
+                const old=state.snapshot.record.stops[serverId];
+                const candidates=old?[snapshot.record.tombstones[serverId+":"+old.generation]]:
+                    Object.values(snapshot.record.tombstones).filter(t=>t.id===serverId);
+                requireOk(candidates.some(t=>t&&t.id===serverId&&
+                    (!old||t.deletedRevision>state.snapshot.record.revision)&&
+                    keys(old?flatten(remoteGroups(old)):state.applied.stops[k]).every(key=>t.addressKeys.includes(key))),
+                    "SYNC_DELETION_REVIEW");
+                return true;
+            });
+        }
+        function deletionTarget(state,removed){
+            const absent=new Set(removed);
+            return {
+                mapping:Object.fromEntries(Object.entries(state.mapping).filter(([k])=>!absent.has(k))),
+                target:{...state.applied,stops:Object.fromEntries(Object.entries(state.applied.stops).filter(([k])=>!absent.has(k)))}
+            };
+        }
         // The journal is persisted before touching separate localStorage keys.
         // A restart accepts only the exact before or target of each write.
         // No external local edits are overwritten, including during recovery.
@@ -525,11 +558,19 @@
             const state=await baseline();
             if(!state.journal)return state;
             const j=state.journal;
-            requireOk(exact(j,["snapshot","mapping","target"])&&exact(j.target,["stops","home","homeByEnabled"])&&typeof j.target.homeByEnabled==="boolean","SYNC_PROJECTION_REVIEW");
+            const deletionsOnly=j.deletionsOnly===true;
+            requireOk((exact(j,["snapshot","mapping","target"])||
+                deletionsOnly&&hasRemovalOwner&&exact(j,["snapshot","mapping","target","deletionsOnly"]))&&
+                exact(j.target,["stops","home","homeByEnabled"])&&typeof j.target.homeByEnabled==="boolean","SYNC_PROJECTION_REVIEW");
             validateSnapshot(j.snapshot,scope);validateMappings(j.mapping,j.snapshot);
             checkProgress(state.snapshot,j.snapshot);
             checkMappedGenerations(state,j.snapshot);
-            requireOk(Object.keys(j.mapping).length===Object.keys(j.snapshot.record.stops).length&&
+            const removed=confirmedRemovedIds(state,j.snapshot);
+            if(deletionsOnly){
+                const expected=deletionTarget(state,removed);
+                requireOk(removed.length>0&&equal(j.mapping,expected.mapping)&&equal(j.target,expected.target),
+                    "SYNC_PROJECTION_REVIEW");
+            }else requireOk(Object.keys(j.mapping).length===Object.keys(j.snapshot.record.stops).length&&
                 exact(j.target.stops,Object.keys(j.mapping))&&
                 Object.keys(state.mapping).every(k=>j.snapshot.record.stops[state.mapping[k]]
                     ? j.mapping[k]===state.mapping[k] : !Object.hasOwn(j.mapping,k))&&
@@ -547,11 +588,19 @@
             const needsStops=!equal(current,target.stops),needsHome=!equal(h,target.home),needsPreference=preference!==target.homeByEnabled;
             if(needsStops||needsHome||needsPreference){
                 authorized();
-                requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged})===true,"SYNC_ROUTE_REVIEW");
-                for(const k of Object.keys(before.stops))if(!Object.hasOwn(target.stops,k))
-                    requireOk(local.canRemove(before.stops[k])===true,"SYNC_PROTECTED_REFERENCE");
-                // Existing app persistence callbacks are synchronous. No
-                // await between the safety check and the two local writes.
+                const projection={changedLocalIds:ids,homeChanged,preferenceChanged,
+                    ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})};
+                requireOk(local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
+                if(!hasRemovalOwner){
+                    for(const k of removed)
+                        requireOk(local.canRemove(before.stops[k])===true,"SYNC_PROTECTED_REFERENCE");
+                }else if(needsStops&&removed.length){
+                    // Only verified canonical absence in the durable journal
+                    // authorizes incoming local work cleanup.
+                    requireOk(local.applyConfirmedRemovals(removed.map(k=>clone(before.stops[k])))===true,
+                        "SYNC_LOCAL_APPLY_REQUIRED");
+                }
+                // No await between dependency removal and address write.
                 if(needsStops)requireOk(local.writeStops(Object.values(target.stops))===true,"SYNC_LOCAL_APPLY_REQUIRED");
                 if(needsHome)requireOk(local.writeHome(target.home)===true,"SYNC_LOCAL_APPLY_REQUIRED");
                 if(needsPreference)requireOk(local.writePreference(target.homeByEnabled)===true,"SYNC_LOCAL_APPLY_REQUIRED");
@@ -559,7 +608,8 @@
             requireOk(equal(byId(local.readStops()),target.stops)&&equal(local.readHome(),target.home)&&local.readPreference()===target.homeByEnabled,"SYNC_LOCAL_APPLY_REQUIRED");
             const next={version:3,snapshot:j.snapshot,mapping:j.mapping,applied:target,journal:null};
             await persist(next);
-            if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged,preferenceChanged});
+            if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged,preferenceChanged,
+                ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})});
             return next;
         }
         async function pull(){
@@ -568,12 +618,25 @@
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
             return projectSnapshot(state,snapshot);
         }
-        async function projectSnapshot(state,snapshot){
+        async function projectSnapshot(state,snapshot,{onlyConfirmedRemovals=false}={}){
             authorized();checkProgress(state.snapshot,snapshot);
             checkMappedGenerations(state,snapshot);
             const current=local.readStops(),before=state.applied;
             requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home)&&
                 local.readPreference()===before.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+            const removed=confirmedRemovedIds(state,snapshot);
+            if(hasRemovalOwner&&removed.length){
+                const projection={changedLocalIds:removed.slice(),homeChanged:false,preferenceChanged:false,
+                    confirmedRemovedIds:removed.slice()};
+                requireOk(local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
+                const {mapping,target}=deletionTarget(state,removed);
+                await persist({...state,journal:{snapshot,mapping,target,deletionsOnly:true}});
+                const next=await recoverProjection();
+                const remaining=onlyConfirmedRemovals?{projected:false}:await projectSnapshot(next,snapshot);
+                return {...remaining,projected:true,changed:removed.length+(remaining.changed||0),
+                    deleted:removed.length};
+            }
+            if(onlyConfirmedRemovals)return {projected:false};
             const mapping={...state.mapping},reverse=new Map(Object.entries(mapping).map(([k,v])=>[v,k]));
             const target={stops:{},home:null,homeByEnabled:pref(snapshot.record).value??before.homeByEnabled};
             for(const old of current){
@@ -636,7 +699,8 @@
                         if(c.kind==="private")return {kind:c.kind,fields:[{field:c.field,local:c.value,
                             shared:c.field==="home"?snapshot.record.ownerPrivate.home.value:pref(snapshot.record).value}]};
                         return {kind:c.kind,address:c.identity?.address??remote?.identity.value.address??"Saved address"};
-                    })})),revision:snapshot.record.revision};
+                    })})),revision:snapshot.record.revision,localCount:local.readStops().length,
+                    sharedCount:Object.keys(snapshot.record.stops).length};
             });
         }
         function resume({incomingOnly=false}={}){
