@@ -491,3 +491,23 @@ test("quiet correction refresh reads changes without draining pending writes or 
     assert.equal(await context.controls.refreshCorrections(),true);
     assert.equal(renders,2);assert.equal(dispatches,1);
 });
+
+test("bulk pin save queues one exact pin-only operation, preserves protected route/work identities and manual pins",async()=>{
+    const f=fixture(),a=stop("local-a","101 Main St",{source:"GIS",notes:"keep"}),
+        b=stop("local-b","202 Main St"),manual=stop("local-c","303 Main St",{latitude:35,longitude:-99,pinStatus:"manual"});
+    const sa=f.seed(a),sb=f.seed(b),sc=f.seed(manual),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":sa,"local-b":sb,"local-c":sc});
+    const next=[contract.normalizeStop({...a,latitude:35.1,longitude:-99.1,pinStatus:"geocoded"}),
+        contract.normalizeStop({...b,latitude:35.2,longitude:-99.2,pinStatus:"geocoded"}),manual];
+    await c.saveStops(next,[a,b,manual]);
+    assert.equal((await c.inspect()).length,1);
+    assert.deepEqual(f.local.readStops(),next);
+    assert.equal((await c.resume()).pending,0);
+    assert.equal(f.calls.length,1);
+    assert.equal(f.calls[0].operation.changes.length,2);
+    for(const change of f.calls[0].operation.changes)assert.deepEqual(Object.keys(change.fields),["pin"]);
+    assert.equal(f.record().stops[sa].pin.value.pinStatus,"geocoded");
+    assert.equal(f.record().stops[sb].pin.value.pinStatus,"geocoded");
+    assert.equal(f.record().stops[sc].pin.value.pinStatus,"manual");
+    assert.deepEqual(f.references,{routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]});
+});

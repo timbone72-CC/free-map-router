@@ -387,6 +387,7 @@ let routeOrderSendPromise = null;
 let googleInsertionBusy = false;
 let pendingAssumedRouteLocation = null;
 let pendingRemainingReplan = null;
+let pendingBulkPins = null;
 let appliedReplanOrigin = null;
 let calculateRemainingGoogle = null;
 const driveSaveQueue = createLatestDriveSaveQueue(saveBackupToDrive);
@@ -1763,6 +1764,180 @@ for (const filter of [
     );
 }
 
+// Bulk map-pin lookup. Independent of the address list's route checkboxes.
+const BULK_PIN_LIMIT = 100;
+function bulkPinElement(id) { return document.getElementById(id); }
+
+function needsBulkPin(stop) {
+    // Even a malformed manual pin must be reviewed by the operator.
+    return Boolean(stop?.id && stop.address && stop.pinStatus !== "manual" &&
+        !globalThis.FMRAddressFilters.hasMapPin(stop));
+}
+
+function renderBulkPinControls(state) {
+    const active = pendingBulkPins === state;
+    const count = active ? state.selected.size : 0;
+    bulkPinElement("bulkPinCount").textContent = count + " selected (up to " + BULK_PIN_LIMIT + " per batch)";
+    for (const id of ["bulkPinSelectAll", "bulkPinClear", "bulkPinFind"]) {
+        bulkPinElement(id).disabled = !active || state.running || state.finished ||
+            (id === "bulkPinFind" && !count) || (id === "bulkPinSelectAll" && !state.candidates.length);
+    }
+    bulkPinElement("bulkPinCancel").disabled = active && state.saving;
+    bulkPinElement("bulkPinCancel").textContent = active && state.finished ? "Close" : "Cancel";
+    for (const input of bulkPinElement("bulkPinList").querySelectorAll("input")) {
+        input.checked = active && state.selected.has(input.value);
+        input.disabled = !active || state.running || state.finished;
+    }
+}
+
+function openBulkPinLookup() {
+    if (pendingBulkPins) return;
+    const reason = routeProjectionBusyReason();
+    if (reason) { bulkPinElement("bulkPinStatus").textContent = reason; return; }
+    const candidates = getFilteredAddressRows().map(row => row.stop).filter(needsBulkPin)
+        .map(stop => ({...stop}));
+    const state = {candidates, selected:new Set(), running:false, saving:false, finished:false};
+    pendingBulkPins = state;
+    const list = bulkPinElement("bulkPinList");
+    list.textContent = "";
+    for (const stop of candidates) {
+        const label = document.createElement("label");
+        label.style.cssText = "display:flex;align-items:flex-start;gap:8px;overflow-wrap:anywhere;";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = stop.id;
+        input.style.cssText = "width:auto;flex:none;";
+        input.addEventListener("change", () => {
+            if (pendingBulkPins !== state || state.running || state.finished) return;
+            if (input.checked && state.selected.size < BULK_PIN_LIMIT) state.selected.add(stop.id);
+            else state.selected.delete(stop.id);
+            renderBulkPinControls(state);
+        });
+        const address = document.createElement("span");
+        address.textContent = stop.address;
+        label.appendChild(input);
+        label.appendChild(address);
+        list.appendChild(label);
+    }
+    bulkPinElement("bulkPinProgress").textContent = candidates.length
+        ? candidates.length + " addresses needing lookup in the current filters."
+        : "No automatically eligible missing pins in the current filters. Manual pins require manual review.";
+    renderBulkPinControls(state);
+    bulkPinElement("bulkPinDialog").showModal();
+}
+
+function closeBulkPinLookup() {
+    if (pendingBulkPins?.saving) return;
+    pendingBulkPins = null;
+    if (bulkPinElement("bulkPinDialog").open) bulkPinElement("bulkPinDialog").close();
+}
+
+async function findBulkMissingPins() {
+    const state = pendingBulkPins;
+    if (!state || state.running || state.finished || !state.selected.size ||
+        state.selected.size > BULK_PIN_LIMIT) return;
+    const reason = routeProjectionBusyReason();
+    if (reason) { bulkPinElement("bulkPinProgress").textContent = reason; return; }
+    const key = readGeoapifyKey(localStorage);
+    if (!key) { bulkPinElement("bulkPinProgress").textContent = "Save the Geoapify key in Settings first."; return; }
+    if (globalThis.navigator?.onLine === false) {
+        bulkPinElement("bulkPinProgress").textContent = "Connect to the internet for address lookup."; return;
+    }
+    const selected = state.candidates.filter(stop => state.selected.has(stop.id));
+    const matches = new Map();
+    let attempted = 0, review = 0, skipped = 0, saved = 0, unavailable = false, saveFailed = false;
+    state.running = true;
+    renderBulkPinControls(state);
+    const currentMatches = (current, original) => needsBulkPin(current) &&
+        JSON.stringify(current) === JSON.stringify(original);
+    try {
+        for (const stop of selected) {
+            if (pendingBulkPins !== state) return;
+            if (!currentMatches(jobs.find(job => job.id === stop.id), stop)) { skipped++; continue; }
+            attempted++;
+            bulkPinElement("bulkPinProgress").textContent = "Finding " + attempted + " of " + selected.length + ": " + stop.address;
+            try {
+                const found = await findAddressWithGeoapify(stop.address, key, {
+                    storage:localStorage, requirePropertyMatch:true,
+                });
+                if (pendingBulkPins !== state) return;
+                matches.set(stop.id, {original:stop, found});
+            } catch (error) {
+                if (pendingBulkPins !== state) return;
+                if (error?.code === "PIN_REVIEW") { review++; continue; }
+                unavailable = true;
+                break;
+            }
+        }
+        if (pendingBulkPins !== state) return;
+        const before = jobs;
+        if (JSON.stringify(readStops(localStorage).stops) !== JSON.stringify(before)) {
+            throw Error("Saved addresses changed. Reopen the lookup.");
+        }
+        const next = before.map(job => {
+            const match = matches.get(job.id);
+            if (!match || !currentMatches(job, match.original)) return job;
+            return normalizeStop({...job,latitude:match.found.latitude,longitude:match.found.longitude,pinStatus:"geocoded"});
+        });
+        const changed = next.filter((job,i) => job !== before[i]).length;
+        skipped += matches.size - changed;
+        if (changed) {
+            state.saving = true;
+            renderBulkPinControls(state);
+            bulkPinElement("bulkPinProgress").textContent = "Saving " + changed + " matched pins…";
+            await saveSharedStopList(next, before, {resumeAfter:false});
+            saved = changed;
+        }
+    } catch {
+        saveFailed = true;
+    } finally {
+        if (pendingBulkPins === state) {
+            state.running = false;
+            state.saving = false;
+            state.finished = true;
+            const remaining = selected.length - saved;
+            const summary = (saveFailed ? "Pin save was not confirmed." :
+                saved + " pins saved. " + remaining + " not updated in this batch.") +
+                (review ? " " + review + " need manual review." : "") +
+                (skipped ? " " + skipped + " changed or were skipped." : "") +
+                (unavailable ? " Lookup service unavailable; remaining requests stopped." : "") +
+                (saveFailed ? " Save needs review. Check shared sync before retrying." : "") +
+                (saved && sharedAddressController ? " Shared synchronization uses the existing sync queue." : "");
+            bulkPinElement("bulkPinProgress").textContent = summary;
+            bulkPinElement("bulkPinStatus").textContent = summary;
+            renderBulkPinControls(state);
+            renderJobsList();
+            refreshAddressSuggestions();
+            renderRouteList();
+            if ((saved || saveFailed) && sharedAddressController) {
+                void sharedAddressController.resume().catch(() => {
+                    if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+                });
+            }
+        }
+    }
+}
+
+bulkPinElement("bulkPinOpen")?.addEventListener("click", openBulkPinLookup);
+bulkPinElement("bulkPinSelectAll")?.addEventListener("click", () => {
+    const state = pendingBulkPins;
+    if (!state || state.running || state.finished) return;
+    state.selected = new Set(state.candidates.slice(0, BULK_PIN_LIMIT).map(stop => stop.id));
+    renderBulkPinControls(state);
+});
+bulkPinElement("bulkPinClear")?.addEventListener("click", () => {
+    const state = pendingBulkPins;
+    if (!state || state.running || state.finished) return;
+    state.selected.clear();
+    renderBulkPinControls(state);
+});
+bulkPinElement("bulkPinFind")?.addEventListener("click", () => void findBulkMissingPins());
+bulkPinElement("bulkPinCancel")?.addEventListener("click", closeBulkPinLookup);
+bulkPinElement("bulkPinDialog")?.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeBulkPinLookup();
+});
+
 // ============================================================================
 // SECTION 9 — Address Suggestions (Saved-only, Offline)
 // ============================================================================
@@ -2349,6 +2524,7 @@ let sharedAddressSaveBusy = false;
 let sharedProjectionBlock = null;
 function routeProjectionBusyReason() {
     if (sharedAddressSaveBusy) return "An address or Home save is finishing.";
+    if (typeof pendingBulkPins !== "undefined" && pendingBulkPins?.running) return "A missing-pin lookup is finishing.";
     if (editingJobId) return "An address edit is open. Save or cancel that edit.";
     if (routeOrderSendPromise) return "The route order is being sent to the workbook.";
     if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
