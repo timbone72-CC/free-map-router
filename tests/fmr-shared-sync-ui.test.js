@@ -64,7 +64,7 @@ test("new synchronization modules are served and included in the actual offline 
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.3","manual-gigs.js?v=2.1.8"]){
+    for(const ref of ["app.js?v=3.36.5","manual-gigs.js?v=2.1.10"]){
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};

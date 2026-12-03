@@ -1056,6 +1056,7 @@
     }
 
     function guardIndividualAddressDelete(event) {
+        if (root.FMRSharedAddressControls?.active) return; // guided owner checks every row
         const button = event.target?.closest?.("button");
         if (!button || button.textContent.trim() !== "Delete") return;
         const li = button.closest("li");
@@ -1102,7 +1103,7 @@
             return;
         }
 
-        if (buttonText !== "Delete") return;
+        if (buttonText !== "Delete" || root.FMRSharedAddressControls?.active) return;
         const gigBlocked = routeIds.filter((stopId) => attachedGigCount(stopId) > 0);
         const propertyBlocked = routeIds.filter((stopId) => {
             const stop = jobs.find((job) => job.id === stopId);
@@ -1229,7 +1230,79 @@
         }
     }
 
+    // Guided deletion archives only the exact reviewed property rows.
+    // Use the existing governed record writer, not a local-only archive or
+    // an unreviewed full-library synchronization.
+    async function archiveForAddressDeletion(entries, stillReviewed) {
+        if (!root.FMRStartup || !root.FMRSharedAddressControls?.active ||
+            !root.FMRPermanentRecords || manualWorkSyncPromise ||
+            editingGigId !== null || editingSchedulePropertyId !== null ||
+            !Array.isArray(entries) || !entries.length || entries.length > 100 ||
+            typeof stillReviewed !== "function")
+            throw Error("Shared Work Library is not ready for archive review.");
+        const api=root.FMRPermanentRecords;
+        const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        const observedKey="fmr_manual_work_observed_v1";
+        const reviewed=JSON.parse(JSON.stringify(entries));
+        const local=readManualWork(localStorage);
+        const observedRaw=localStorage.getItem(observedKey);
+        const observed=observedRaw===null?null:parseManualWorkRecord(observedRaw);
+        const rowsEqual=(a,b)=>a&&b&&same(a.properties,b.properties)&&same(a.templates,b.templates);
+        if(!rowsEqual(local,manualWorkLibrary)||!rowsEqual(local,observed))
+            throw Error("Sync the Work Library before archiving selected addresses.");
+        const validate=()=>{
+            if(!stillReviewed()||!rowsEqual(readManualWork(localStorage),local)||
+                !rowsEqual(manualWorkLibrary,local)||localStorage.getItem(observedKey)!==observedRaw||
+                editingGigId!==null||editingSchedulePropertyId!==null)
+                throw Error("Address or Work Library changed during archive review.");
+            const ids=new Set();
+            for(const entry of reviewed){
+                const matches=local.properties.filter(p=>!p.archived&&propertyMatchesStop(p,entry.stop));
+                const templates=local.templates.filter(t=>matches.some(p=>p.propertyId===t.propertyId));
+                if(!matches.length||!same(matches,entry.properties)||!same(templates,entry.templates))
+                    throw Error("Reviewed property or schedule changed.");
+                for(const p of matches){
+                    const stops=jobs.filter(job=>propertyMatchesStop(p,job));
+                    if(ids.has(p.propertyId)||stops.length!==1||stops[0].id!==entry.stop.id||
+                        attachedGigCount(entry.stop.id)>0||readGigs(localStorage).some(g=>g.stopId===entry.stop.id))
+                        throw Error("Property has associated work or ambiguous address identity.");
+                    ids.add(p.propertyId);
+                }
+            }
+            return ids;
+        };
+        const pending=(async()=>{
+            const ids=validate();
+            const remote=await api.read("manualWork",parseManualWorkRecord);
+            validate();
+            if(!rowsEqual(remote.record,local))throw Error("Another device changed the Work Library. Sync and review again.");
+            let target=remote.record;
+            const now=new Date();
+            for(const id of ids)target=setPropertyArchived(target,id,true,now);
+            const delta=api.planDelta("manualWork",remote.record,target,remote.record);
+            if(!delta.changed||delta.record.templates.length||
+                delta.record.properties.length!==ids.size||
+                delta.record.properties.some(p=>!ids.has(p.propertyId)||!p.archived))
+                throw Error("Archive delta was not limited to the approved properties.");
+            validate();
+            const result=await api.save("manualWork",delta.record,remote.digest,parseManualWorkRecord);
+            // No local commit unless all requested changes and preserved rows
+            // are confirmed. The remote write may be uncertain: stop deletion.
+            if(!rowsEqual(result.record,target))throw Error("Shared archive result was not fully confirmed.");
+            validate();
+            persistManualWork(result.record);
+            if(!rowsEqual(readManualWork(localStorage),result.record))throw Error("Archive saved remotely but local verification failed.");
+            localStorage.setItem(observedKey,JSON.stringify(result.record));
+            renderManualWorkList();renderHomeDueSummary();renderJobsList();
+            return {archived:ids.size};
+        })();
+        manualWorkSyncPromise=pending;
+        try{return await pending;}
+        finally{if(manualWorkSyncPromise===pending)manualWorkSyncPromise=null;}
+    }
+
     root.FMRManualGigs = Object.freeze({
+        archiveForAddressDeletion,
         list() {
             return manualGigs.map((gig) => ({ ...gig }));
         },
