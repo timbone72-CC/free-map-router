@@ -543,6 +543,7 @@
         return contract.buildBackendRequest({
             requestId: id,
             home: snapshot?.home,
+            ...(snapshot?.origin !== undefined ? { origin: snapshot.origin } : {}),
             ...(snapshot?.timing ? { timing: snapshot.timing } : {}),
             ...(snapshot?.insertion ? { insertion: snapshot.insertion } : {}),
             stops: stops.map((stop) => {

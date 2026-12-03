@@ -218,30 +218,38 @@
         return { newStopId };
     }
 
-    function buildBackendRequest({ home, stops, requestId, timing, insertion }) {
+    function buildBackendRequest({ home, origin, stops, requestId, timing, insertion }) {
         const normalizedRequestId = normalizeId(requestId, "requestId");
         const normalizedStops = normalizeStops(stops);
         const normalizedTiming = normalizeTiming(timing);
         requireTimedStopDurations(normalizedStops, normalizedTiming);
         const normalizedInsertion = normalizeInsertion(insertion, normalizedStops);
+        if (origin !== undefined && normalizedInsertion) {
+            fail("INVALID_ORIGIN", "A replan origin cannot be combined with new-stop insertion.");
+        }
         return {
             requestId: normalizedRequestId,
             home: normalizePoint(home, "home"),
+            ...(origin !== undefined ? { origin: normalizePoint(origin, "origin") } : {}),
             stops: normalizedStops,
             ...(normalizedTiming ? { timing: normalizedTiming } : {}),
             ...(normalizedInsertion ? { insertion: normalizedInsertion } : {}),
         };
     }
 
-    function buildCoordinateRequest({ home, stops, requestId, timing, insertion }) {
+    function buildCoordinateRequest({ home, origin, stops, requestId, timing, insertion }) {
         const normalizedRequestId = normalizeId(requestId, "requestId");
         const normalizedStops = normalizeStops(stops, normalizePoint);
         const normalizedTiming = normalizeTiming(timing);
         requireTimedStopDurations(normalizedStops, normalizedTiming);
         const normalizedInsertion = normalizeInsertion(insertion, normalizedStops);
+        if (origin !== undefined && normalizedInsertion) {
+            fail("INVALID_ORIGIN", "A replan origin cannot be combined with new-stop insertion.");
+        }
         return {
             requestId: normalizedRequestId,
             home: normalizePoint(home, "home"),
+            ...(origin !== undefined ? { origin: normalizePoint(origin, "origin") } : {}),
             stops: normalizedStops,
             ...(normalizedTiming ? { timing: normalizedTiming } : {}),
             ...(normalizedInsertion ? { insertion: normalizedInsertion } : {}),

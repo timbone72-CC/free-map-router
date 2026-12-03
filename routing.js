@@ -55,10 +55,10 @@
         return ordered;
     }
 
-    function roundTripMiles(home, stops) {
+    function roundTripMiles(home, stops, origin = home) {
         if (!home || !Array.isArray(stops) || stops.length === 0) return 0;
 
-        let total = distanceMiles(home, stops[0]);
+        let total = distanceMiles(origin, stops[0]);
         for (let index = 1; index < stops.length; index++) {
             total += distanceMiles(stops[index - 1], stops[index]);
         }
@@ -66,9 +66,9 @@
         return total;
     }
 
-    function improveWithTwoOpt(home, stops) {
+    function improveWithTwoOpt(home, stops, origin = home) {
         let best = Array.isArray(stops) ? stops.slice() : [];
-        let bestMiles = roundTripMiles(home, best);
+        let bestMiles = roundTripMiles(home, best, origin);
         let improved = true;
 
         while (improved) {
@@ -81,7 +81,7 @@
                         ...best.slice(start, end + 1).reverse(),
                         ...best.slice(end + 1),
                     ];
-                    const candidateMiles = roundTripMiles(home, candidate);
+                    const candidateMiles = roundTripMiles(home, candidate, origin);
 
                     if (candidateMiles + 0.000001 < bestMiles) {
                         best = candidate;
@@ -95,8 +95,8 @@
         return best;
     }
 
-    function optimizeRoundTripOrder(home, stops) {
-        return improveWithTwoOpt(home, nearestNeighborOrder(home, stops));
+    function optimizeRoundTripOrder(home, stops, origin = home) {
+        return improveWithTwoOpt(home, nearestNeighborOrder(origin, stops), origin);
     }
 
     function coordinatePoint(location) {
@@ -152,8 +152,8 @@
         return url;
     }
 
-    function buildGoogleMapsDirectionsUrl(home, stops) {
-        const points = [home, ...(Array.isArray(stops) ? stops : []), home];
+    function buildGoogleMapsDirectionsUrl(home, stops, origin = home) {
+        const points = [origin, ...(Array.isArray(stops) ? stops : []), home];
         return buildGoogleMapsDirectionsUrlFromPoints(points);
     }
 
@@ -168,7 +168,7 @@
         );
     }
 
-    function buildGoogleMapsRouteSections(home, stops, maxWaypoints = 9) {
+    function buildGoogleMapsRouteSections(home, stops, maxWaypoints = 9, origin = home) {
         const selectedStops = Array.isArray(stops) ? stops : [];
         if (!home || selectedStops.length === 0) return [];
 
@@ -176,7 +176,7 @@
             ? Math.max(0, maxWaypoints)
             : 9;
         const maxLegsPerSection = waypointLimit + 1;
-        const points = [home, ...selectedStops, home];
+        const points = [origin, ...selectedStops, home];
 
         if (points.some((point) => !routePoint(point))) return [];
 
