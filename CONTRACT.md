@@ -76,8 +76,11 @@ versions of one job route, and opens the selected version in Google Maps.
 12. **Delete All Addresses** requires confirmation and removes all currently
     unprotected saved stops plus Google, Basic, and pending routes from this
     app. It does not delete Home, settings, workbook history, Google Doc history,
-    or older backup files. Address deletion must stop rather than orphan a
-    manual gig. A saved address may be deleted independently of its Manual
+    or older backup files. In shared mode, explicit address deletion includes
+    the reviewed attached local manual gigs and selected route references in
+    one confirmation; never orphan an occurrence. Legacy and incoming shared
+    projection still protect unresolved local work. A saved address may be
+    deleted independently of its Manual
     Work Library property; no archive is required and recurring work remains.
 13. The app retains exactly two usable route versions: **Google Route** and
     **Basic Route**. Each remains saved in the current browser until replaced or
@@ -425,8 +428,9 @@ versions of one job route, and opens the selected version in Google Maps.
    was added solely by manual-gig inclusion. A pre-existing manually selected
    stop or a stop carrying workbook Order IDs must remain.
 9. Deleting a manual gig does not delete its physical saved address or its
-   reusable Manual Work Library property. Deleting a physical address is blocked
-   while any gig still references it.
+   reusable Manual Work Library property. The shared address deletion
+   confirmation may explicitly delete the exact attached local gig occurrences
+   with the address; unreviewed occurrences must not be orphaned or removed.
 10. Manual gigs never create or guess workbook Order IDs, never become
     InspectorADE `Source_ID`s, and never enter InspectorADE `Job_Log`,
     `Prediction_History`, or prediction scoring.

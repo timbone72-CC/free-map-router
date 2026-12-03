@@ -512,7 +512,7 @@ test("bulk pin save queues one exact pin-only operation, preserves protected rou
     assert.deepEqual(f.references,{routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]});
 });
 
-async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archiveConflict=false,cancelArchive=false,offline=false,many=false}={}){
+async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archiveConflict=false,cancelArchive=false,offline=false,many=false,fourGigs=false}={}){
     const f=fixture(),library=require("../manual-work-library.js"),filters=require("../address-filters.js");
     const stops=[
         stop("ready-a","101 Test Address, Example, OK"),
@@ -563,18 +563,34 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
     }
     const doc={getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},
         createElement:node,createTextNode:s=>({textContent:s})};
-    const gigs=[{id:"gig1",stopId:"gig",source:"HNP",workOrderId:"WO-KEEP"}];
+    const gigContract=require("../gig-contract.js");
+    const makeGig=(id,stopId,workOrderId,extra={})=>gigContract.createGig({
+        id,stopId,source:"HNP",workOrderId,...extra
+    },{now:new Date(1000),idFactory:()=>id});
+    const gigs=[makeGig("gig1","gig","GRASS CUT"),
+        makeGig("keep-gig","keep","WO-KEEP",{routeIncluded:true})];
+    if(fourGigs)gigs.push(
+        makeGig("grass-a","archive-a","GRASS CUT",{routeIncluded:true}),
+        makeGig("grass-b","archive-b","GRASS CUT",{routeIncluded:true}),
+        makeGig("winter-b","archive-b","WINTERIZATION",{completedDate:"2026-12-02"}),
+        makeGig("winter-c","gig","WINTERIZATION",{dueDate:"2026-12-04"}),
+        makeGig("secure-c","gig","SECURE LOCK"),
+        makeGig("grass-d","route","GRASS CUT",{routeIncluded:true})
+    );
+    gigContract.writeGigs(storage,gigs);
     const history=require("../route-history.js");
+    const selectedRoute=fourGigs?["archive-a","archive-b","gig","route","keep"]:["route","keep"];
+    const gigIdsByStopId=Object.fromEntries(selectedRoute.map(id=>[id,gigs.filter(g=>g.stopId===id&&g.routeIncluded).map(g=>g.id)]).filter(([,ids])=>ids.length));
     const routeHistory=history.writeRouteHistory(storage,history.normalizeRouteHistory({
-        version:5,google:{routeIds:["route","keep"],orderIdsByStopId:{route:["ORDER-REMOVE"],keep:["ORDER-KEEP"]}},
-        basic:{routeIds:["keep","route"],orderIdsByStopId:{route:["ORDER-REMOVE"],keep:["ORDER-KEEP"]}}
+        version:5,google:{routeIds:selectedRoute,orderIdsByStopId:{route:["ORDER-REMOVE"],keep:["ORDER-KEEP"]},gigIdsByStopId},
+        basic:{routeIds:selectedRoute.slice().reverse(),orderIdsByStopId:{route:["ORDER-REMOVE"],keep:["ORDER-KEEP"]},gigIdsByStopId}
     }));
     const routeIds=routeHistory.google.routeIds.slice();
     const context={...contract,...history,localStorage:storage,jobs:contract.readStops(storage).stops,routeIds,routeHistory,activeRouteSlot:"google",els:{},
         FMRRouteWorkClear:require("../route-work-clear.js"),
         FMRAddressFilters:filters,FMRManualWorkLibrary:library,FMRStartup:{},FMRPermanentRecords:api,
         navigator:{onLine:!offline},document:doc,alert:m=>alerts.push(m),confirm:m=>{confirms.push(m);return !cancelArchive;},
-        readGigs:()=>structuredClone(gigs),renderJobsList(){},renderAll(){},renderRouteList(){},renderRouteChoice(){},refreshAddressSuggestions(){},
+        ...gigContract,renderJobsList(){},renderAll(){},renderRouteList(){},renderRouteChoice(){},refreshAddressSuggestions(){},
         routeOrderSendPromise:null,workbookInboxApplying:false,googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,editingJobId:null};
     context.root=context;
     const slice=(s,a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));
@@ -592,19 +608,25 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
     Object.assign(context,{readManualWork:library.readManualWork,parseManualWorkRecord:library.parseManualWorkRecord,
         setPropertyArchived:library.setPropertyArchived,propertyMatchesStop:library.propertyMatchesStop,
         manualWorkLibrary:library.readManualWork(storage),manualWorkSyncPromise:null,editingGigId:null,editingSchedulePropertyId:null,
+        manualGigs:gigContract.readGigs(storage),gigMutationBusy:false,
+        resetGigForm(){context.editingGigId=null;},renderManualGigsList(){context.gigRenderCount=(context.gigRenderCount||0)+1;},
         attachedGigCount:id=>gigs.filter(g=>g.stopId===id).length,
         persistManualWork(next){context.manualWorkLibrary=library.writeManualWork(storage,next);return context.manualWorkLibrary;},
         renderManualWorkList(){},renderHomeDueSummary(){}});
     // planDelta needs the actual stop contract in its module global.
     const previous=globalThis.FMRContract;globalThis.FMRContract=contract;
     try{
-        context.FMRManualGigs={canAutoRefresh:()=>!context.manualWorkSyncPromise};
+        vm.runInContext(slice(manual,"function verifyAddressDeletionGigs(","    root.FMRManualGigs = Object.freeze("),context);
+        context.FMRManualGigs={canAutoRefresh:()=>!context.manualWorkSyncPromise,
+            verifyAddressDeletionGigs:context.verifyAddressDeletionGigs,
+            removeReviewedAddressGigs:context.removeReviewedAddressGigs};
         f.online(!offline);f.lose(lostDelete);
         const state=()=>context.cleanupState();
         const open=ids=>{context.openAddressDeletion(ids);return state();};
         const action=async label=>{
             const button=doc.getElementById("addressDeleteActions").children.find(x=>x.textContent===label);
             assert.ok(button,"Missing button: "+label);
+            assert.equal(button.disabled,false,"Disabled button: "+label);
             button.events.click();
             // Actual click handlers deliberately do not return a promise.
             for(let i=0;i<1000&&state()?.running;i++)await new Promise(resolve=>setImmediate(resolve));
@@ -613,32 +635,36 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
         return {f,c,context,stops,mapping,storage,library,originalLibrary,alerts,confirms,routeIds,routeHistory,gigs,open,state,action,
             restoreGlobal:()=>{globalThis.FMRContract=previous;},remaining:()=>contract.readStops(storage).stops,
             remote:()=>remote,archiveCalls:()=>archiveCalls,libraryReads:()=>libraryReads,nodes,
+            savedGigs:()=>gigContract.readGigs(storage),
+            editGigs:next=>{context.manualGigs=gigContract.writeGigs(storage,next);},makeGig,
             reviewIds:()=>[...filters.readPinReviewHistory(storage,contract.readStops(storage).stops).keys()]};
     }catch(error){globalThis.FMRContract=previous;throw error;}
 }
 
-test("one confirmation deletes eligible addresses including library properties and explicitly selected route references; preserves unrelated work and attached gigs",async()=>{
+test("one confirmation deletes selected addresses, attached gigs and route references; preserves unrelated work and active library",async()=>{
     const h=await guidedCleanupFixture();
     try{
         const state=h.open(["ready-a","archive-a","gig","route"]);
-        assert.deepEqual(Array.from(state.rows,r=>r.review.kind),["ready","ready","protected","route"]);
-        assert.match(state.rows[2].review.reason,/WO-KEEP/);
+        assert.deepEqual(Array.from(state.rows,r=>r.review.kind),["ready","ready","ready","route"]);
+        assert.match(state.rows[2].review.reason,/GRASS CUT/);
         assert.match(state.rows[3].review.reason,/route selection/);
-        await h.action("Delete 3 addresses & remove route references");
-        assert.deepEqual(Array.from(state.rows,r=>r.status),["deleted","deleted","skipped","deleted"],state.message);
+        await h.action("Delete 4 addresses & 1 gig");
+        assert.deepEqual(Array.from(state.rows,r=>r.status),["deleted","deleted","deleted","deleted"],state.message);
         assert.equal(h.f.calls.length,1);
-        assert.deepEqual(h.f.calls[0].operation.changes.map(x=>x.id),[h.mapping["ready-a"],h.mapping["archive-a"],h.mapping.route]);
-        for(const id of ["ready-a","archive-a","route"])assert.ok(h.f.record().tombstones[h.mapping[id]+":1"]);
+        assert.deepEqual(h.f.calls[0].operation.changes.map(x=>x.id),[h.mapping["ready-a"],h.mapping["archive-a"],h.mapping.gig,h.mapping.route]);
+        for(const id of ["ready-a","archive-a","gig","route"])assert.ok(h.f.record().tombstones[h.mapping[id]+":1"]);
         assert.equal(h.archiveCalls(),0);assert.equal(h.libraryReads(),0);
         assert.deepEqual(h.remote(),h.originalLibrary);
         assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
-        assert.deepEqual(h.remaining().map(s=>s.id),["ready-b","archive-b","gig","keep"]);
+        assert.deepEqual(h.remaining().map(s=>s.id),["ready-b","archive-b","keep"]);
         assert.deepEqual(h.reviewIds(),["ready-b","archive-b"]);
         assert.deepEqual(Array.from(h.context.routeIds),["keep"]);
         assert.deepEqual(h.context.routeHistory.basic.routeIds,["keep"]);
-        assert.deepEqual(h.context.routeHistory.activePlan.workItems.map(w=>w.workItemId),["ORDER-KEEP"]);
+        assert.deepEqual(h.context.routeHistory.activePlan.workItems.map(w=>w.workItemId).sort(),["ORDER-KEEP","keep-gig"]);
         assert.equal(state.routeRemoved,1);
-        assert.equal(h.gigs[0].workOrderId,"WO-KEEP");
+        assert.equal(state.gigsRemoved,1);
+        assert.deepEqual(h.savedGigs(),[h.gigs.find(g=>g.id==="keep-gig")]);
+        assert.equal(h.context.gigRenderCount,1);
         await h.action("Done");assert.equal(h.state(),null);
     }finally{h.restoreGlobal();}
 });
@@ -837,5 +863,89 @@ test("a confirmed local route detachment is reported when shared deletion loses 
         h.f.lose(false);await h.c.resume();
         assert.ok(!h.remaining().some(s=>s.id==="route"));
         assert.deepEqual(h.context.routeIds,["keep"]);
+    }finally{h.restoreGlobal();}
+});
+
+test("four selected routed addresses and seven attached manual gigs delete together after one confirmation",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const ids=["archive-a","archive-b","gig","route"];
+        const state=h.open(ids);
+        assert.equal(state.rows.reduce((n,r)=>n+r.review.gigs.length,0),7);
+        assert.ok(state.rows.every(r=>r.review.kind==="route"));
+        assert.match(state.rows[1].review.reason,/WINTERIZATION.*completed 2026-12-02/);
+        assert.match(state.rows[2].review.reason,/SECURE LOCK/);
+        await h.action("Delete 4 addresses & 7 gigs");
+        assert.ok(state.rows.every(r=>r.status==="deleted"),state.message);
+        assert.equal(state.gigsRemoved,7);assert.equal(state.routeRemoved,4);
+        assert.deepEqual(h.savedGigs(),[h.gigs.find(g=>g.id==="keep-gig")]);
+        assert.deepEqual(h.context.manualGigs,h.savedGigs());
+        assert.deepEqual(Array.from(h.context.routeIds),["keep"]);
+        assert.deepEqual(h.context.routeHistory.basic.routeIds,["keep"]);
+        assert.deepEqual(h.remaining().map(s=>s.id),["ready-a","ready-b","keep"]);
+        assert.deepEqual(h.remote(),h.originalLibrary);
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.libraryReads(),0);assert.equal(h.archiveCalls(),0);
+        assert.equal(h.f.calls.length,1);assert.equal(h.f.calls[0].operation.changes.length,4);
+        assert.match(state.message,/7 attached manual gigs deleted/);
+    }finally{h.restoreGlobal();}
+});
+test("cancel deletes nothing; a changed or newly attached gig is kept without blocking unrelated rows",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const before=h.savedGigs(),history=JSON.stringify(h.context.routeHistory);
+        h.open(["archive-a","archive-b","gig","route"]);
+        await h.action("Cancel");
+        assert.deepEqual(h.savedGigs(),before);assert.equal(JSON.stringify(h.context.routeHistory),history);
+        assert.equal(h.f.calls.length,0);
+        const state=h.open(["ready-a","ready-b","archive-a","archive-b"]);
+        h.editGigs([...before.map(g=>g.id==="grass-a"?{...g,notes:"new information"}:g),
+            h.makeGig("new-gig","ready-b","NEW GIG")]);
+        await h.action("Delete 4 addresses & 3 gigs");
+        assert.deepEqual(Array.from(state.rows,r=>r.status),["deleted","skipped","skipped","deleted"],state.message);
+        assert.equal(state.gigsRemoved,2);
+        assert.ok(h.savedGigs().some(g=>g.id==="grass-a"&&g.notes==="new information"));
+        assert.ok(h.savedGigs().some(g=>g.id==="new-gig"));
+        assert.ok(h.savedGigs().every(g=>g.stopId!=="archive-b"));
+        assert.deepEqual(h.f.calls[0].operation.changes.map(c=>c.id),[h.mapping["ready-a"],h.mapping["archive-b"]]);
+    }finally{h.restoreGlobal();}
+});
+test("an actual in-flight manual gig save defers only affected rows, leaving ordinary cleanup available",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const state=h.open(["ready-a","gig"]);
+        h.context.gigMutationBusy=true;
+        await h.action("Delete 2 addresses & 1 gig");
+        assert.deepEqual(Array.from(state.rows,r=>r.status),["deleted","skipped"],state.message);
+        assert.equal(state.gigsRemoved,0);assert.equal(h.savedGigs().length,2);
+        assert.match(state.rows[1].review.reason,/Finish the current manual gig save/);
+    }finally{h.restoreGlobal();}
+});
+test("gig owner refuses a changed stored snapshot without altering unrelated records",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const gig=h.savedGigs().find(g=>g.id==="gig1"),before=h.savedGigs();
+        assert.throws(()=>h.context.removeReviewedAddressGigs([{stopId:"gig",gigs:[{...gig,notes:"wrong"}]}]),/Attached gigs changed/);
+        assert.deepEqual(h.savedGigs(),before);
+        require("../gig-contract.js").writeGigs(h.storage,before.map(g=>g.id==="gig1"?{...g,notes:"changed in storage"}:g));
+        assert.throws(()=>h.context.removeReviewedAddressGigs([{stopId:"gig",gigs:[gig]}]),/Manual gigs changed/);
+        assert.ok(h.savedGigs().some(g=>g.notes==="changed in storage"));
+    }finally{h.restoreGlobal();}
+});
+test("lost shared deletion receipt reports seven confirmed local gig removals and retries without recreating gigs",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true,lostDelete:true});
+    try{
+        const state=h.open(["archive-a","archive-b","gig","route"]);
+        await h.action("Delete 4 addresses & 7 gigs");
+        assert.ok(state.rows.every(r=>r.status==="unconfirmed"),state.message);
+        assert.equal(state.gigsRemoved,7);assert.equal(state.routeRemoved,4);
+        assert.match(state.message,/7 attached manual gigs deleted on this device/);
+        assert.deepEqual(h.savedGigs(),[h.gigs.find(g=>g.id==="keep-gig")]);
+        assert.equal(h.remaining().length,7);assert.equal(h.f.calls.length,1);
+        assert.deepEqual(h.remote(),h.originalLibrary);
+        h.f.lose(false);assert.equal((await h.c.resume()).pending,0);
+        assert.deepEqual(h.remaining().map(s=>s.id),["ready-a","ready-b","keep"]);
+        assert.deepEqual(h.savedGigs(),[h.gigs.find(g=>g.id==="keep-gig")]);
+        assert.equal(h.f.calls.length,2);
     }finally{h.restoreGlobal();}
 });
