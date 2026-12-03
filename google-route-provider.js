@@ -72,8 +72,8 @@ function buildGoogleOptimizeToursRequest(backendRequest, { now } = {}) {
     const vehicle = {
         label: "field-vehicle",
         startLocation: {
-            latitude: request.home.latitude,
-            longitude: request.home.longitude,
+            latitude: (request.origin || request.home).latitude,
+            longitude: (request.origin || request.home).longitude,
         },
         endLocation: {
             latitude: request.home.latitude,

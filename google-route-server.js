@@ -245,6 +245,7 @@ async function resolveGoogleRouteRequest(
     return buildCoordinateRequest({
         requestId: request.requestId,
         home: request.home,
+        ...(request.origin ? { origin: request.origin } : {}),
         stops: resolvedStops,
         ...(request.timing ? { timing: request.timing } : {}),
         ...(request.insertion ? { insertion: request.insertion } : {}),
