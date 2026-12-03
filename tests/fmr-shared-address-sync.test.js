@@ -511,3 +511,143 @@ test("bulk pin save queues one exact pin-only operation, preserves protected rou
     assert.equal(f.record().stops[sc].pin.value.pinStatus,"manual");
     assert.deepEqual(f.references,{routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]});
 });
+
+async function editorDeleteFixture({shared=true,managed=false,route=false,gig=false,property=false,approve=true,offline=false,lost=false,stale=false,unrelated=false}={}){
+    const f=fixture(),a=stop("local-a","101 Test Address, Example, OK"),b=stop("local-b","202 Real Address, Example, OK",{latitude:35,longitude:-99,pinStatus:"manual"});
+    const sa=f.seed(a),sb=f.seed(b),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sa,[b.id]:sb});
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
+    const filters=require("../address-filters.js"),values=new Map(),alerts=[],confirmations=[],renders=[];
+    const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    contract.writeStops(storage,[a,b]);filters.savePinReviewHistory(storage,[a,b],[a]);
+    const node=()=>({hidden:true,disabled:false,textContent:"",value:"",events:{},addEventListener(k,fn){this.events[k]=fn;},focus(){},removeAttribute(){}});
+    const cancel=node(),del=node(),savedView={checked:false},address=node(),save=node();
+    const els={address,deleteEditedAddress:del,cancelAddressEdit:cancel,addressDeleteStatus:node(),locationMap:node(),
+        jobForm:{elements:[address,save,cancel,del],reset(){address.value="";renders.push("reset");}}};
+    const context={...contract,localStorage:storage,els,jobs:contract.readStops(storage).stops,
+        routeIds:[],routeHistory:route?{activePlan:{days:[{basic:{routeIds:[a.id]}}]}}:{},
+        FMRAddressFilters:filters,FMRStartup:managed?{}:undefined,FMRManualWorkLibrary:{
+            readManualWork:()=>({properties:property?[{address:a.address,archived:false}]:[]}),
+            propertyMatchesStop:(p,s)=>p.address===s.address},
+        readGigs:()=>gig?[{stopId:a.id}]:[],
+        readRouteHistory:()=>context.routeHistory,
+        writeJobs(next){context.jobs=contract.writeStops(storage,next);return context.jobs;},
+        refreshAddressSuggestions(){},renderAll(){renders.push("all");},renderJobsList(){renders.push("jobs");},
+        renderHome(){},alert:m=>alerts.push(m),confirm:m=>{
+            confirmations.push(m);
+            if(stale)contract.writeStops(storage,[{...a,notes:"new change"},b]);
+            return approve;
+        },document:{getElementById:id=>id==="addressViewSaved"?savedView:null},
+        routeOrderSendPromise:null,workbookInboxApplying:false,googleInsertionBusy:false,
+        pendingAssumedRouteLocation:null,pendingRemainingReplan:null};
+    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    vm.runInNewContext('let editingJobId=null,routeEditReturnStopId=null,formPinStatus="unverified";\n'+
+        slice("function resetForm()","\nfunction updateLocationPreview")+"\n"+
+        slice("let sharedAddressController = null;","\nif (els.homeForm) {")+
+        "\nglobalThis.editForTest=startEditJob;globalThis.deleteForTest=deleteEditedAddress;globalThis.editing=()=>editingJobId;",context);
+    const controls=context.FMRSharedAddressControls;
+    let allowChecks=0;
+    if(shared){
+        context.FMRSharedAddressControls.bind(c);
+        f.local.readStops=()=>contract.readStops(storage).stops;
+        f.local.writeStops=controls.local.writeStops;
+        f.local.canRemove=controls.local.canRemove;
+        f.local.canProject=args=>{
+            const result=controls.local.canProject(args);
+            if(result&&args.changedLocalIds.includes(a.id)){
+                allowChecks++;
+                assert.equal(controls.canAutoRefresh(),false);
+                assert.equal(controls.local.canProject({changedLocalIds:[b.id],homeChanged:false,preferenceChanged:false}),false);
+                assert.equal(controls.local.canProject({changedLocalIds:[a.id,b.id],homeChanged:false,preferenceChanged:false}),false);
+                assert.equal(controls.local.canProject({changedLocalIds:[a.id],homeChanged:true,preferenceChanged:false}),false);
+                assert.equal(controls.local.canProject({changedLocalIds:[a.id],homeChanged:false,preferenceChanged:true}),false);
+            }
+            return result;
+        };
+        f.local.onProjection=controls.local.onProjection;
+    }
+    if(unrelated)f.remote([{kind:"edit",id:sb,generation:f.record().stops[sb].generation,
+        fields:{notes:{baseFieldRevision:f.record().stops[sb].notes.revision,value:"other device edit"}}}]);
+    f.online(!offline);f.lose(lost);
+    assert.equal(del.hidden,true);assert.equal(cancel.hidden,true);
+    context.editForTest(a.id);
+    assert.equal(del.hidden,false);assert.equal(cancel.hidden,false);
+    address.value="Unsaved draft text";
+    return {f,a,b,sa,sb,c,controls,context,alerts,confirmations,renders,storage,del,cancel,save,address,savedView,checks:()=>allowChecks,
+        remaining:()=>contract.readStops(storage).stops,reviews:()=>[...filters.readPinReviewHistory(storage,contract.readStops(storage).stops).keys()]};
+}
+
+test("editor Delete Address uses the real shared queue and tombstone, prunes review and leaves other records untouched",async()=>{
+    const h=await editorDeleteFixture();
+    assert.equal(h.controls.canAutoRefresh(),false);
+    await h.context.deleteForTest();
+    assert.equal(h.confirmations.length,1);
+    assert.match(h.confirmations[0],/101 Test Address/);
+    assert.doesNotMatch(h.confirmations[0],/Unsaved draft/);
+    assert.deepEqual(h.remaining(),[h.b]);
+    assert.equal(h.f.calls.length,1);
+    assert.equal(h.f.calls[0].operation.changes[0].kind,"delete");
+    assert.equal(h.f.calls[0].operation.changes[0].id,h.sa);
+    assert.ok(h.f.record().tombstones[h.sa+":1"]);
+    assert.equal(h.f.record().stops[h.sb].identity.value.address,h.b.address);
+    assert.deepEqual(h.reviews(),[]);
+    assert.equal(h.context.editing(),null);
+    assert.equal(h.del.hidden,true);assert.equal(h.savedView.checked,true);
+    assert.equal(h.save.disabled,false);
+    assert.equal(h.controls.canAutoRefresh(),true);
+    assert.ok(h.checks()>0);
+    assert.match(h.alerts.at(-1),/Saved address deleted/);
+});
+test("editor Delete protects route/Day references, gigs, active properties, and unavailable shared startup",async()=>{
+    for(const opts of [{route:true},{gig:true},{property:true},{shared:false,managed:true}]){
+        const h=await editorDeleteFixture(opts);
+        await h.context.deleteForTest();
+        assert.equal(h.confirmations.length,0);
+        assert.deepEqual(h.remaining(),[h.a,h.b]);assert.deepEqual(h.reviews(),[h.a.id]);
+        assert.equal(h.f.calls.length,0);assert.equal(h.context.editing(),h.a.id);
+        assert.equal(h.address.value,"Unsaved draft text");assert.equal(h.save.disabled,false);
+        assert.match(h.alerts.at(-1),/saved route|manual gigs|Manual Work Library|synchronization is not ready/);
+    }
+});
+test("editor cancellation, offline refusal and stale saved identity keep draft and make no deletion",async()=>{
+    for(const opts of [{approve:false},{offline:true},{stale:true}]){
+        const h=await editorDeleteFixture(opts);
+        await h.context.deleteForTest();
+        assert.equal(h.f.calls.length,0);assert.equal(h.remaining().length,2);
+        assert.deepEqual(h.reviews(),[h.a.id]);assert.equal(h.context.editing(),h.a.id);
+        assert.equal(h.address.value,"Unsaved draft text");assert.equal(h.save.disabled,false);
+        assert.equal(h.savedView.checked,false);
+        assert.equal(h.alerts.some(s=>/Saved address deleted/.test(s)),false);
+    }
+    const h=await editorDeleteFixture();h.cancel.events.click();
+    assert.equal(h.context.editing(),null);assert.equal(h.savedView.checked,true);
+    assert.deepEqual(h.remaining(),[h.a,h.b]);assert.deepEqual(h.reviews(),[h.a.id]);
+    assert.equal(h.f.calls.length,0);
+});
+test("queued deletion with lost receipt or unrelated incoming edit reports pending, never forces local removal",async()=>{
+    for(const opts of [{lost:true},{unrelated:true}]){
+        const h=await editorDeleteFixture(opts);
+        await h.context.deleteForTest();
+        assert.equal(h.f.calls.length,1);assert.ok(h.f.record().tombstones[h.sa+":1"]);
+        assert.deepEqual(h.remaining(),[h.a,h.b]);assert.deepEqual(h.reviews(),[h.a.id]);
+        assert.equal(h.context.editing(),null);assert.equal(h.savedView.checked,true);
+        assert.match(h.alerts.at(-1),/pending synchronization|not confirmed/);
+        assert.equal(h.alerts.some(s=>/Saved address deleted/.test(s)),false);
+        h.f.lose(false);
+        // The window is closed: a later ordinary sync can project the confirmed deletion.
+        // Do not require editor-only checks during the ordinary follow-up.
+        h.f.local.canProject=h.controls.local.canProject;
+        const result=await h.c.resume();
+        assert.equal(result.paused,false);
+        assert.equal(h.remaining().some(s=>s.id===h.a.id),false);
+        assert.deepEqual(h.reviews(),[]);
+    }
+});
+test("legacy editor removes just one unreferenced address and prunes review without shared calls",async()=>{
+    const h=await editorDeleteFixture({shared:false});
+    await h.context.deleteForTest();
+    assert.deepEqual(h.remaining(),[h.b]);assert.deepEqual(h.reviews(),[]);
+    assert.equal(h.f.calls.length,0);assert.equal(h.context.editing(),null);
+    assert.equal(h.del.hidden,true);assert.equal(h.savedView.checked,true);
+    assert.match(h.alerts.at(-1),/Saved address deleted/);
+});

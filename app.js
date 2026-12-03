@@ -540,6 +540,8 @@ const els = {
 
     // job form
     jobForm: document.getElementById("jobForm"),
+    cancelAddressEdit: document.getElementById("cancelAddressEdit"),
+    deleteEditedAddress: document.getElementById("deleteEditedAddress"),
     address: document.getElementById("address"),
     label: document.getElementById("label"),
     latitude: document.getElementById("latitude"),
@@ -654,7 +656,7 @@ function clearLocalRouteSelection() {
 }
 
 function deleteAllAddresses() {
-    if (blockSharedAddressDeletion()) return;
+    if (addressEditorDeletion || blockSharedAddressDeletion()) return;
     if (jobs.length === 0) {
         alert("No saved addresses to delete.");
         return;
@@ -687,7 +689,7 @@ function deleteAllAddresses() {
 }
 
 function deleteSelectedJobs() {
-    if (blockSharedAddressDeletion()) return;
+    if (addressEditorDeletion || blockSharedAddressDeletion()) return;
     if (routeIds.length === 0) {
         alert("No addresses selected to delete.");
         return;
@@ -702,8 +704,7 @@ function deleteSelectedJobs() {
 
     // If editing one of the selected, exit edit mode first
     if (editingJobId && selectedSet.has(editingJobId)) {
-        editingJobId = null;
-        if (els.jobForm) els.jobForm.reset();
+        resetForm();
     }
 
     // Delete from jobs
@@ -1219,6 +1220,7 @@ function renderJobsList() {
         delBtn.textContent = "Delete";
         delBtn.style.width = "auto";
         delBtn.addEventListener("click", async () => {
+            if (addressEditorDeletion) return;
             if (sharedAddressController) {
                 if (!confirm("Remove this saved address from all approved devices? Protected routes and manual work are kept.")) return;
                 try {
@@ -1232,10 +1234,7 @@ function renderJobsList() {
             jobs = jobs.filter((j) => j.id !== job.id);
             routeIds = routeIds.filter((id) => id !== job.id);
 
-            if (editingJobId === job.id) {
-                editingJobId = null;
-                if (els.jobForm) els.jobForm.reset();
-            }
+            if (editingJobId === job.id) resetForm();
 
             writeJobs(jobs);
             persistActiveRoute(
@@ -1991,6 +1990,8 @@ function refreshAddressSuggestions() {
 // ============================================================================
 function resetForm() {
     editingJobId = null;
+    if (els.cancelAddressEdit) els.cancelAddressEdit.hidden = true;
+    if (els.deleteEditedAddress) els.deleteEditedAddress.hidden = true;
     routeEditReturnStopId = null;
     formPinStatus = "unverified";
     if (els.jobForm) els.jobForm.reset();
@@ -2008,10 +2009,13 @@ function resetForm() {
 }
 
 function startEditJob(jobId, returnToRoute = false) {
+    if (addressEditorDeletion || sharedAddressSaveBusy) return;
     const job = jobs.find((j) => j.id === jobId);
     if (!job) return;
 
     editingJobId = jobId;
+    if (els.cancelAddressEdit) els.cancelAddressEdit.hidden = false;
+    if (els.deleteEditedAddress) els.deleteEditedAddress.hidden = false;
     routeEditReturnStopId = returnToRoute ? jobId : null;
 
     if (els.address) els.address.value = job.address || "";
@@ -2550,11 +2554,14 @@ function startCurrentStopNavigation() {
 let sharedAddressController = null;
 let sharedCorrectionQueue = null;
 let sharedAddressSaveBusy = false;
+let addressEditorDeletion = null;
 let sharedProjectionBlock = null;
-function routeProjectionBusyReason() {
+function routeProjectionBusyReason({ editorRemoval = false } = {}) {
     if (sharedAddressSaveBusy) return "An address or Home save is finishing.";
     if (typeof pendingBulkPins !== "undefined" && pendingBulkPins?.running) return "A missing-pin lookup is finishing.";
-    if (editingJobId) return "An address edit is open. Save or cancel that edit.";
+    if (addressEditorDeletion && !editorRemoval) return "An address deletion is finishing.";
+    if (editingJobId && !(editorRemoval && addressEditorDeletion === editingJobId))
+        return "An address edit is open. Save or cancel that edit.";
     if (routeOrderSendPromise) return "The route order is being sent to the workbook.";
     if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
     if (googleInsertionBusy) return "Google route insertion is in progress.";
@@ -2665,7 +2672,10 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
-            const busyReason=routeProjectionBusyReason();
+            const editorRemoval=Boolean(addressEditorDeletion &&
+                changedLocalIds.length===1 && changedLocalIds[0]===addressEditorDeletion &&
+                !homeChanged && !preferenceChanged);
+            const busyReason=routeProjectionBusyReason({editorRemoval});
             if (busyReason) {
                 sharedProjectionBlock={reason:busyReason+" Then Sync now.",addresses:[],canClearPlan:false};
                 return false;
@@ -2718,8 +2728,89 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         },
     }),
 });
+function editorAddressRemovalReason(stop) {
+    if (currentProtectedRouteIds(readRouteHistory(localStorage)).has(stop.id))
+        return "This address belongs to a saved route or Day. Resolve that route work before deleting the address.";
+    if (readGigs(localStorage).some(gig => gig.stopId === stop.id))
+        return "This address has attached manual gigs. Resolve those gigs before deleting the address.";
+    const library = globalThis.FMRManualWorkLibrary;
+    if (!library) return "The Manual Work Library is unavailable. No address was deleted.";
+    if (library.readManualWork(localStorage).properties.some(property =>
+        !property.archived && library.propertyMatchesStop(property, stop)))
+        return "This address is protected by the Manual Work Library. Archive the property first if you intend to remove it.";
+    return null;
+}
+
+function leaveAddressEditor() {
+    resetForm();
+    const savedView = document.getElementById("addressViewSaved");
+    if (savedView) savedView.checked = true;
+}
+
+async function deleteEditedAddress() {
+    if (!editingJobId || addressEditorDeletion || sharedAddressSaveBusy) return;
+    if (!sharedAddressController && (globalThis.FMRStartup ||
+        globalThis.FMRDeviceRecovery?.sharedManaged(localStorage))) {
+        alert("Shared synchronization is not ready. Refresh and connect before deleting.");
+        return;
+    }
+    const id = editingJobId;
+    const stop = jobs.find(job => job.id === id);
+    if (!stop) { alert("This saved address no longer exists. Cancel the edit and refresh."); return; }
+    const before = JSON.stringify(stop);
+    const message = "Delete this saved address and its pin" +
+        (sharedAddressController ? " from all approved devices" : " from this app") +
+        "?\n\n" + stop.address + "\n\nUnsaved edits will be discarded. Associated work is protected.";
+    const enabled = Array.from(els.jobForm?.elements || []).filter(el => !el.disabled);
+    let queued = false;
+    addressEditorDeletion = id;
+    enabled.forEach(el => { el.disabled = true; });
+    try {
+        const reason = routeProjectionBusyReason({editorRemoval:true}) || editorAddressRemovalReason(stop);
+        if (reason) { alert(reason); return; }
+        if (!confirm(message)) return;
+        if (editingJobId !== id || JSON.stringify(jobs.find(job => job.id === id)) !== before ||
+            JSON.stringify(readStops(localStorage).stops.find(job => job.id === id)) !== before)
+            throw Error("The saved address changed. Review it again before deleting.");
+        const currentReason = routeProjectionBusyReason({editorRemoval:true}) || editorAddressRemovalReason(stop);
+        if (currentReason) throw Error(currentReason);
+        if (sharedAddressController) {
+            queued = await sharedAddressController.deleteStop(stop) === true;
+            if (!queued) throw Error("Shared removal was not queued.");
+            const result = await sharedAddressController.resume();
+            if (result?.paused || result?.pending || jobs.some(job => job.id === id)) {
+                leaveAddressEditor();
+                alert("Address removal is pending synchronization or review. Check Sync now in Settings. Do not retry until the shared status is resolved.");
+                return;
+            }
+        } else {
+            writeJobs(jobs.filter(job => job.id !== id));
+        }
+        globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
+        leaveAddressEditor();
+        renderAll();
+        alert("Saved address deleted" + (sharedAddressController ? ". Other approved devices will remove it when they synchronize." : "."));
+    } catch (error) {
+        if (queued) {
+            leaveAddressEditor();
+            alert("Address removal was queued but is not confirmed. Check shared sync before retrying.");
+        } else {
+            alert(error?.code === "SYNC_PROTECTED_REFERENCE" || error?.code === "PROTECTED_REFERENCE"
+                ? "Address removal is protected by saved route or manual work references. Resolve them before trying again."
+                : error?.message || "Address removal was not confirmed.");
+        }
+    } finally {
+        addressEditorDeletion = null;
+        enabled.forEach(el => { el.disabled = false; });
+    }
+}
+els.deleteEditedAddress?.addEventListener("click", () => void deleteEditedAddress());
+els.cancelAddressEdit?.addEventListener("click", () => {
+    if (!addressEditorDeletion && !sharedAddressSaveBusy) leaveAddressEditor();
+});
+
 async function saveSharedAddress(form, save) {
-    if (sharedAddressSaveBusy) return false;
+    if (sharedAddressSaveBusy || addressEditorDeletion) return false;
     sharedAddressSaveBusy = true;
     const enabled = Array.from(form.elements).filter(el => !el.disabled);
     enabled.forEach(el => { el.disabled = true; });
@@ -3403,6 +3494,7 @@ if (els.restoreGoogleDrive) {
 if (els.jobForm) {
     els.jobForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (addressEditorDeletion) return;
 
         const address = normalizeAddress(els.address?.value);
         const label = (els.label?.value ?? "").toString().trim();
