@@ -66,6 +66,16 @@
             a.savedStopId.localeCompare(b.savedStopId));
     }
 
+    function filterStartingAddresses(origins, query) {
+        const normalize = value => String(value || "").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+        const terms = normalize(query).split(/\s+/).filter(Boolean);
+        return origins.filter(origin => {
+            const address = normalize(origin.label.replace("Assumed start — ", ""));
+            const words = address.split(/\s+/);
+            return terms.every(term => words.some(word => word.startsWith(term)));
+        });
+    }
+
     function savedOriginIsCurrent(origin, savedStops) {
         if (!origin?.savedStopId) return true;
         const current = savedAddressOrigins(savedStops).find(item => item.savedStopId === origin.savedStopId);
@@ -172,5 +182,5 @@
         return { currentLocation: true, label: "Current location (Maps)" };
     }
 
-    return Object.freeze({ point, requestGps, headingOrigin, savedAddressOrigins, savedOriginIsCurrent, googleTiming, calculate, mapBasis, mapOrigin });
+    return Object.freeze({ point, requestGps, headingOrigin, savedAddressOrigins, filterStartingAddresses, savedOriginIsCurrent, googleTiming, calculate, mapBasis, mapOrigin });
 });
