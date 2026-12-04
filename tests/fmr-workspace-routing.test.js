@@ -307,3 +307,15 @@ test("shared server recovery is reported as recovery rather than an unknown oper
     await assert.rejects(bridge.request("sharedSync"),{code:"SHARED_RECOVERY_REQUIRED",message:"A previous shared-data save needs server verification. Keep local work; do not clear it."});
     assert.equal(bridge.isConnected(),true);
 });
+
+test("backup external change reports the real error without invalidating the registered device", async () => {
+    const bridge = createBridge({online:()=>true,clock:()=>1000,
+        controller:{async status(){return {connected:true,expiresAt:10000};},
+            async businessOperation(name){if(name==="appEntry")return {authorized:true};
+                throw Object.assign(Error("conflict"),{code:"BACKUP_EXTERNAL_CHANGE",statusCode:409});},
+            dispose(){}}});
+    assert.equal(await bridge.verify(),true);
+    await assert.rejects(bridge.request("backupRead"),{code:"BACKUP_EXTERNAL_CHANGE",statusCode:409,
+        message:"The shared backup contents or verified version changed. Keep local work and contact the administrator."});
+    assert.equal(bridge.isConnected(),true);
+});

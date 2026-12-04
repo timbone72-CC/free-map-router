@@ -129,8 +129,9 @@ function publicMeta(state) {
 // Only one current revision and one pending operation are stored. The Drive
 // file itself remains ordinary backup v5 (older backups may be read/adopted).
 // All writers must cooperate with this reservation; no external writer CAS.
-function createRollingBackupCoordinator({ fileId, store, fetchImpl, folderId=WORKBOOK_FOLDER_ID, clock=Date.now }={}) {
+function createRollingBackupCoordinator({ fileId, store, fetchImpl, folderId=WORKBOOK_FOLDER_ID, clock=Date.now, allowIdenticalVersionAdvance=false }={}) {
     if (!id(fileId) || fileId===WORKBOOK_FOLDER_ID || !store) throw Error("Verified existing backup file and metadata store required.");
+    if (allowIdenticalVersionAdvance && folderId===WORKBOOK_FOLDER_ID) throw Error("Isolated backup folder required for version reconciliation.");
     const drive=createRollingBackupTransport({fetchImpl,parse:parseReadable,folderId,fileId});
     async function current() {
         const row=await store.read();
@@ -145,11 +146,19 @@ function createRollingBackupCoordinator({ fileId, store, fetchImpl, folderId=WOR
     function matches(state,snap) {
         return state.fileVersion===snap.file.version && state.digest===snap.digest;
     }
+    // Drive versions can advance without changing content. Only the isolated
+    // candidate may accept a newer, stable, pinned snapshot with exact bytes.
+    // Reads never modify metadata. Mutations bind the observed version in the
+    // existing conditional reservation and then use the strict version check.
+    function matchesBase(state,snap) {
+        return matches(state,snap) || (allowIdenticalVersionAdvance &&
+            state.digest===snap.digest && BigInt(snap.file.version)>BigInt(state.fileVersion));
+    }
     async function stableRead(token,row) {
         if (!row) throw missing();
         if (row.state.pending) throw blocked();
         const snap=await snapshot(token);
-        if (!matches(row.state,snap)) throw changed();
+        if (!matchesBase(row.state,snap)) throw changed();
         const check=await current();
         if (check?.version!==row.version) throw stale();
         return { ...publicMeta(row.state), contents:snap.contents };
@@ -188,7 +197,8 @@ function createRollingBackupCoordinator({ fileId, store, fetchImpl, folderId=WOR
         }
         if (row.state.revision!==input.expectedRevision) throw stale();
         const base=await snapshot(token);
-        if (!matches(row.state,base)) throw changed();
+        if (!matchesBase(row.state,base)) throw changed();
+        const verifiedBase={...row.state,fileVersion:base.file.version};
         const now=new Date(clock()).toISOString();
         const record=kind==="save" ? parseWritable(JSON.stringify(input.backup)) :
             clearMatchingRoute(parseWritable(base.contents),input.target,now);
@@ -197,13 +207,13 @@ function createRollingBackupCoordinator({ fileId, store, fetchImpl, folderId=WOR
         if (Buffer.byteLength(contents)>MAX_BYTES) throw invalid();
         const pending={id:input.operationId,requestDigest,targetDigest:hash(contents),deviceLabel:input.deviceLabel,updatedAt:now};
         if (!validPending(pending) || !revision(row.state.revision+1)) throw invalid();
-        if (!await store.compareAndSet(row.version,{...row.state,pending})) throw stale();
+        if (!await store.compareAndSet(row.version,{...verifiedBase,pending})) throw stale();
         let attempted=false;
         try {
             const locked=await current();
             if (locked?.state.pending?.id!==pending.id || locked.state.pending.requestDigest!==requestDigest) throw blocked();
             const fresh=await snapshot(token);
-            if (!matches(row.state,fresh)) throw changed();
+            if (!matches(verifiedBase,fresh)) throw changed();
             let verified=fresh;
             if (fresh.digest!==pending.targetDigest) {
                 attempted=true;

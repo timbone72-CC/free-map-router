@@ -204,7 +204,7 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
             operations.routeOrder = handoff.routeOrder; operations.gigHandoff = handoff.gigHandoff;
         }
         if (on("FMR_AUTH_ROLLING_BACKUP")) {
-            const backup = createRollingBackupCoordinator({ ...common, fileId: pins.backup, clock,
+            const backup = createRollingBackupCoordinator({ ...common, fileId: pins.backup, clock, allowIdenticalVersionAdvance: true,
                 store: createFirestoreRollingBackupStore({ environment: "candidate", workspaceId, request }) });
             operations.readBackup = backup.read; operations.saveBackup = backup.save; operations.clearBackup = backup.clear;
         }
