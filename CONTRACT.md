@@ -89,7 +89,12 @@ versions of one job route, and opens the selected version in Google Maps.
     cleared under the approved route controls.
 14. The app opens on Google Route. The operator may switch between Google Route
     and Basic Route inside Build Route; the last selected slot is not restored
-    on reload.
+    on reload. Explicitly selecting an empty version when the other contains
+    remaining work creates only the empty version from that exact active-Day
+    snapshot, marked Not Optimized, without a paid optimization or copying
+    its field-start or schedule. Never overwrite a populated version or
+    resurrect completed work; preserve the other version, work identities,
+    other Days, and pending workbook route.
 
 ## 4. Page and menu rules
 

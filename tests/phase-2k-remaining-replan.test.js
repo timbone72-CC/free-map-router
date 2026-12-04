@@ -241,3 +241,103 @@ test("final write preserves a newer pending inbox even without a plan revision c
     assert.deepEqual(written.pending.orderIdsByStopId.pending, ["NEW-3"]);
     assert.deepEqual(h.read().pending, written.pending);
 });
+
+function emptyVersion(h, slot) {
+    return history.writeRouteHistory(h.storage, history.replaceRoute(h.read(), slot, [], ids), ids);
+}
+for (const source of ["basic", "google"]) {
+    const target = source === "basic" ? "google" : "basic";
+    test("initialize " + target + " from exact remaining " + source + " snapshot", () => {
+        const h = setup();
+        if (source === "basic") {
+            const expected = history.prepareRemainingReplan(h.storage, source, ids);
+            history.commitRemainingReplan(h.storage, expected, expected.originalIds, ids);
+        }
+        const before = emptyVersion(h, target);
+        const writes = h.storage.writes();
+        const result = history.initializeEmptyRouteVersion(h.storage, source, target, JSON.stringify(before.activePlan), ids);
+        assert.equal(h.storage.writes(), writes + 1);
+        const expected = history.normalizeRouteSnapshot({
+            ...before[source], fieldStart: false, schedule: null, optimizationStatus: "not_optimized",
+        }, ids, target === "google");
+        assert.deepEqual(result[target], expected);
+        assert.deepEqual(result[source], before[source]);
+        assert.deepEqual(result.activePlan.workItems, before.activePlan.workItems);
+        assert.deepEqual(result.activePlan.standaloneStops, before.activePlan.standaloneStops);
+        assert.deepEqual(result.activePlan.days[0].completedWorkItems, before.activePlan.days[0].completedWorkItems);
+        assert.deepEqual(result.activePlan.days[0].dayContext, before.activePlan.days[0].dayContext);
+        assert.deepEqual(result.activePlan.days[1], before.activePlan.days[1]);
+        assert.deepEqual(result.pending, before.pending);
+        assert.equal(result.activePlan.revision, before.activePlan.revision + 1);
+        assert.equal(result.activePlan.days[0].revision, before.activePlan.days[0].revision + 1);
+        assert.ok(!result[target].routeIds.includes("completed"));
+        assert.deepEqual(h.read(), result);
+    });
+}
+test("empty version refuses overwrite, stale basis, missing address, invalid pair and empty source", () => {
+    const h = setup();
+    const both = h.read();
+    const raw = h.storage.raw();
+    assert.throws(() => history.initializeEmptyRouteVersion(h.storage, "basic", "google", JSON.stringify(both.activePlan), ids), /already contains work/);
+    assert.equal(h.storage.raw(), raw);
+    const one = emptyVersion(h, "google");
+    const oneRaw = h.storage.raw();
+    assert.throws(() => history.initializeEmptyRouteVersion(h.storage, "basic", "google", JSON.stringify(both.activePlan), ids), /changed/);
+    assert.throws(() => history.initializeEmptyRouteVersion(h.storage, "basic", "google", JSON.stringify(one.activePlan), new Set([...ids].filter(id=>id!=="a"))), /missing/);
+    assert.throws(() => history.initializeEmptyRouteVersion(h.storage, "basic", "basic", JSON.stringify(one.activePlan), ids), /other route version/);
+    assert.equal(h.storage.raw(), oneRaw);
+    const none = emptyVersion(h, "basic");
+    const noneRaw = h.storage.raw();
+    assert.throws(() => history.initializeEmptyRouteVersion(h.storage, "basic", "google", JSON.stringify(none.activePlan), ids), /no remaining stops/i);
+    assert.equal(h.storage.raw(), noneRaw);
+});
+test("actual selector creates missing counterpart, preserves source origin, and ordinary switch makes no write", () => {
+    const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
+    const app = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
+    const replan = require("../remaining-replan.js");
+    const h = setup();
+    const basis = history.prepareRemainingReplan(h.storage, "basic", ids);
+    history.commitRemainingReplan(h.storage, basis, basis.originalIds, ids);
+    const before = emptyVersion(h, "google");
+    const jobs = [...ids].map(id=>({id,address:id,latitude:35,longitude:-99,pinStatus:"manual"}));
+    const home = {address:"home",latitude:35,longitude:-99};
+    const sourceStops = before.basic.routeIds.map(id=>jobs.find(j=>j.id===id));
+    const origin = {currentLocation:true,label:"Current location"};
+    const options = {google:{},basic:{}};
+    const events = {};
+    const alerts = [];
+    const sandbox = {
+        els:{routeChoice:{value:"basic",querySelector:q=>options[q.includes("google")?"google":"basic"],
+            addEventListener:(name,fn)=>events[name]=fn},routePage:{dataset:{}},routeStatus:{},workbookRouteOrderStatus:{}},
+        routeHistory:before,activeRouteSlot:"basic",routeIds:before.basic.routeIds.slice(),optimizerFeedbackByRoute:{},
+        jobs,home,localStorage:h.storage,readStops:()=>({stops:jobs}),readRouteHistory:history.readRouteHistory,
+        routeProjectionBusyReason:()=>null,pendingAddressDeletion:null,confirmRouteSwitchIfNeeded:()=>true,
+        routeChoiceName:slot=>slot==="google"?"Google Route":"Basic Route",
+        routeChoiceStatusLabel:slot=>sandbox.routeHistory[slot]?.optimizationStatus||"Not Optimized",
+        renderJobsList(){},renderRouteList(){},alert:m=>alerts.push(m),
+        appliedReplanOrigin:{origin,basis:replan.mapBasis(before,"basic",home,sourceStops)},
+        FMRRouteHistory:history,FMRRemainingReplan:replan,
+        activateRouteSlot(slot){sandbox.activeRouteSlot=slot;sandbox.routeIds=sandbox.routeHistory[slot]?.routeIds.slice()||[];sandbox.renderRouteChoice();},
+    };
+    const start=app.indexOf("function renderRouteChoice() {");
+    const end=app.indexOf("function renderNewRouteAvailable()",start);
+    const selectStart=app.indexOf("function selectRequestedRouteVersion(");
+    const selectEnd=app.indexOf("els.reverseRoute?.addEventListener",selectStart);
+    assert.ok(start>=0&&end>start&&selectStart>=0&&selectEnd>selectStart);
+    vm.runInNewContext(app.slice(start,end)+app.slice(selectStart,selectEnd)+"\nrenderRouteChoice();",sandbox);
+    assert.equal(options.google.disabled,false);
+    assert.match(options.google.textContent,/Create from Basic/);
+    const writes=h.storage.writes();
+    sandbox.els.routeChoice.value="google";events.change();
+    assert.deepEqual(alerts,[]);
+    assert.equal(sandbox.activeRouteSlot,"google");
+    assert.equal(h.storage.writes(),writes+1);
+    assert.deepEqual(h.read().basic,before.basic);
+    assert.deepEqual(h.read().google.routeIds,before.basic.routeIds);
+    assert.equal(h.read().google.optimizationStatus,"not_optimized");
+    assert.equal(sandbox.appliedReplanOrigin.basis,replan.mapBasis(h.read(),"basic",home,sourceStops));
+    sandbox.els.routeChoice.value="basic";events.change();
+    assert.equal(sandbox.activeRouteSlot,"basic");
+    assert.deepEqual(sandbox.routeIds,before.basic.routeIds);
+    assert.equal(h.storage.writes(),writes+1);
+});

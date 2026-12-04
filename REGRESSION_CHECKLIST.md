@@ -499,3 +499,12 @@ Required after active-plan completion, remaining-work filtering, or plan replace
 - [ ] Active-plan replacement remains explicit: Cancel changes nothing; Replace discards temporary completion progress and carries forward only remaining work. Saved addresses, pins, gigs, corrections, workbook history, prediction history, and pending workbook state are not deleted.
 - [ ] Starting a newer pending workbook route explicitly warns that old temporary completion progress is discarded and creates the new plan without inheriting old completion state.
 - [ ] Phase 2I-D adds no workbook handoff schema, Drive permission/file, Google request contract, sixth page, alternate phone route state, observer/polling loop, or permanent detailed route-history attic.
+
+
+### Empty route version recovery
+- [ ] Basic-only and Google-only active Days can initialize the empty
+      counterpart through the existing selector, with exact remaining IDs
+      and no automatic optimization. Switching populated versions does not
+      write the route. Both empty, stale plan, occupied target and missing
+      addresses cannot create a version. Source order/schedule, completion,
+      other Days and pending inbox survive.
