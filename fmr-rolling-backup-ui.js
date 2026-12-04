@@ -211,7 +211,9 @@
                 const impact=recovery.sharedManaged(storage)
                     ? "Current shared addresses, Home, library and preferences are protected. Only a matching route/gig/planning backup can be restored."
                     : "This replaces this device's saved Home, addresses, route, gigs and planning. Permanent library and preferences stay on this device.";
-                if(!confirm("Restore shared backup from "+describe(current)+"?\n"+parsed.stops.length+" addresses. "+impact))return false;
+                const plan=parsed.routes.activePlan,day=plan?.days.find(d=>d.dayId===plan.activeDayId);
+                const summary="Google Route: "+(day?.google?.routeIds.length??0)+" stops; Basic Route: "+(day?.basic?.routeIds.length??0)+" stops.";
+                if(!confirm("Restore shared backup from "+describe(current)+"?\n"+parsed.stops.length+" addresses. "+summary+" "+impact))return false;
                 const reviewed={...meta(current),basis:await digest(crypto,before)};
                 if(recovery.restoreBasis(storage)!==before)throw Error("Local work changed during review. Review the backup again.");
                 const raw=JSON.stringify(reviewed);
@@ -267,7 +269,15 @@
         const parsed=await inspectSnapshot(snapshot,crypto);
         if(!same(meta(snapshot),meta(review))||recovery.restoreBasis(storage)!==before)throw Error("Shared backup or local work changed after review. No data was replaced.");
         const state={...readState(storage),baseline:baseline(snapshot,parsed),pending:null};
-        const result=await recovery.restoreReviewedShared(storage,parsed,JSON.stringify(state),verifyPermanent);
+        // Keep the original shared plan/day/revision as the cloud clear
+        // target; only translate membership references to receiving IDs.
+        const stateForRestore=remap=>JSON.stringify({...state,baseline:{...state.baseline,
+            targets:state.baseline.targets.map(t=>({...t,refs:t.refs.map(ref=>{
+                const parts=JSON.parse(ref);
+                if(Object.hasOwn(remap,parts[1]))parts[1]=remap[parts[1]];
+                return JSON.stringify(parts);
+            }).sort()}))}});
+        const result=await recovery.restoreReviewedShared(storage,parsed,stateForRestore,verifyPermanent);
         sessionStorage.removeItem(STAGE);
         return result;
     }

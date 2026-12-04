@@ -430,6 +430,38 @@
                 return true;
             });
         }
+        // Cloud route restore is a read-only identity check, not a permanent
+        // data replacement. Device-local IDs and cached pins can differ.
+        async function verifyRouteRestore(stops,home){
+            return serial(async()=>{
+                const state=await baseline();
+                requireOk(!state.journal&&(await queue.inspect()).length===0&&isConnected(),"SYNC_PENDING_REVIEW");
+                const fresh=validateSnapshot(await request("sharedSync"),scope);
+                authorized();checkProgress(state.snapshot,fresh);
+                requireOk(equal(fresh.record,state.snapshot.record)&&
+                    equal(byId(local.readStops()),state.applied.stops)&&equal(local.readHome(),state.applied.home)&&
+                    Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length&&
+                    Object.entries(state.mapping).every(([k,v])=>fresh.record.stops[v]&&
+                        equal(groups(state.applied.stops[k]),remoteGroups(fresh.record.stops[v])))&&
+                    equal(homeValue(state.applied.home),fresh.record.ownerPrivate.home.value)&&
+                    equal(homeValue(home),homeValue(state.applied.home))&&
+                    local.readPreference()===state.applied.homeByEnabled&&
+                    (pref(fresh.record).value===null||pref(fresh.record).value===state.applied.homeByEnabled),
+                    "SYNC_RESTORE_REVIEW");
+                const remap=Object.create(null),used=new Set();
+                for(const stop of stops){
+                    requireOk(id(stop?.id)&&!Object.hasOwn(remap,stop.id),"SYNC_RESTORE_REVIEW");
+                    const candidates=Object.values(state.applied.stops).filter(s=>equal(groups(s).identity,groups(stop).identity));
+                    requireOk(candidates.length===1,"SYNC_RESTORE_REVIEW");
+                    const current=candidates[0],server=fresh.record.stops[state.mapping[current.id]];
+                    requireOk(!used.has(current.id)&&server.generation===1&&
+                        !Object.values(fresh.record.tombstones).some(t=>t.addressKeys.some(k=>keys(stop).includes(k))),
+                        "SYNC_RESTORE_REVIEW");
+                    used.add(current.id);remap[stop.id]=current.id;
+                }
+                return {remap};
+            });
+        }
         function saveHome(next,expected){
             next=clone(next);expected=expected?clone(expected):null;
             return submit((state,pending)=>{
@@ -722,7 +754,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

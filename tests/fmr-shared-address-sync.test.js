@@ -1148,3 +1148,30 @@ test("incoming empty-membership exception refuses an attached occurrence in eith
         assert.equal(h.remaining().length,7);
     }finally{h.restoreGlobal();}
 });
+
+test("cloud route verifier maps device-local IDs despite stale pins without touching permanent data",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    const other=await f.otherDevice({"local-a":server});
+    const before=other.local.readStops();
+    const result=await other.controller.verifyRouteRestore([stop("source-a",a.address,{latitude:35,longitude:-99,pinStatus:"manual"})],null);
+    assert.deepEqual({...result.remap},{"source-a":"other-local-a"});
+    assert.deepEqual(other.local.readStops(),before);
+    assert.equal(other.calls.length,0);
+    await assert.rejects(other.controller.verifyRouteRestore([stop("source-a","2 Example St")],null),{code:"SYNC_RESTORE_REVIEW"});
+    f.remote([remoteEdit(f.record(),server,"notes","changed")]);
+    await assert.rejects(other.controller.verifyRouteRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+});
+
+test("cloud route verifier refuses deleted and re-added physical identities and pending changes",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.online(false);await c.saveStop(stop(a.id,a.address,{notes:"pending"}),a);
+    await assert.rejects(c.verifyRouteRestore([a],null),{code:"SYNC_PENDING_REVIEW"});
+    f.online(true);await c.resume();
+    await c.deleteStop(f.local.readStops()[0]);await c.resume();
+    await assert.rejects(c.verifyRouteRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+    await c.readdStop(stop("new-local-a",a.address));await c.resume();
+    assert.equal(f.record().stops[server].generation,2);
+    await assert.rejects(c.verifyRouteRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+});

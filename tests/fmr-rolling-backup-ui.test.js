@@ -186,3 +186,26 @@ test("initial backup exception rejects populated, later revision or missing loca
     assert.match(h.status(),/Set a Home address/);
     assert.equal(h.calls.filter(x=>x[0]==="save").length,0);
 });
+
+test("reviewed cloud restore keeps current pins and remaps route and original cloud clear membership",async()=>{
+    const f=fixture(),c=f.create(),original=JSON.parse(f.snapshot().contents);
+    const dest=contract.normalizeStop({...original.stops[0],id:"receiving-a",latitude:35,longitude:-99,pinStatus:"manual"});
+    contract.writeStops(f.storage,[dest]);contract.writeHome(f.storage,original.home);
+    recovery.markSharedManaged(f.storage);
+    const before=f.storage.getItem(contract.STOPS_STORAGE_KEY);
+    assert.equal(await c.restore(),true);
+    assert.match(f.messages.at(-1),/Google Route: 1 stops; Basic Route: 1 stops/);
+    const apply=()=>applyReviewedRestore({storage:f.storage,sessionStorage:f.sessionStorage,crypto:webcrypto,read:async()=>f.snapshot(),
+        verifyPermanent:async()=>({remap:{a:"receiving-a"}})});
+    await apply();
+    assert.equal(f.storage.getItem(contract.STOPS_STORAGE_KEY),before);
+    const restored=routes.readRouteHistory(f.storage,new Set(["receiving-a"]));
+    assert.deepEqual(restored.google.routeIds,["receiving-a"]);
+    assert.deepEqual(restored.basic.routeIds,["receiving-a"]);
+    assert.deepEqual(restored.google.orderIdsByStopId,{"receiving-a":["ORDER-A"]});
+    const t=readState(f.storage).baseline.targets.find(x=>x.target.slot==="google");
+    assert.equal(t.target.planRevision,original.routes.activePlan.revision);
+    assert.ok(t.refs.includes(JSON.stringify(["stop","receiving-a"])));
+    assert.ok(t.refs.includes(JSON.stringify(["order","receiving-a","ORDER-A"])));
+    assert.equal(f.calls.filter(x=>x[0]!=="read").length,0);
+});
