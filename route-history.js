@@ -1968,7 +1968,7 @@
             const plan = history?.activePlan;
             const day = plan?.days?.find((item) => item.dayId === plan.activeDayId);
             const google = day?.google;
-            if (!google?.routeIds?.length || google.fieldStart || !stopId || google.routeIds.includes(stopId)) {
+            if (!google?.routeIds?.length || !stopId || google.routeIds.includes(stopId)) {
                 return false;
             }
             if (plan.days.some((item) =>
@@ -2150,6 +2150,7 @@
                 newStopId,
                 orderedIds,
                 schedule = null,
+                fieldStart = false,
             },
             validIds = null,
         ) {
@@ -2161,6 +2162,7 @@
                 plan.revision !== planRevision ||
                 plan.activeDayId !== dayId ||
                 !current.google ||
+                (current.google.fieldStart === true) !== fieldStart ||
                 !sameIds(current.google.routeIds, originalIds)
             ) {
                 throw new Error("The active route changed during calculation. No stop was inserted.");
@@ -2185,6 +2187,9 @@
                     ? { [newStopId]: basic[field][newStopId] }
                     : {}),
             });
+            if (fieldStart && schedule) {
+                throw new Error("Field insertion cannot save Home-based arrival estimates.");
+            }
             const normalizedSchedule = schedule
                 ? normalizeStoredGoogleSchedule(schedule, orderedIds)
                 : null;

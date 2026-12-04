@@ -1740,7 +1740,7 @@ function confirmRouteSwitchIfNeeded(requested) {
 }
 
 function googleInsertionCandidates(current = readRouteHistory(localStorage, savedJobIds())) {
-    if (!current.google?.routeIds?.length || current.google.fieldStart) return [];
+    if (!current.google?.routeIds?.length) return [];
     const routeApi = globalThis.FMRRouteHistory;
     return jobs
         .filter((job) => routeApi.canInsertSavedStop(current, job.id))
@@ -1768,7 +1768,6 @@ function renderGoogleInsertionChoices() {
     const filters = globalThis.FMRAddressFilters;
     const current = readRouteHistory(localStorage, savedJobIds());
     const eligible = googleInsertionCandidates(current);
-    const fieldStart = current.google?.fieldStart === true;
     // Use the same conservative city/county extraction as Saved Addresses.
     const rows = filters.describeStops(eligible);
     const options = filters.availableFilters(rows);
@@ -1809,8 +1808,7 @@ function renderGoogleInsertionChoices() {
         ? (query
             ? `${candidates.length} matching address${candidates.length === 1 ? "" : "es"} — choose one`
             : "Choose a saved address")
-        : (fieldStart ? "Field replan active — add stops through Addresses, then replan"
-            : query ? "No matching saved addresses" : "No available saved addresses");
+        : (query ? "No matching saved addresses" : "No available saved addresses");
     select.appendChild(placeholder);
     for (const candidate of candidates) {
         const option = document.createElement("option");
@@ -1827,19 +1825,21 @@ function renderGoogleInsertionChoices() {
         activeRouteSlot !== "google";
     els.googleInsertStop.disabled =
         googleInsertionBusy ||
-        fieldStart ||
         Boolean(routeOrderSendPromise) ||
         activeRouteSlot !== "google" ||
         !select.value ||
         !home;
 }
 
-function googleInsertionContext(newStopId) {
+function googleInsertionContext(newStopId, fieldOrigin = null) {
     const history = readRouteHistory(localStorage, savedJobIds());
     const routeApi = globalThis.FMRRouteHistory;
-    if (history.google?.fieldStart) {
-        throw new Error("Use Addresses to add stops to the field route, then replan remaining work.");
+    if (activeRouteSlot !== "google" || routeOrderSendPromise || pendingRemainingReplan ||
+        workbookInboxApplying || sharedAddressSaveBusy || editingJobId || pendingAssumedRouteLocation) {
+        throw new Error("Finish the current route or address operation before inserting a stop.");
     }
+    const fieldStart = history.google?.fieldStart === true;
+    if (!fieldStart && fieldOrigin) throw new Error("The route starting mode changed. Nothing was inserted.");
     if (!routeApi.canInsertSavedStop(history, newStopId)) {
         throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
     }
@@ -1854,30 +1854,100 @@ function googleInsertionContext(newStopId) {
         JSON.stringify(savedStops) !== JSON.stringify(displayedStops)) {
         throw new Error("Saved addresses or Home changed. Refresh FMR and try again.");
     }
+    const assumed = fieldStart
+        ? globalThis.FMRAssumedRouteLocation.read(localStorage, history, "google", saved) : null;
+    const assumedStop = assumed && saved.find(item => item.id === assumed.stopId);
+    const heading = assumedStop
+        ? globalThis.FMRRemainingReplan.savedAddressOrigins([assumedStop])[0] || null : null;
+    if (fieldOrigin) {
+        globalThis.FMRRemainingReplan.point(fieldOrigin.origin, "Starting location");
+        if (fieldOrigin.source === "heading") {
+            if (!heading || JSON.stringify(heading) !== JSON.stringify(fieldOrigin.origin)) {
+                throw new Error("Heading Here changed. Nothing was inserted.");
+            }
+        } else if (fieldOrigin.source !== "gps") {
+            throw new Error("Choose a valid field starting location.");
+        }
+    }
     return {
         planId: history.activePlan.planId,
         planRevision: history.activePlan.revision,
         dayId: history.activePlan.activeDayId,
         originalIds,
         newStopId,
+        fieldStart, fieldOrigin, heading,
         guard: JSON.stringify({
             activePlan: history.activePlan,
             pending: history.pending,
             home: currentHome,
             stops: savedStops,
             activeRouteSlot,
+            assumed, heading, fieldOrigin,
         }),
     };
 }
 
-function prepareGoogleInsertionSnapshot(newStopId) {
-    const context = googleInsertionContext(newStopId);
+// Only an explicit operator choice can supply a field insertion origin.
+// Never fall back to Home or reuse a stale GPS fix after completion/reload.
+async function chooseGoogleInsertionOrigin(newStopId) {
+    const initial = googleInsertionContext(newStopId);
+    if (!initial.fieldStart) return null;
+    const dialog = document.getElementById("googleInsertionOriginDialog");
+    const heading = document.getElementById("googleInsertionUseHeading");
+    const gps = document.getElementById("googleInsertionUseGps");
+    const cancel = document.getElementById("googleInsertionOriginCancel");
+    const summary = document.getElementById("googleInsertionHeadingSummary");
+    if (!dialog || !heading || !gps || !cancel || !summary || typeof dialog.showModal !== "function") {
+        throw new Error("Field starting location chooser unavailable. Update App and retry.");
+    }
+    heading.disabled = !initial.heading;
+    summary.textContent = initial.heading
+        ? initial.heading.label + " (not GPS)"
+        : "No confirmed Heading Here address with a map pin. Choose GPS, or cancel and set Heading Here.";
+    const source = await new Promise(resolve => {
+        const finish = value => {
+            heading.removeEventListener("click", useHeading);
+            gps.removeEventListener("click", useGps);
+            cancel.removeEventListener("click", abort);
+            dialog.removeEventListener("cancel", abort);
+            dialog.removeEventListener("close", abort);
+            if (dialog.open) dialog.close();
+            resolve(value);
+        };
+        const useHeading = () => finish("heading");
+        const useGps = () => finish("gps");
+        const abort = () => finish(null);
+        heading.addEventListener("click", useHeading);
+        gps.addEventListener("click", useGps);
+        cancel.addEventListener("click", abort);
+        dialog.addEventListener("cancel", abort);
+        dialog.addEventListener("close", abort);
+        dialog.showModal();
+    });
+    if (!source) throw new Error("New stop cancelled. Existing route unchanged.");
+    if (googleInsertionContext(newStopId).guard !== initial.guard) {
+        throw new Error("The route or starting address changed. Nothing was inserted.");
+    }
+    const origin = source === "heading" ? initial.heading
+        : await globalThis.FMRRemainingReplan.requestGps(globalThis.navigator?.geolocation);
+    if (!origin || googleInsertionContext(newStopId).guard !== initial.guard) {
+        throw new Error("The route or starting address changed. Nothing was inserted.");
+    }
+    return { source, origin };
+}
+
+function prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
+    const context = googleInsertionContext(newStopId, fieldOrigin);
+    if (context.fieldStart && !fieldOrigin) {
+        throw new Error("Choose a field starting location before inserting a stop.");
+    }
     if (home?.latitude == null || home?.longitude == null) {
         throw new Error("Verify the Home location before inserting a stop.");
     }
     const ids = [...context.originalIds, newStopId];
     return {
         home: { ...home },
+        ...(fieldOrigin ? { origin: { ...fieldOrigin.origin } } : {}),
         stops: ids.map((id) => ({ ...jobs.find((job) => job.id === id) })),
         insertion: { newStopId },
     };
@@ -4097,16 +4167,20 @@ globalThis.FMRRouteBridge = Object.freeze({
         };
     },
 
-    googleInsertionContext(newStopId) {
-        return googleInsertionContext(newStopId);
+    googleInsertionContext(newStopId, fieldOrigin = null) {
+        return googleInsertionContext(newStopId, fieldOrigin);
     },
 
-    async prepareGoogleInsertionSnapshot(newStopId) {
-        return prepareGoogleInsertionSnapshot(newStopId);
+    chooseGoogleInsertionOrigin(newStopId) {
+        return chooseGoogleInsertionOrigin(newStopId);
+    },
+
+    async prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
+        return prepareGoogleInsertionSnapshot(newStopId, fieldOrigin);
     },
 
     applyGoogleInsertionResult({ expected, request, response, schedule = null }) {
-        const current = googleInsertionContext(expected?.newStopId);
+        const current = googleInsertionContext(expected?.newStopId, expected?.fieldOrigin);
         if (current.guard !== expected.guard) {
             throw new Error("The saved route or address changed during Google calculation. Nothing was inserted.");
         }
@@ -4122,6 +4196,12 @@ globalThis.FMRRouteBridge = Object.freeze({
             request.insertion.newStopId !== expected.newStopId) {
             throw new Error("The Google insertion request does not match the chosen address.");
         }
+        const expectedOrigin = expected.fieldOrigin
+            ? globalThis.FMRRemainingReplan.point(expected.fieldOrigin.origin, "Starting location") : null;
+        if (current.fieldStart !== Boolean(expectedOrigin) ||
+            JSON.stringify(request.origin ?? null) !== JSON.stringify(expectedOrigin)) {
+            throw new Error("The Google insertion starting location does not match the confirmed field origin.");
+        }
         const written = globalThis.FMRRouteHistory.commitGoogleInsertion(
             localStorage,
             {
@@ -4132,12 +4212,17 @@ globalThis.FMRRouteBridge = Object.freeze({
                 newStopId: expected.newStopId,
                 orderedIds: validated.orderedStopIds,
                 schedule,
+                fieldStart: current.fieldStart,
             },
             savedJobIds(),
         );
         routeHistory = written;
         activeRouteSlot = "google";
         routeIds = written.google?.routeIds.slice() || [];
+        appliedReplanOrigin = expected.fieldOrigin ? {
+            basis: globalThis.FMRRemainingReplan.mapBasis(written, "google", home, selectedRouteJobs()),
+            origin: expected.fieldOrigin.origin,
+        } : null;
         renderAll();
         return { orderedStopIds: routeIds.slice() };
     },

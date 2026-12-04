@@ -61,12 +61,33 @@ test("legacy optimization retains Home at both ends and no new field", () => {
     assert.deepEqual(vehicle.endLocation, point(home));
 });
 
-test("invalid explicit origins and insertion combinations fail closed", () => {
+test("invalid explicit origins still fail closed including with insertion", () => {
     const input = { requestId: "invalid", home, stops };
     for (const invalid of [null, {}, { latitude: 91, longitude: -99 }, { latitude: 35, longitude: "" }]) {
         assert.throws(() => contract.buildCoordinateRequest({ ...input, origin: invalid }), /origin/);
     }
     assert.throws(() => contract.buildCoordinateRequest({
-        ...input, origin, insertion: { newStopId: "b" },
-    }), /cannot be combined/);
+        ...input, origin: { latitude: 91, longitude: -99 }, insertion: { newStopId: "b" },
+    }), /origin/);
+});
+
+test("field-origin insertion keeps Google start and Home end and locks every prior stop in order", async () => {
+    const added = { id: "new", address: "New", latitude: 35.5, longitude: -99 };
+    const all = [...stops, added];
+    const request = browser.buildBrowserRequest({
+        home, origin, stops: all, insertion: { newStopId: "new" },
+    }, "field-insertion");
+    const resolved = await resolveGoogleRouteRequest(request, {
+        geocode: async address => point(all.find(s => s.address === address)),
+    });
+    const model = provider.buildGoogleOptimizeToursRequest(resolved).model;
+    assert.deepEqual(model.vehicles[0].startLocation, point(origin));
+    assert.deepEqual(model.vehicles[0].endLocation, point(home));
+    assert.deepEqual(model.precedenceRules.map(rule => [rule.firstIndex, rule.secondIndex]), [[0, 1]]);
+    const response = { requestId: request.requestId, origin: point(origin),
+        orderedStopIds: ["a", "new", "b"], totalDistanceMeters: 1000, totalDurationSeconds: 100 };
+    assert.deepEqual(contract.validateBackendResponse(request, response).orderedStopIds, response.orderedStopIds);
+    assert.throws(() => contract.validateBackendResponse(request, { ...response, origin: point(home) }), /starting point/);
+    assert.throws(() => contract.validateBackendResponse(request, { ...response, origin: undefined }), /starting point/);
+    assert.throws(() => contract.validateBackendResponse(request, { ...response, orderedStopIds: ["b", "new", "a"] }), /order/i);
 });

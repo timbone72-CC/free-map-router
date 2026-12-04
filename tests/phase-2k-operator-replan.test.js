@@ -347,11 +347,15 @@ test("timed Google preview includes the actual departure, finish and return Home
     assert.match(result.summary, /road miles/);
 });
 
-test("field routes cannot accidentally invoke Home-based Garmin export or order-locked insertion", () => {
+test("field routes cannot accidentally invoke Home-based Garmin export or a legacy Home-only insertion", () => {
     const h = setup("google");
     const expected = Routes.prepareRemainingReplan(h.localStorage, "google", ids);
     const written = Routes.commitRemainingReplan(h.localStorage, expected, ["b", "a"], ids);
-    assert.equal(Routes.canInsertSavedStop(written, "new"), false);
+    assert.throws(() => Routes.commitGoogleInsertion(h.localStorage, {
+        planId: written.activePlan.planId, planRevision: written.activePlan.revision,
+        dayId: written.activePlan.activeDayId, originalIds: ["b", "a"],
+        newStopId: "new", orderedIds: ["b", "new", "a"],
+    }, ids), /active route changed/);
     let click;
     let message = "";
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", "garmin-export-ui.js"), "utf8"), {
