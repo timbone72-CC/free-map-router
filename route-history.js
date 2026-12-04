@@ -2031,6 +2031,52 @@
             };
         }
 
+        function initializeEmptyRouteVersion(storage, sourceSlot, targetSlot, expectedPlanBasis, validIds = null) {
+            if (!["google", "basic"].includes(sourceSlot) ||
+                !["google", "basic"].includes(targetSlot) || sourceSlot === targetSlot) {
+                throw new Error("Choose the other route version.");
+            }
+            if (typeof storage?.getItem !== "function" || typeof storage?.setItem !== "function") {
+                throw new Error("Route storage is unavailable. Nothing was changed.");
+            }
+            const expected = prepareRemainingReplan(storage, sourceSlot, validIds);
+            if (expected.planBasis !== expectedPlanBasis) {
+                throw new Error("The active Route Plan changed. Nothing was changed.");
+            }
+            const current = readRouteHistory(storage, validIds);
+            if (!current.activePlan || JSON.stringify(current.activePlan) !== expectedPlanBasis) {
+                throw new Error("The active Route Plan changed. Nothing was changed.");
+            }
+            const day = activeDay(current.activePlan);
+            if (day[targetSlot]?.routeIds.length) {
+                throw new Error("The requested route version already contains work. Nothing was changed.");
+            }
+            // Copy the validated remaining-work snapshot, not just its stop IDs.
+            const target = normalizeRouteSnapshot({
+                ...day[sourceSlot], fieldStart: false,
+                optimizationStatus: "not_optimized", schedule: null,
+            }, validIds, targetSlot === "google");
+            const now = nextTimestamp();
+            const nextDay = {
+                ...day, revision: day.revision + 1, updatedAt: now,
+                [targetSlot]: target,
+            };
+            const next = attachCompatibility({
+                activePlan: normalizeRoutePlan({
+                    ...current.activePlan,
+                    revision: current.activePlan.revision + 1,
+                    updatedAt: now,
+                    days: current.activePlan.days.map(item => item.dayId === day.dayId ? nextDay : item),
+                }),
+                pending: current.pending,
+            });
+            if (targetSlot === "google") {
+                Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
+            }
+            Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: expectedPlanBasis });
+            return writeRouteHistory(storage, next, validIds);
+        }
+
         function commitRemainingReplan(storage, expected, orderedIds, validIds = null) {
             if (typeof storage?.getItem !== "function" ||
                 typeof storage?.setItem !== "function") {
@@ -2306,6 +2352,7 @@
             canInsertSavedStop,
             commitGoogleInsertion,
             commitRemainingReplan,
+            initializeEmptyRouteVersion,
             prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,

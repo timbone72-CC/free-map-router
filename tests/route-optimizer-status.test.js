@@ -136,20 +136,20 @@ test("route selector shows saved state and guards optimized-to-unoptimized switc
     assert.match(app, /function routeSwitchNeedsConfirmation/);
     assert.match(app, /function confirmRouteSwitchIfNeeded/);
 
-    const switchHandlerStart = app.indexOf(
-        'if (els.routeChoice) {\n    els.routeChoice.addEventListener("change"',
-    );
-    const switchHandler = app.slice(
-        switchHandlerStart,
-        app.indexOf("if (els.startNewRoute)", switchHandlerStart),
-    );
-    assert.ok(switchHandlerStart >= 0);
-    assert.ok(
-        switchHandler.indexOf("confirmRouteSwitchIfNeeded(requested)") <
-            switchHandler.indexOf("activateRouteSlot(requested)"),
-    );
-    assert.match(
-        switchHandler,
-        /els\.routeChoice\.value = activeRouteSlot;[\s\S]*return;/,
-    );
+    const switchHandlerStart = app.indexOf("function selectRequestedRouteVersion(requested)");
+    const listenerStart = app.indexOf('if (els.routeChoice) {\n    els.routeChoice.addEventListener("change"', switchHandlerStart);
+    assert.ok(switchHandlerStart >= 0 && listenerStart > switchHandlerStart);
+    const switchHandler = app.slice(switchHandlerStart, listenerStart);
+    const populatedStart = switchHandler.indexOf("if (routeHistory[requested]?.routeIds.length)");
+    const emptyStart = switchHandler.indexOf("const sourceSlot =");
+    assert.ok(populatedStart >= 0 && emptyStart > populatedStart);
+    const populated = switchHandler.slice(populatedStart, emptyStart);
+    const confirmation = populated.indexOf("if (!confirmRouteSwitchIfNeeded(requested)) return fail();");
+    const activation = populated.indexOf("activateRouteSlot(requested)");
+    assert.ok(confirmation >= 0 && activation > confirmation);
+    assert.match(switchHandler, /const fail = message => \{[\s\S]*?renderRouteChoice\(\);[\s\S]*?return false;/);
+    const render = app.slice(app.indexOf("function renderRouteChoice()"), app.indexOf("function renderNewRouteAvailable()"));
+    assert.match(render, /els\.routeChoice\.value = activeRouteSlot;/);
+    assert.match(app.slice(listenerStart, app.indexOf("if (els.startNewRoute)", listenerStart)),
+        /selectRequestedRouteVersion\(els\.routeChoice\.value === "basic" \? "basic" : "google"\)/);
 });

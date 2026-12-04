@@ -1900,17 +1900,19 @@ function renderRouteChoice() {
     const basicOption = els.routeChoice.querySelector(
         'option[value="basic"]',
     );
+    const hasGoogle = Boolean(routeHistory.google?.routeIds.length);
+    const hasBasic = Boolean(routeHistory.basic?.routeIds.length);
     if (googleOption) {
-        googleOption.textContent =
-            `Google Route — ${routeChoiceStatusLabel("google")}`;
-        googleOption.disabled =
-            !routeHistory.google || routeHistory.google.routeIds.length === 0;
+        googleOption.textContent = !hasGoogle && hasBasic
+            ? "Google Route — Create from Basic"
+            : `Google Route — ${routeChoiceStatusLabel("google")}`;
+        googleOption.disabled = !hasGoogle && !hasBasic;
     }
     if (basicOption) {
-        basicOption.textContent =
-            `Basic Route — ${routeChoiceStatusLabel("basic")}`;
-        basicOption.disabled =
-            !routeHistory.basic || routeHistory.basic.routeIds.length === 0;
+        basicOption.textContent = !hasBasic && hasGoogle
+            ? "Basic Route — Create from Google"
+            : `Basic Route — ${routeChoiceStatusLabel("basic")}`;
+        basicOption.disabled = !hasBasic && !hasGoogle;
     }
 }
 
@@ -1965,33 +1967,61 @@ function renderSettings() {
     }
 }
 
+function selectRequestedRouteVersion(requested) {
+    if (!["google", "basic"].includes(requested)) return false;
+    const fail = message => {
+        renderRouteChoice();
+        if (message && els.routeStatus) els.routeStatus.textContent = message;
+        if (message) alert(message);
+        return false;
+    };
+    const busy = routeProjectionBusyReason();
+    if (busy || pendingAddressDeletion) {
+        return fail(busy || "Finish or cancel the address deletion review first.");
+    }
+    if (routeHistory[requested]?.routeIds.length) {
+        if (!confirmRouteSwitchIfNeeded(requested)) return fail();
+        activateRouteSlot(requested);
+        if (els.workbookRouteOrderStatus) els.workbookRouteOrderStatus.textContent = "";
+        if (els.routeStatus) els.routeStatus.textContent = routeChoiceName(requested) + " selected.";
+        return true;
+    }
+    const sourceSlot = requested === "google" ? "basic" : "google";
+    try {
+        const validIds = new Set(readStops(localStorage).stops.map(stop => stop.id));
+        const latest = readRouteHistory(localStorage, validIds);
+        if (JSON.stringify(latest.activePlan) !== JSON.stringify(routeHistory.activePlan)) {
+            return fail("The saved route changed. Refresh the route and try again.");
+        }
+        if (!latest[sourceSlot]?.routeIds.length) return fail("No remaining route stops to copy.");
+        const api = globalThis.FMRRemainingReplan;
+        const sourceStops = latest[sourceSlot].routeIds.map(id => jobs.find(job => job.id === id));
+        const preserveOrigin = appliedReplanOrigin?.basis === api.mapBasis(latest, sourceSlot, home, sourceStops) &&
+            api.savedOriginIsCurrent(appliedReplanOrigin.origin, jobs);
+        routeHistory = globalThis.FMRRouteHistory.initializeEmptyRouteVersion(
+            localStorage, sourceSlot, requested, JSON.stringify(latest.activePlan), validIds,
+        );
+        if (preserveOrigin) {
+            appliedReplanOrigin = {
+                ...appliedReplanOrigin,
+                basis: api.mapBasis(routeHistory, sourceSlot, home, sourceStops),
+            };
+        }
+    } catch (error) {
+        return fail(error?.message || "Could not create the other route version.");
+    }
+    activateRouteSlot(requested);
+    if (els.workbookRouteOrderStatus) els.workbookRouteOrderStatus.textContent = "";
+    if (els.routeStatus) els.routeStatus.textContent =
+        routeChoiceName(requested) + " created from " + routeChoiceName(sourceSlot) +
+        " — " + routeIds.length + " remaining stops, Not Optimized. " +
+        routeChoiceName(sourceSlot) + " kept. Optimize or Replan Remaining From Here.";
+    return true;
+}
+
 if (els.routeChoice) {
     els.routeChoice.addEventListener("change", () => {
-        const requested =
-            els.routeChoice.value === "basic" ? "basic" : "google";
-        if (
-            !routeHistory[requested] ||
-            routeHistory[requested].routeIds.length === 0
-        ) {
-            els.routeChoice.value = activeRouteSlot;
-            return;
-        }
-
-        if (!confirmRouteSwitchIfNeeded(requested)) {
-            els.routeChoice.value = activeRouteSlot;
-            return;
-        }
-
-        activateRouteSlot(requested);
-        if (els.workbookRouteOrderStatus) {
-            els.workbookRouteOrderStatus.textContent = "";
-        }
-        if (els.routeStatus) {
-            els.routeStatus.textContent =
-                activeRouteSlot === "basic"
-                    ? "Basic Route selected."
-                    : "Google Route selected.";
-        }
+        selectRequestedRouteVersion(els.routeChoice.value === "basic" ? "basic" : "google");
     });
 }
 

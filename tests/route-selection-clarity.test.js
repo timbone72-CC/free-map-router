@@ -41,6 +41,8 @@ function buildHarness({
     };
     const activated = [];
     const confirmations = [];
+    const alerts = [];
+    const writes = [];
     const context = vm.createContext({
         routeHistory: {
             google: {
@@ -55,6 +57,16 @@ function buildHarness({
         },
         activeRouteSlot: "google",
         routeIds: ["g1", "g2"],
+        sharedAddressSaveBusy: false,
+        pendingBulkPins: null,
+        editingJobId: null,
+        routeOrderSendPromise: null,
+        workbookInboxApplying: false,
+        googleInsertionBusy: false,
+        pendingAssumedRouteLocation: null,
+        pendingRemainingReplan: null,
+        pendingAddressDeletion: null,
+        alert(message) { alerts.push(message); },
         els: {
             routeChoice,
             workbookRouteOrderStatus: null,
@@ -83,7 +95,7 @@ function buildHarness({
         readGeoapifyKey() {
             return "";
         },
-        localStorage: {},
+        localStorage: { setItem(...args) { writes.push(args); } },
         showHomeLocationMap() {},
         home: null,
         homeDraftLatitude: null,
@@ -91,7 +103,10 @@ function buildHarness({
         homeDraftPinStatus: "unverified",
     });
 
-    vm.runInContext(routeChoiceSection(), context);
+    const busyStart = app.indexOf("function routeProjectionBusyReason()");
+    const busyEnd = app.indexOf("function routeProjectionBusy()", busyStart);
+    assert.ok(busyStart >= 0 && busyEnd > busyStart);
+    vm.runInContext(app.slice(busyStart, busyEnd) + routeChoiceSection(), context);
     return {
         context,
         routeChoice,
@@ -99,6 +114,8 @@ function buildHarness({
         basicOption,
         activated,
         confirmations,
+        alerts,
+        writes,
         change: () => changeHandler?.(),
         render: () => vm.runInContext("renderRouteChoice()", context),
     };
@@ -122,6 +139,8 @@ test("route selector labels exact saved state and cancel keeps the optimized Goo
     assert.match(harness.confirmations[0], /Basic Route is Not Optimized/);
     assert.match(harness.confirmations[0], /Google Route is Optimized/);
     assert.match(harness.confirmations[0], /will stay saved/);
+    assert.deepEqual(harness.writes, []);
+    assert.deepEqual(harness.alerts, []);
 });
 
 test("confirming the warning deliberately switches to the unoptimized Basic saved route", () => {
@@ -135,6 +154,8 @@ test("confirming the warning deliberately switches to the unoptimized Basic save
     assert.equal(harness.context.activeRouteSlot, "basic");
     assert.deepEqual(harness.context.routeIds, ["b2", "b1"]);
     assert.equal(harness.confirmations.length, 1);
+    assert.deepEqual(harness.writes, []);
+    assert.deepEqual(harness.alerts, []);
 });
 
 test("switching between two prepared routes remains immediate", () => {
@@ -150,4 +171,28 @@ test("switching between two prepared routes remains immediate", () => {
 
     assert.deepEqual(harness.activated, ["basic"]);
     assert.equal(harness.confirmations.length, 0);
+    assert.deepEqual(harness.writes, []);
+    assert.deepEqual(harness.alerts, []);
+});
+
+test("actual route-switch busy guards preserve selection and both saved versions", () => {
+    for (const [key, value, message] of [
+        ["pendingRemainingReplan", {}, /Apply or cancel the remaining-route preview/],
+        ["pendingAddressDeletion", {}, /Finish or cancel the address deletion review/],
+        ["routeOrderSendPromise", {}, /route order is being sent/],
+    ]) {
+        const harness = buildHarness({ basicStatus: "basic_optimized", confirmResult: true });
+        const original = JSON.stringify(harness.context.routeHistory);
+        harness.context[key] = value;
+        harness.routeChoice.value = "basic";
+        harness.change();
+        assert.equal(harness.routeChoice.value, "google");
+        assert.equal(harness.context.activeRouteSlot, "google");
+        assert.deepEqual(harness.activated, []);
+        assert.deepEqual(harness.confirmations, []);
+        assert.deepEqual(harness.writes, []);
+        assert.equal(JSON.stringify(harness.context.routeHistory), original);
+        assert.equal(harness.alerts.length, 1);
+        assert.match(harness.alerts[0], message);
+    }
 });
