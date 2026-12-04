@@ -210,15 +210,36 @@
     }
     const restoreBasis = storage => JSON.stringify(capture(storage, JOURNAL_KEYS));
     async function restoreReviewedShared(storage,parsed,sharedState,verifyPermanent,now=new Date()){
-        if(!sharedManaged(storage))return restoreShared(storage,parsed,sharedState,now);
+        if(!sharedManaged(storage))return restoreShared(storage,parsed,typeof sharedState==="function"?sharedState({}):sharedState,now);
         if(typeof verifyPermanent!=="function")throw Error("Verify current shared addresses online before restoring a route backup.");
         const before=restoreBasis(storage);
-        if(await verifyPermanent(parsed.stops,parsed.home)!==true||restoreBasis(storage)!==before)
+        const verified=await verifyPermanent(parsed.stops,parsed.home);
+        if(!verified||restoreBasis(storage)!==before)
             throw Error("Shared or local data changed. Review the backup again.");
-        // Even a successful callback cannot replace permanent fields.
-        if(!same(JSON.parse(storage.getItem(stops.STOPS_STORAGE_KEY)??"[]"),parsed.stops)||!same(JSON.parse(storage.getItem(stops.HOME_STORAGE_KEY)??"null"),parsed.home))
-            throw Error("The backup addresses or Home do not match current shared data. No data was replaced.");
-        return restoreShared(storage,parsed,sharedState,now,verifiedRouteRestore);
+        const current=JSON.parse(storage.getItem(stops.STOPS_STORAGE_KEY)??"[]");
+        const home=JSON.parse(storage.getItem(stops.HOME_STORAGE_KEY)??"null");
+        const mismatch=()=>Error("The backup addresses or Home do not match current shared data. No data was replaced.");
+        // Preserve strict legacy verifier behavior. The route-only verifier
+        // returns a one-to-one mapping checked against current shared data.
+        if(verified===true){
+            if(!same(current,parsed.stops)||!same(home,parsed.home))throw mismatch();
+            return restoreShared(storage,parsed,typeof sharedState==="function"?sharedState({}):sharedState,now,verifiedRouteRestore);
+        }
+        const remap=verified.remap;
+        if(!plain(remap)||!exactKeys(remap,parsed.stops.map(s=>s.id))||
+            new Set(Object.values(remap)).size!==parsed.stops.length||!same(home,parsed.home))throw mismatch();
+        const byId=new Map(current.map(s=>[s.id,s]));
+        for(const old of parsed.stops){
+            const dest=byId.get(remap[old.id]);
+            if(!dest||old.address!==dest.address||!same(old.addressAliases,dest.addressAliases))throw mismatch();
+        }
+        const validIds=new Set(byId.keys());
+        const requiresRemap=parsed.stops.some(s=>remap[s.id]!==s.id||
+            ["latitude","longitude","placeId","pinStatus"].some(k=>s[k]!==byId.get(remap[s.id])[k]));
+        const record={...parsed,stops:current,home,
+            gigs:gigs.remapGigStopIds(parsed.gigs,remap,validIds),
+            routes:requiresRemap?routes.remapRouteStopIds(parsed.routes,remap,validIds):parsed.routes};
+        return restoreShared(storage,record,typeof sharedState==="function"?sharedState(remap):sharedState,now,verifiedRouteRestore);
     }
     return Object.freeze({ APP, VERSION, MARKER, ROLLING_KEY, SHARED_MANAGED_KEY, MAX_BYTES, create, inspect, filename, restore, restoreShared,
         restoreReviewedShared, sharedManaged,markSharedManaged,restoreBasis, rollback });

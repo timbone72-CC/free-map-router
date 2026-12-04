@@ -243,7 +243,7 @@
             readPreference:()=>storage.getItem("fmr_home_by_enabled")!=="false",
             writeStops:()=>false,writeHome:()=>false,writePreference:()=>false,canProject:()=>false,canRemove:()=>false};
         const controller=buildController(root,scope,local,()=>{});
-        return (stops,home)=>controller.verifyRestore(stops,home);
+        return (stops,home)=>controller.verifyRouteRestore(stops,home);
     }
     return Object.freeze({mount,restoreVerifier,scopeFor,describe,showDifferences});
 });
