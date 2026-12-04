@@ -26,19 +26,22 @@ function target(record,slot="google") {
     const p=record.routes.activePlan,d=p.days.find(x=>x.dayId===p.activeDayId);
     return {planId:p.planId,planRevision:p.revision,dayId:d.dayId,dayRevision:d.revision,slot};
 }
-function fixture(initial=backup()) {
-    let row=null, rev=0, content=JSON.stringify(initial), fileVersion=1, writes=0, fail="", pause=null;
+function fixture(initial=backup(), {allowIdenticalVersionAdvance=false}={}) {
+    const folderId=allowIdenticalVersionAdvance?"isolated-folder":WORKBOOK_FOLDER_ID;
+    let row=null, rev=0, content=JSON.stringify(initial), fileVersion=1, writes=0, fail="", pause=null, afterReserve=null;
     const store={async read(){return structuredClone(row);},async compareAndSet(expected,state){
         if((row?.version??null)!==expected)return false;
-        row={version:String(++rev),state:structuredClone(state)};return true;
+        row={version:String(++rev),state:structuredClone(state)};
+        if(state.pending&&afterReserve)afterReserve();
+        return true;
     }};
-    const meta=()=>({id:"backup-file",name:DRIVE_BACKUP_NAME,mimeType:"application/json",parents:[WORKBOOK_FOLDER_ID],trashed:false,
+    const meta=()=>({id:"backup-file",name:DRIVE_BACKUP_NAME,mimeType:"application/json",parents:[folderId],trashed:false,
         version:String(fileVersion),size:String(Buffer.byteLength(content))});
     const fetchImpl=async (url,options)=>{
         const u=new URL(url);
         assert.equal(u.origin,"https://www.googleapis.com");
         assert.equal(options.headers.authorization,"Bearer server-token");
-        if(u.pathname==="/drive/v3/files/"+WORKBOOK_FOLDER_ID)return Response.json({id:WORKBOOK_FOLDER_ID,name:"Free Map Router",mimeType:"application/vnd.google-apps.folder",trashed:false});
+        if(u.pathname==="/drive/v3/files/"+folderId)return Response.json({id:folderId,name:"Free Map Router",mimeType:"application/vnd.google-apps.folder",trashed:false});
         if(u.pathname==="/drive/v3/files")return Response.json({files:[meta()]});
         assert.ok(u.pathname.endsWith("/backup-file"));
         if(options.method==="PATCH"){
@@ -51,9 +54,11 @@ function fixture(initial=backup()) {
         }
         return u.searchParams.get("alt")==="media"?new Response(content):Response.json(meta());
     };
-    const create=()=>createRollingBackupCoordinator({fileId:"backup-file",store,fetchImpl,clock:()=>Date.parse(now)+60000});
+    const create=()=>createRollingBackupCoordinator({fileId:"backup-file",folderId,allowIdenticalVersionAdvance,store,fetchImpl,clock:()=>Date.parse(now)+60000});
     return {create,store,contents:()=>JSON.parse(content),writes:()=>writes,fail:x=>{fail=x;},pause:x=>{pause=x;},
-        external:()=>{fileVersion++;},row:()=>structuredClone(row)};
+        external:(delta=1)=>{fileVersion+=delta;},
+        alter:()=>{content+=" ";fileVersion++;},
+        afterReserve:fn=>{afterReserve=fn;},row:()=>structuredClone(row)};
 }
 const token="server-token";
 const save=(n,expectedRevision,record)=>({operationId:op(n),expectedRevision,deviceLabel:"Laptop",backup:record});
@@ -133,6 +138,42 @@ test("external file version change and noncanonical records fail before write",a
     await assert.rejects(a.read(token),{code:"BACKUP_EXTERNAL_CHANGE"});
     await assert.rejects(a.clear(token,clear(2,1,f.contents())),{code:"BACKUP_EXTERNAL_CHANGE"});
     assert.equal(f.writes(),0);
+});
+test("candidate accepts only an identical newer pinned version, reads without writes, and binds the new version before save or clear",async()=>{
+    const f=fixture(backup(),{allowIdenticalVersionAdvance:true}),a=f.create(),b=f.create();
+    await a.initialize(token,{confirmedQuiescent:true});
+    const original=f.contents(), initialRow=f.row();
+    f.external();
+    assert.deepEqual(JSON.parse((await a.read(token)).contents),original);
+    assert.deepEqual(f.row(),initialRow);
+    assert.equal(f.writes(),0);
+    const input=save(1,1,original);
+    const receipt=await a.save(token,input);
+    assert.equal(receipt.revision,2);
+    f.external();
+    assert.deepEqual(await b.save(token,input),receipt);
+    assert.equal(f.writes(),1);
+    const cleared=await a.clear(token,clear(2,2,original));
+    assert.equal(cleared.revision,3);
+    assert.equal(f.writes(),2);
+    assert.equal(f.row().state.fileVersion,"5");
+    assert.deepEqual(f.contents().stops,original.stops);
+    assert.deepEqual(f.contents().routes.activePlan.days[0].basic,original.routes.activePlan.days[0].basic);
+});
+test("candidate rejects changed bytes, a lower provider version, and a version advance inside the reservation",async()=>{
+    for(const kind of ["bytes","lower","reservation"]){
+        const f=fixture(backup(),{allowIdenticalVersionAdvance:true}),a=f.create();
+        f.external();await a.initialize(token,{confirmedQuiescent:true});
+        const original=f.contents();
+        if(kind==="bytes")f.alter();
+        if(kind==="lower")f.external(-1);
+        if(kind==="reservation")f.afterReserve(()=>f.external());
+        if(kind!=="reservation")await assert.rejects(a.read(token),{code:"BACKUP_EXTERNAL_CHANGE"});
+        await assert.rejects(a.clear(token,clear(1,1,original)),{code:"BACKUP_EXTERNAL_CHANGE"});
+        assert.equal(f.writes(),0);
+        assert.equal(f.row().state.pending,null);
+        assert.equal(f.row().state.revision,1);
+    }
 });
 test("existing v1 backup can be adopted and read unchanged; mutation requires canonical v5",async()=>{
     const legacy={app:"free-map-router",backupVersion:1,home:{address:"Home"},stops:[{id:"a",address:"A"}],routeIds:["a"]};
