@@ -209,7 +209,7 @@
                 const current=await api().read(),parsed=await inspectSnapshot(current,crypto);
                 const before=recovery.restoreBasis(storage);
                 const impact=recovery.sharedManaged(storage)
-                    ? "Current shared addresses, Home, library and preferences are protected. Only a matching route/gig/planning backup can be restored."
+                    ? "Current shared addresses, Home, library and preferences are kept. Route, gigs and planning on this device will be replaced; timing may need recalculation."
                     : "This replaces this device's saved Home, addresses, route, gigs and planning. Permanent library and preferences stay on this device.";
                 const plan=parsed.routes.activePlan,day=plan?.days.find(d=>d.dayId===plan.activeDayId);
                 const summary="Google Route: "+(day?.google?.routeIds.length??0)+" stops; Basic Route: "+(day?.basic?.routeIds.length??0)+" stops.";

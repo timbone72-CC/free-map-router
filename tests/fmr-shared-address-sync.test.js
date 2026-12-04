@@ -84,7 +84,7 @@ function fixture(){
         const result=applyOperation(record,operation,{...scope,deviceId:randomUUID(),authorize:()=>true,canDelete:()=>true});
         record=result.record;return result.receipt;
     }
-    return {controller,snapshot,seed,seedMany,otherDevice,local,calls,references,remote,projections,record:()=>record,rows,online:v=>{online=v;},
+    return {controller,snapshot,seed,seedMany,otherDevice,local,calls,references,remote,projections,record:()=>record,rows,storage,locks,request,online:v=>{online=v;},
         snapshotTransform:v=>{snapshotTransform=v;},
         protect:v=>{protect=v;},failHome:v=>{failHome=v;},failCommit:v=>{failCommit=v;},
         allowed:v=>{allowed=v;},lose:v=>{lose=v;},failLocal:v=>{failLocal=v;}};
@@ -1149,29 +1149,109 @@ test("incoming empty-membership exception refuses an attached occurrence in eith
     }finally{h.restoreGlobal();}
 });
 
-test("cloud route verifier maps device-local IDs despite stale pins without touching permanent data",async()=>{
-    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
-    await c.initialize(f.snapshot(),{"local-a":server});
-    const other=await f.otherDevice({"local-a":server});
+test("cloud route verifier maps only referenced identities across devices and ignores unrelated pending or newer shared records",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
+    const sa=f.seed(a),sb=f.seed(b),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sa,[b.id]:sb});
+    const home=contract.normalizeHome({address:"Home"});
+    await c.saveHome(home,null);await c.resume();
+    const other=await f.otherDevice({[a.id]:sa,[b.id]:sb});
     const before=other.local.readStops();
-    const result=await other.controller.verifyRouteRestore([stop("source-a",a.address,{latitude:35,longitude:-99,pinStatus:"manual"})],null);
+    const source=stop("source-a",a.address,{latitude:35,longitude:-99,pinStatus:"manual"});
+    f.remote([remoteEdit(f.record(),sb,"notes","changed")]);
+    const result=await other.controller.verifyRouteRestore([source,stop("unused","99 Old St")],home,["source-a"]);
     assert.deepEqual({...result.remap},{"source-a":"other-local-a"});
     assert.deepEqual(other.local.readStops(),before);
     assert.equal(other.calls.length,0);
-    await assert.rejects(other.controller.verifyRouteRestore([stop("source-a","2 Example St")],null),{code:"SYNC_RESTORE_REVIEW"});
-    f.remote([remoteEdit(f.record(),server,"notes","changed")]);
-    await assert.rejects(other.controller.verifyRouteRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+    await assert.rejects(other.controller.verifyRouteRestore([source,stop("unused","99 Old St")],home,["unused"]),{code:"SYNC_RESTORE_IDENTITY"});
+    f.online(false);
+    await c.saveStop(stop(b.id,b.address,{notes:"pending unrelated"}),b);
+    f.online(true);
+    const queued=await c.inspect();
+    assert.equal(queued.length,1);
+    assert.deepEqual({...((await c.verifyRouteRestore([source],home,["source-a"])).remap)},{"source-a":a.id});
+    assert.deepEqual(await c.inspect(),queued);
+    assert.equal(f.local.readStops().find(s=>s.id===b.id).notes,"pending unrelated");
 });
-
-test("cloud route verifier refuses deleted and re-added physical identities and pending changes",async()=>{
+test("cloud route verifier refuses referenced pending changes, deleted and re-added identities",async()=>{
     const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
     await c.initialize(f.snapshot(),{"local-a":server});
+    const home=contract.normalizeHome({address:"Home"});
+    await c.saveHome(home,null);await c.resume();
     f.online(false);await c.saveStop(stop(a.id,a.address,{notes:"pending"}),a);
-    await assert.rejects(c.verifyRouteRestore([a],null),{code:"SYNC_PENDING_REVIEW"});
-    f.online(true);await c.resume();
+    f.online(true);
+    await assert.rejects(c.verifyRouteRestore([a],home),{code:"SYNC_RESTORE_PENDING_ADDRESS"});
+    await c.resume();
     await c.deleteStop(f.local.readStops()[0]);await c.resume();
-    await assert.rejects(c.verifyRouteRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+    await assert.rejects(c.verifyRouteRestore([a],home),{code:"SYNC_RESTORE_IDENTITY"});
     await c.readdStop(stop("new-local-a",a.address));await c.resume();
     assert.equal(f.record().stops[server].generation,2);
-    await assert.rejects(c.verifyRouteRestore([a],null),{code:"SYNC_RESTORE_REVIEW"});
+    await assert.rejects(c.verifyRouteRestore([a],home),{code:"SYNC_RESTORE_DELETED"});
+});
+
+test("actual shared restore startup applies both routes despite unrelated pending and newer shared data",async()=>{
+    const recovery=require("../fmr-device-recovery.js"),rolling=require("../fmr-rolling-backup-ui.js"),
+        history=require("../route-history.js"),backup=require("../backup.js"),ui=require("../fmr-shared-sync-ui.js"),
+        startup=require("../fmr-startup.js"),{createHash}=require("node:crypto");
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St"),d=stop("local-d","4 Example St");
+    const mapping=f.seedMany([a,b,d]),c=f.controller();await c.initialize(f.snapshot(),mapping);
+    const home=contract.normalizeHome({address:"Current Home"});
+    await c.saveHome(home,null);await c.resume();
+    f.online(false);await c.saveStop(stop(b.id,b.address,{notes:"keep pending edit"}),b);f.online(true);
+    f.remote([remoteEdit(f.record(),mapping[a.id],"pin",{latitude:35,longitude:-99,placeId:"",pinStatus:"manual"}),remoteEdit(f.record(),mapping[d.id],"notes","new server value")]);
+    const queued=await c.inspect(),beforeRows=structuredClone(f.rows),writes=f.calls.length;
+    const mem=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)};};
+    const storage=mem(),sessionStorage=mem();
+    contract.writeStops(storage,f.local.readStops());contract.writeHome(storage,home);
+    recovery.markSharedManaged(storage);storage.setItem("fmr_shared_sync_scope_v1",JSON.stringify(scope));storage.setItem("fmr_home_by_enabled","false");
+    const originalStops=storage.getItem(contract.STOPS_STORAGE_KEY),originalHome=storage.getItem(contract.HOME_STORAGE_KEY);
+    const source=stop("source-a",a.address),unused=stop("unused-old","99 Old St");
+    const record=backup.createBackup({home:contract.normalizeHome({address:"Old Home"}),stops:[source,unused],gigs:[],planning:[],
+        routes:history.normalizeRouteHistory({version:6,google:{routeIds:[source.id],orderIdsByStopId:{[source.id]:["ORDER-1"]}},basic:{routeIds:[source.id]}})});
+    const contents=JSON.stringify(record,null,2),snapshot={contents,revision:3,deviceLabel:"Laptop",updatedAt:record.createdAt,
+        digest:createHash("sha256").update(contents).digest("hex")};
+    let staged=false,reloaded=false;
+    const driver=rolling.createController({storage,sessionStorage,crypto:webcrypto,online:()=>true,
+        connection:()=>({read:async()=>snapshot}),capture:()=>record,clearLocal:()=>assert.fail("clear"),
+        confirm:()=>true,prompt:()=>null,stageReload:()=>{staged=true;},status:()=>{}});
+    assert.equal(await driver.restore(),true);assert.equal(staged,true);
+    const element=()=>({hidden:false,inert:false,style:{removeProperty(k){delete this[k];}}});
+    const nodes=Object.fromEntries(["fmrStartupPanel","fmrStartupStatus","fmrStartupRetry"].map(k=>[k,element()]));
+    const main=element(),header=element(),loaded=[];
+    const root={FMRDeviceRecovery:recovery,FMRRollingBackupUI:rolling,FMRSharedSyncUI:ui,
+        FMRSharedAddressSync:{createController},FMRContract:contract,FMRSharedSyncQueue:{createIndexedDBStore:()=>f.storage},
+        FMRWorkspaceRouting:{prepare:async()=>true},FMRRouteConnection:{sharedScope:()=>scope,canUseLocal:()=>true,isConnected:()=>true,
+            request:(kind,input)=>kind==="backupRead"?Promise.resolve(snapshot):f.request(kind,input)},
+        localStorage:storage,sessionStorage,crypto:webcrypto,indexedDB:{},navigator:{locks:{request:(name,opts,fn)=>f.locks.request(name,opts,()=>fn({name}))},onLine:true},
+        location:{hash:"#shared-backup-restore",pathname:"/app",search:"",reload(){reloaded=true;}},
+        history:{replaceState(){}},addEventListener(){},removeEventListener(){},
+        document:{getElementById:k=>nodes[k],querySelector:k=>k==="main"?main:header,
+            querySelectorAll:()=>[...startup.DEPENDENCIES,"backup.js","fmr-rolling-backup-ui.js","fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js","app.js"].map(name=>({dataset:{fmrSrc:name+"?v=1"}})),
+            createElement:element,head:{appendChild(script){loaded.push(script.src);script.onload();}}}};
+    startup.mount(root);
+    for(let i=0;i<100&&!reloaded&&!nodes.fmrStartupRetry.onclick;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(reloaded,true,nodes.fmrStartupStatus.textContent);
+    assert.ok(loaded.includes("fmr-shared-sync-ui.js?v=1"));assert.ok(!loaded.includes("app.js?v=1"));
+    const restored=history.readRouteHistory(storage,new Set([a.id,b.id,d.id]));
+    assert.deepEqual(restored.google.routeIds,[a.id]);assert.deepEqual(restored.basic.routeIds,[a.id]);
+    assert.deepEqual(restored.google.orderIdsByStopId,{[a.id]:["ORDER-1"]});
+    assert.equal(storage.getItem(contract.STOPS_STORAGE_KEY),originalStops);
+    assert.equal(storage.getItem(contract.HOME_STORAGE_KEY),originalHome);
+    assert.equal(storage.getItem("fmr_home_by_enabled"),"false");
+    assert.equal(storage.getItem(recovery.MARKER),null);
+    assert.equal(sessionStorage.getItem(rolling.STAGE),null);
+    assert.deepEqual(await c.inspect(),queued);assert.deepEqual(f.rows,beforeRows);assert.equal(f.calls.length,writes);
+});
+
+test("reviewed route restore does not revive a remotely deleted stop still cached locally",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),sid=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid});
+    const home=contract.normalizeHome({address:"Home"});await c.saveHome(home,null);await c.resume();
+    const other=await f.otherDevice({[a.id]:sid});
+    await c.deleteStop(a);await c.resume();
+    const before=other.local.readStops();
+    assert.equal(before.length,1);
+    await assert.rejects(other.controller.verifyRouteRestore([a],home,[a.id]),{code:"SYNC_RESTORE_DELETED"});
+    assert.deepEqual(other.local.readStops(),before);
+    assert.equal(other.calls.length,0);
 });

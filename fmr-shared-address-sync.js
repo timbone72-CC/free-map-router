@@ -430,36 +430,55 @@
                 return true;
             });
         }
-        // Cloud route restore is a read-only identity check, not a permanent
-        // data replacement. Device-local IDs and cached pins can differ.
-        async function verifyRouteRestore(stops,home){
+        // Verify only referenced route/gig identities against the current
+        // authorized snapshot. Never project, dispatch, clear or rebase the
+        // permanent-data queue during the exclusive route restore.
+        async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id)){
             return serial(async()=>{
-                const state=await baseline();
-                requireOk(!state.journal&&(await queue.inspect()).length===0&&isConnected(),"SYNC_PENDING_REVIEW");
+                const state=await baseline(),pending=await queue.inspect();
+                requireOk(isConnected(),"SYNC_RESTORE_OFFLINE");
                 const fresh=validateSnapshot(await request("sharedSync"),scope);
-                authorized();checkProgress(state.snapshot,fresh);
-                requireOk(equal(fresh.record,state.snapshot.record)&&
-                    equal(byId(local.readStops()),state.applied.stops)&&equal(local.readHome(),state.applied.home)&&
-                    Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length&&
-                    Object.entries(state.mapping).every(([k,v])=>fresh.record.stops[v]&&
-                        equal(groups(state.applied.stops[k]),remoteGroups(fresh.record.stops[v])))&&
-                    equal(homeValue(state.applied.home),fresh.record.ownerPrivate.home.value)&&
-                    equal(homeValue(home),homeValue(state.applied.home))&&
-                    local.readPreference()===state.applied.homeByEnabled&&
-                    (pref(fresh.record).value===null||pref(fresh.record).value===state.applied.homeByEnabled),
-                    "SYNC_RESTORE_REVIEW");
+                authorized();
+                const old=state.snapshot.record,record=fresh.record;
+                requireOk(record.epoch===old.epoch&&record.revision>=old.revision&&
+                    (record.revision!==old.revision||equal(record,old)),"SYNC_EPOCH_REVIEW");
+                const current=byId(local.readStops()),source=byId(stops);
+                requireOk(Array.isArray(referencedIds)&&new Set(referencedIds).size===referencedIds.length&&
+                    referencedIds.every(k=>Object.hasOwn(source,k)),"SYNC_RESTORE_IDENTITY");
+                const currentHome=local.readHome();
+                requireOk(currentHome&&record.ownerPrivate.home.value,"SYNC_RESTORE_HOME");
+                let invalidateTiming=!equal(homeValue(home),homeValue(currentHome))||
+                    !equal(homeValue(currentHome),record.ownerPrivate.home.value)||
+                    local.readPreference()!==state.applied.homeByEnabled||
+                    (pref(record).value!==null&&pref(record).value!==local.readPreference());
                 const remap=Object.create(null),used=new Set();
-                for(const stop of stops){
-                    requireOk(id(stop?.id)&&!Object.hasOwn(remap,stop.id),"SYNC_RESTORE_REVIEW");
-                    const candidates=Object.values(state.applied.stops).filter(s=>equal(groups(s).identity,groups(stop).identity));
-                    requireOk(candidates.length===1,"SYNC_RESTORE_REVIEW");
-                    const current=candidates[0],server=fresh.record.stops[state.mapping[current.id]];
-                    requireOk(!used.has(current.id)&&server.generation===1&&
-                        !Object.values(fresh.record.tombstones).some(t=>t.addressKeys.some(k=>keys(stop).includes(k))),
-                        "SYNC_RESTORE_REVIEW");
-                    used.add(current.id);remap[stop.id]=current.id;
+                for(const k of referencedIds){
+                    const stop=source[k],identity=groups(stop).identity;
+                    const candidates=Object.values(current).filter(s=>equal(groups(s).identity,identity));
+                    requireOk(candidates.length===1,"SYNC_RESTORE_IDENTITY");
+                    const dest=candidates[0],sid=state.mapping[dest.id],prior=old.stops[sid],server=record.stops[sid];
+                    requireOk(!used.has(dest.id)&&prior&&server&&prior.generation===1&&server.generation===1&&
+                        !Object.values(record.tombstones).some(t=>t.addressKeys.some(key=>keys(stop).includes(key)))&&
+                        !Object.values(old.tombstones).some(t=>t.addressKeys.some(key=>keys(stop).includes(key))),
+                        "SYNC_RESTORE_DELETED");
+                    requireOk(equal(prior.identity.value,identity)&&equal(server.identity.value,identity)&&
+                        server.identity.revision>=prior.identity.revision&&
+                        Object.values(record.stops).filter(s=>keys(flatten(remoteGroups(s))).some(key=>keys(stop).includes(key))).length===1,
+                        "SYNC_RESTORE_IDENTITY");
+                    // Only overlapping pending operations block this restore.
+                    requireOk(!pending.some(e=>e.envelope.operation.changes.some(c=>
+                        c.id===sid||c.localId===dest.id||((c.kind==="create"||c.kind==="readd")&&
+                        keys(c.identity).some(key=>keys(stop).includes(key))))),"SYNC_RESTORE_PENDING_ADDRESS");
+                    if(state.journal){
+                        const j=state.journal,target=j.target?.stops?.[dest.id];
+                        requireOk(target&&j.mapping?.[dest.id]===sid&&equal(groups(target).identity,identity)&&
+                            j.snapshot?.record?.stops?.[sid]?.generation===1,"SYNC_RESTORE_PENDING_ADDRESS");
+                    }
+                    invalidateTiming ||= !equal(groups(dest).pin,server.pin.value);
+                    used.add(dest.id);remap[k]=dest.id;
                 }
-                return {remap};
+                authorized();
+                return {remap,invalidateTiming};
             });
         }
         function saveHome(next,expected){

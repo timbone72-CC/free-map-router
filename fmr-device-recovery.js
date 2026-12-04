@@ -208,12 +208,26 @@
         const file = {app:APP,recoveryVersion:VERSION,deviceLabel:"Shared backup",createdAt:now.toISOString(),data};
         return restore(storage,JSON.stringify(file),{confirmed:true,sharedState,routeRestore});
     }
+    // Include every occurrence, not just visible stops on the selected day.
+    function routeRestoreIds(parsed){
+        const ids=new Set(parsed.routeIds||[]);
+        const add=snapshot=>{for(const id of snapshot?.routeIds||[])ids.add(id);};
+        const plan=parsed.routes.activePlan;
+        add(parsed.routes.pending);
+        for(const item of [...(plan?.workItems||[]),...(plan?.standaloneStops||[]),...parsed.gigs])ids.add(item.stopId);
+        for(const day of plan?.days||[]){
+            add(day.google);add(day.basic);
+            for(const item of [...(day.completedWorkItems||[]),...(day.completedStandaloneStops||[])])ids.add(item.stopId);
+        }
+        return [...ids];
+    }
     const restoreBasis = storage => JSON.stringify(capture(storage, JOURNAL_KEYS));
     async function restoreReviewedShared(storage,parsed,sharedState,verifyPermanent,now=new Date()){
         if(!sharedManaged(storage))return restoreShared(storage,parsed,typeof sharedState==="function"?sharedState({}):sharedState,now);
         if(typeof verifyPermanent!=="function")throw Error("Verify current shared addresses online before restoring a route backup.");
         const before=restoreBasis(storage);
-        const verified=await verifyPermanent(parsed.stops,parsed.home);
+        const referenced=routeRestoreIds(parsed);
+        const verified=await verifyPermanent(parsed.stops,parsed.home,referenced);
         if(!verified||restoreBasis(storage)!==before)
             throw Error("Shared or local data changed. Review the backup again.");
         const current=JSON.parse(storage.getItem(stops.STOPS_STORAGE_KEY)??"[]");
@@ -226,15 +240,17 @@
             return restoreShared(storage,parsed,typeof sharedState==="function"?sharedState({}):sharedState,now,verifiedRouteRestore);
         }
         const remap=verified.remap;
-        if(!plain(remap)||!exactKeys(remap,parsed.stops.map(s=>s.id))||
-            new Set(Object.values(remap)).size!==parsed.stops.length||!same(home,parsed.home))throw mismatch();
+        if(!plain(remap)||!exactKeys(remap,referenced)||
+            new Set(Object.values(remap)).size!==referenced.length||!home)throw mismatch();
         const byId=new Map(current.map(s=>[s.id,s]));
-        for(const old of parsed.stops){
+        const selected=parsed.stops.filter(s=>referenced.includes(s.id));
+        if(selected.length!==referenced.length)throw mismatch();
+        for(const old of selected){
             const dest=byId.get(remap[old.id]);
             if(!dest||old.address!==dest.address||!same(old.addressAliases,dest.addressAliases))throw mismatch();
         }
         const validIds=new Set(byId.keys());
-        const requiresRemap=parsed.stops.some(s=>remap[s.id]!==s.id||
+        const requiresRemap=verified.invalidateTiming===true||!same(home,parsed.home)||selected.some(s=>remap[s.id]!==s.id||
             ["latitude","longitude","placeId","pinStatus"].some(k=>s[k]!==byId.get(remap[s.id])[k]));
         const record={...parsed,stops:current,home,
             gigs:gigs.remapGigStopIds(parsed.gigs,remap,validIds),
