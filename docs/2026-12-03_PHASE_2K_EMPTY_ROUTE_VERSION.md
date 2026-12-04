@@ -51,3 +51,12 @@ modified; deployment is separate.
 
 Focused regression: 207/207 passed, syntax and diff checks passed.
 Full exact-head CI and live candidate smoke remain outstanding.
+
+## CI follow-up
+
+Initial full CI run 47247819683: 1188/1192 passed. Four failures were
+legacy selector tests with obsolete source boundaries or missing busy-guard
+fixture state. Corrected tests execute the actual busy-guard helper and
+retain confirmation, cancellation, immediate populated switching and
+no-write assertions. Added explicit busy-path regression. No runtime
+change in this correction. Focused rerun passed; final full CI required.
