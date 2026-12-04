@@ -126,7 +126,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
     const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
     // Distinct workspace asset URLs prevent an old service worker from
     // serving a mixed release during a network-only Update App.
-    if (workspace) html = html.replace("app.js?v=3.36.12","app.js?v=3.36.13")
+    if (workspace) html = html.replace("app.js?v=3.36.14","app.js?v=3.36.15")
         .replace("manual-gigs.js?v=2.1.15","manual-gigs.js?v=2.1.16")
         .replace("manual-work-library.js?v=2.0.0","manual-work-library.js?v=2.0.1")
         .replace("workday-context.js?v=1.0.1","workday-context.js?v=1.0.2")

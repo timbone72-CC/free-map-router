@@ -2401,6 +2401,8 @@ function addFreeMapLayers(map) {
     const roads = globalThis.L.tileLayer(
         "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
         {
+            // OSM requires a referrer; disclose only our HTTPS origin.
+            referrerPolicy: "strict-origin",
             maxZoom: 19,
             attribution:
                 '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',

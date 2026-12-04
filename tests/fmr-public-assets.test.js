@@ -166,3 +166,28 @@ test("unified worker manifest exactly matches the rendered shell and public vers
     const legacy = await fixture(t, false);
     assert.equal((await legacy.request("/fmr-offline-worker.js")).status, 404);
 });
+
+test("only the OSM Roads layer sends an origin-only referrer", () => {
+    const vm = require("node:vm");
+    const source = fs.readFileSync(path.join(root, "app.js"), "utf8");
+    const start = source.indexOf("function addFreeMapLayers(map) {");
+    const end = source.indexOf("\nfunction showHomeLocationMap(", start);
+    assert.ok(start >= 0 && end > start);
+    const layers = [];
+    const map = {};
+    const L = {
+        tileLayer(url, options) {
+            const layer = { url, options, addTo(target) { assert.equal(target, map); } };
+            layers.push(layer);
+            return layer;
+        },
+        control: { layers() { return { addTo(target) { assert.equal(target, map); } }; } },
+    };
+    vm.runInNewContext(source.slice(start, end) + "\naddFreeMapLayers(map);", { L, map });
+    assert.equal(layers.length, 2);
+    assert.match(layers[0].url, /^https:\/\/basemap\.nationalmap\.gov\//);
+    assert.equal(layers[0].options.referrerPolicy, undefined);
+    assert.equal(layers[1].url, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+    assert.equal(layers[1].options.referrerPolicy, "strict-origin");
+    assert.match(layers[1].options.attribution, /OpenStreetMap contributors/);
+});
