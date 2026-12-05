@@ -243,7 +243,27 @@
             readPreference:()=>storage.getItem("fmr_home_by_enabled")!=="false",
             writeStops:()=>false,writeHome:()=>false,writePreference:()=>false,canProject:()=>false,canRemove:()=>false};
         const controller=buildController(root,scope,local,()=>{});
-        return (stops,home)=>controller.verifyRestore(stops,home);
+        return async (stops,home,referencedIds)=>{
+            try{return await controller.verifyRouteRestore(stops,home,referencedIds);}
+            catch(error){
+                const descriptions={
+                    SYNC_BASELINE_REQUIRED:"This device's shared identity baseline needs review.",
+                    SYNC_LOCAL_DENIED:"This device's shared authorization could not be verified.",
+                    SYNC_RESTORE_OFFLINE:"Connect online to verify the route addresses.",
+                    SYNC_EPOCH_REVIEW:"The shared workspace history changed.",
+                    SYNC_RESTORE_HOME:"A current Home address is required.",
+                    SYNC_RESTORE_IDENTITY:"A saved route address is missing, ambiguous or changed identity.",
+                    SYNC_RESTORE_DELETED:"A route address has been deleted, re-added or lacks a verified shared identity.",
+                    SYNC_RESTORE_PENDING_ADDRESS:"A pending shared operation overlaps a route address.",
+                    SHARED_RECOVERY_REQUIRED:"A previous shared-data save needs server verification.",
+                    SHARED_RECORD_CHANGED:"Shared data changed during verification. Review again.",
+                    SYNC_STORAGE_INVALID:"The pending address queue needs review."
+                };
+                const code=typeof error?.code==="string"&&/^[A-Z][A-Z0-9_]{1,79}$/.test(error.code)?error.code:"SYNC_RESTORE_UNCONFIRMED";
+                throw Object.assign(Error((descriptions[code]||"Shared route identity verification could not finish.")+
+                    " Local work is kept. ("+code+")"),{code});
+            }
+        };
     }
     return Object.freeze({mount,restoreVerifier,scopeFor,describe,showDifferences});
 });

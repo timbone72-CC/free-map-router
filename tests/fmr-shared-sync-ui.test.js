@@ -59,7 +59,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.6":file==="fmr-shared-sync-queue.js"?"?v=1.0.4":"?v=1.0.3");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.8":file==="fmr-shared-sync-queue.js"?"?v=1.0.4":"?v=1.0.5");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
@@ -149,4 +149,13 @@ test("a full sync requested during a periodic read gets one full follow-up",asyn
     assert.deepEqual(modes,[true]);
     release();await Promise.all([read,save,second]);
     assert.deepEqual(modes,[true,false]);
+});
+
+test("restore verifier preserves actionable failure codes without exposing record contents",async()=>{
+    const f=fixture({initial:true});
+    await ui.mount(f.root,f);
+    f.root.FMRContract=require("../contract.js");
+    f.controller.verifyRouteRestore=async()=>{throw Object.assign(Error("private detail"),{code:"SYNC_RESTORE_PENDING_ADDRESS"});};
+    const verify=ui.restoreVerifier(f.root);
+    await assert.rejects(verify([],null,[]),{code:"SYNC_RESTORE_PENDING_ADDRESS",message:"A pending shared operation overlaps a route address. Local work is kept. (SYNC_RESTORE_PENDING_ADDRESS)"});
 });

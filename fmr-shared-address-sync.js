@@ -430,6 +430,57 @@
                 return true;
             });
         }
+        // Verify only referenced route/gig identities against the current
+        // authorized snapshot. Never project, dispatch, clear or rebase the
+        // permanent-data queue during the exclusive route restore.
+        async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id)){
+            return serial(async()=>{
+                const state=await baseline(),pending=await queue.inspect();
+                requireOk(isConnected(),"SYNC_RESTORE_OFFLINE");
+                const fresh=validateSnapshot(await request("sharedSync"),scope);
+                authorized();
+                const old=state.snapshot.record,record=fresh.record;
+                requireOk(record.epoch===old.epoch&&record.revision>=old.revision&&
+                    (record.revision!==old.revision||equal(record,old)),"SYNC_EPOCH_REVIEW");
+                const current=byId(local.readStops()),source=byId(stops);
+                requireOk(Array.isArray(referencedIds)&&new Set(referencedIds).size===referencedIds.length&&
+                    referencedIds.every(k=>Object.hasOwn(source,k)),"SYNC_RESTORE_IDENTITY");
+                const currentHome=local.readHome();
+                requireOk(currentHome&&record.ownerPrivate.home.value,"SYNC_RESTORE_HOME");
+                let invalidateTiming=!equal(homeValue(home),homeValue(currentHome))||
+                    !equal(homeValue(currentHome),record.ownerPrivate.home.value)||
+                    local.readPreference()!==state.applied.homeByEnabled||
+                    (pref(record).value!==null&&pref(record).value!==local.readPreference());
+                const remap=Object.create(null),used=new Set();
+                for(const k of referencedIds){
+                    const stop=source[k],identity=groups(stop).identity;
+                    const candidates=Object.values(current).filter(s=>equal(groups(s).identity,identity));
+                    requireOk(candidates.length===1,"SYNC_RESTORE_IDENTITY");
+                    const dest=candidates[0],sid=state.mapping[dest.id],prior=old.stops[sid],server=record.stops[sid];
+                    requireOk(!used.has(dest.id)&&prior&&server&&prior.generation===1&&server.generation===1&&
+                        !Object.values(record.tombstones).some(t=>t.addressKeys.some(key=>keys(stop).includes(key)))&&
+                        !Object.values(old.tombstones).some(t=>t.addressKeys.some(key=>keys(stop).includes(key))),
+                        "SYNC_RESTORE_DELETED");
+                    requireOk(equal(prior.identity.value,identity)&&equal(server.identity.value,identity)&&
+                        server.identity.revision>=prior.identity.revision&&
+                        Object.values(record.stops).filter(s=>keys(flatten(remoteGroups(s))).some(key=>keys(stop).includes(key))).length===1,
+                        "SYNC_RESTORE_IDENTITY");
+                    // Only overlapping pending operations block this restore.
+                    requireOk(!pending.some(e=>e.envelope.operation.changes.some(c=>
+                        c.id===sid||c.localId===dest.id||((c.kind==="create"||c.kind==="readd")&&
+                        keys(c.identity).some(key=>keys(stop).includes(key))))),"SYNC_RESTORE_PENDING_ADDRESS");
+                    if(state.journal){
+                        const j=state.journal,target=j.target?.stops?.[dest.id];
+                        requireOk(target&&j.mapping?.[dest.id]===sid&&equal(groups(target).identity,identity)&&
+                            j.snapshot?.record?.stops?.[sid]?.generation===1,"SYNC_RESTORE_PENDING_ADDRESS");
+                    }
+                    invalidateTiming ||= !equal(groups(dest).pin,server.pin.value);
+                    used.add(dest.id);remap[k]=dest.id;
+                }
+                authorized();
+                return {remap,invalidateTiming};
+            });
+        }
         function saveHome(next,expected){
             next=clone(next);expected=expected?clone(expected):null;
             return submit((state,pending)=>{
@@ -722,7 +773,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

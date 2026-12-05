@@ -28,6 +28,7 @@
         DRIVE_SAVE_RECOVERY_REQUIRED: "A previous save needs verification. Keep local work.",
         SHARED_RECOVERY_REQUIRED: "A previous shared-data save needs server verification. Keep local work; do not clear it.",
         SHARED_RECORD_CHANGED: "Shared data changed during verification. Keep local work and review before retrying.",
+        BACKUP_EXTERNAL_CHANGE: "The shared backup contents or verified version changed. Keep local work and contact the administrator.",
         BACKUP_STALE: "The backup changed. Review the latest backup before replacing it.",
         BACKUP_RECOVERY_REQUIRED: "The shared backup needs verification. Keep local work.",
         HANDOFF_PARTIAL: "The gig handoff may be saved; verify the route order before retrying.",
