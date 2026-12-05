@@ -455,6 +455,14 @@
                         <div class="plannerToolGroup plannerToolPrimary">
                             <div class="plannerOptimizeControls" aria-label="Route optimization">
                                 <p class="tiny"><strong>Optimize your route</strong></p>
+                                <div class="homeByHeader">
+                                    <span>Avoid tolls</span>
+                                    <label class="homeBySwitch">
+                                        <input type="checkbox" id="routeAvoidTolls" role="switch" aria-label="Avoid tolls" checked />
+                                        <span class="homeBySwitchTrack" aria-hidden="true"></span>
+                                        <span id="routeAvoidTollsState">ON</span>
+                                    </label>
+                                </div>
                                 <div class="btnRow">
                                     <button id="optimizeRoute" type="button" class="btn btnSmall">
                                         Optimize Basic Route
@@ -941,7 +949,7 @@
         <script src="route-work-planning.js?v=1.0.0"></script>
         <script src="manual-work-library.js?v=2.0.0"></script>
         <script src="geocoder.js?v=2.1.0"></script>
-        <script src="settings.js?v=1.1.0"></script>
+        <script src="settings.js?v=1.2.0"></script>
         <script src="route-plan.js?v=1.1.0"></script>
         <script src="route-plan-days.js?v=1.0.0"></script>
         <script src="route-history.js?v=7.2.0"></script>
@@ -959,8 +967,8 @@
         <script src="gig-handoff.js?v=1.0.0"></script>
         <script src="route-order.js?v=1.2.1"></script>
         <script src="route-order-ui.js?v=1.2.2"></script>
-        <script src="google-route-contract.js?v=1.4.0"></script>
-        <script src="routing.js?v=1.7.0"></script>
+        <script src="google-route-contract.js?v=1.5.0"></script>
+        <script src="routing.js?v=1.8.0"></script>
         <script src="garmin-gpx.js?v=1.2.0"></script>
         <script src="vendor/leaflet.js?v=1.9.4"></script>
         <script src="manual-gigs.js?v=2.1.15"></script>
@@ -970,9 +978,9 @@
         <script src="planner-model.js?v=1.0.0"></script>
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
-        <script src="remaining-replan.js?v=1.4.0"></script>
-        <script src="app.js?v=3.36.16"></script>
-        <script src="google-route-browser.js?v=1.12.0"></script>
+        <script src="remaining-replan.js?v=1.5.0"></script>
+        <script src="app.js?v=3.36.18"></script>
+        <script src="google-route-browser.js?v=1.13.0"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
 </html>

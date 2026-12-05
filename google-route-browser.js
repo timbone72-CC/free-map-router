@@ -70,7 +70,7 @@
             ? snapshot.home
             : proposedStops[insertionIndex + 1];
         const sections = routingApi?.buildGoogleMapsRouteSections?.(
-            snapshot.home, proposedStops, 9, snapshot.origin,
+            snapshot.home, proposedStops, 9, snapshot.origin || snapshot.home, { avoidTolls: snapshot.avoidTolls },
         ) || [];
         // A boundary stop may also be the following map's origin. Identify the
         // map where the driver ARRIVES at the inserted stop, not the next one.
@@ -294,6 +294,7 @@
         home,
         serviceByStopId,
         timing,
+        avoidTolls,
     }) {
         const service = (Array.isArray(routeIds) ? routeIds : []).map((stopId) => [
             stopId,
@@ -303,6 +304,7 @@
             routeIds: Array.isArray(routeIds) ? routeIds.slice() : [],
             home: stableHomeBasis(home),
             service,
+            ...(avoidTolls === undefined ? {} : { avoidTolls }),
             departureTime: String(timing?.departureTime ?? ""),
             homeByTime: String(timing?.homeByTime ?? ""),
         });
@@ -318,6 +320,7 @@
                 home: prepared?.snapshot?.home,
                 serviceByStopId: prepared?.context?.serviceByStopId,
                 timing: prepared?.snapshot?.timing,
+                avoidTolls: prepared?.snapshot?.avoidTolls,
             }),
             origin: prepared?.snapshot?.origin || null,
             preferredFinishTime: prepared?.context?.preferredFinishTime || null,
@@ -331,7 +334,7 @@
         ) {
             throw new GoogleRouteBrowserError(
                 "STALE_ROUTE",
-                "The route, Home, service time, Departure, or Home By changed while Google was calculating. No route was changed. Run Google Optimize again.",
+                "The route, Home, service time, Departure, Home By, or toll choice changed while Google was calculating. No route was changed. Run Google Optimize again.",
             );
         }
         return true;
@@ -522,6 +525,7 @@
         return {
             snapshot: {
                 home: snapshot.home,
+                ...(runtimeRoot?.FMRSettings?.readAvoidTolls ? { avoidTolls: runtimeRoot.FMRSettings.readAvoidTolls(storage) } : {}),
                 ...(snapshot.origin ? { origin: snapshot.origin } : {}),
                 ...(timing ? { timing } : {}),
                 ...(snapshot.insertion ? { insertion: snapshot.insertion } : {}),
@@ -552,6 +556,7 @@
         return contract.buildBackendRequest({
             requestId: id,
             home: snapshot?.home,
+            ...(snapshot?.avoidTolls === undefined ? {} : { avoidTolls: snapshot.avoidTolls }),
             ...(snapshot?.origin !== undefined ? { origin: snapshot.origin } : {}),
             ...(snapshot?.timing ? { timing: snapshot.timing } : {}),
             ...(snapshot?.insertion ? { insertion: snapshot.insertion } : {}),
@@ -1133,6 +1138,7 @@
                         home: prepared.snapshot.home,
                         serviceByStopId: prepared.context.serviceByStopId,
                         timing: prepared.snapshot.timing,
+                        avoidTolls: prepared.snapshot.avoidTolls,
                     });
                     persistGoogleSchedule(
                         runtimeRoot.localStorage,
@@ -1227,6 +1233,7 @@
                             home: prepared.snapshot.home,
                             serviceByStopId: prepared.context.serviceByStopId,
                             timing: prepared.snapshot.timing,
+                            avoidTolls: prepared.snapshot.avoidTolls,
                         });
                         schedule = normalizeScheduleForStorage(
                             result.response.schedule,

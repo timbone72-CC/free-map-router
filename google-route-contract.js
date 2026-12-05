@@ -218,7 +218,15 @@
         return { newStopId };
     }
 
-    function buildBackendRequest({ home, origin, stops, requestId, timing, insertion }) {
+    function optionalAvoidTolls(value) {
+        if (value === undefined) return {};
+        if (typeof value !== "boolean") {
+            fail("INVALID_TOLL_PREFERENCE", "Avoid tolls must be ON or OFF.");
+        }
+        return { avoidTolls: value };
+    }
+
+    function buildBackendRequest({ home, origin, stops, requestId, timing, insertion, avoidTolls }) {
         const normalizedRequestId = normalizeId(requestId, "requestId");
         const normalizedStops = normalizeStops(stops);
         const normalizedTiming = normalizeTiming(timing);
@@ -228,13 +236,14 @@
             requestId: normalizedRequestId,
             home: normalizePoint(home, "home"),
             ...(origin !== undefined ? { origin: normalizePoint(origin, "origin") } : {}),
+            ...optionalAvoidTolls(avoidTolls),
             stops: normalizedStops,
             ...(normalizedTiming ? { timing: normalizedTiming } : {}),
             ...(normalizedInsertion ? { insertion: normalizedInsertion } : {}),
         };
     }
 
-    function buildCoordinateRequest({ home, origin, stops, requestId, timing, insertion }) {
+    function buildCoordinateRequest({ home, origin, stops, requestId, timing, insertion, avoidTolls }) {
         const normalizedRequestId = normalizeId(requestId, "requestId");
         const normalizedStops = normalizeStops(stops, normalizePoint);
         const normalizedTiming = normalizeTiming(timing);
@@ -244,6 +253,7 @@
             requestId: normalizedRequestId,
             home: normalizePoint(home, "home"),
             ...(origin !== undefined ? { origin: normalizePoint(origin, "origin") } : {}),
+            ...optionalAvoidTolls(avoidTolls),
             stops: normalizedStops,
             ...(normalizedTiming ? { timing: normalizedTiming } : {}),
             ...(normalizedInsertion ? { insertion: normalizedInsertion } : {}),
@@ -424,6 +434,9 @@
         const normalizedRequest = request.timing
             ? buildBackendRequest(request)
             : buildBackendRequest(request);
+        if (Object.hasOwn(normalizedRequest, "avoidTolls") && response.avoidTolls !== normalizedRequest.avoidTolls) {
+            fail("TOLL_PREFERENCE_NOT_CONFIRMED", "The toll choice was not confirmed. Your route was kept. Try Google Optimize again shortly.");
+        }
         const requestId = normalizeId(response.requestId, "response.requestId");
         if (requestId !== normalizedRequest.requestId) {
             fail("REQUEST_ID_MISMATCH", "The optimization response does not match the request.");
@@ -479,6 +492,7 @@
         return {
             requestId,
             ...(origin ? { origin } : {}),
+            ...optionalAvoidTolls(normalizedRequest.avoidTolls),
             orderedStopIds,
             skippedStopIds: [],
             totalDistanceMeters: optionalNonnegativeNumber(

@@ -246,6 +246,7 @@ async function resolveGoogleRouteRequest(
         requestId: request.requestId,
         home: request.home,
         ...(request.origin ? { origin: request.origin } : {}),
+        ...(Object.hasOwn(request, "avoidTolls") ? { avoidTolls: request.avoidTolls } : {}),
         stops: resolvedStops,
         ...(request.timing ? { timing: request.timing } : {}),
         ...(request.insertion ? { insertion: request.insertion } : {}),

@@ -472,7 +472,7 @@ test("new stop review requires Continue and Cancel controls before a route write
     ]) {
         assert.match(html, new RegExp('id="' + id + '"'));
     }
-    assert.match(html, /google-route-browser\.js\?v=1\.12\.0/);
+    assert.match(html, /google-route-browser\.js\?v=1\.13\.0/);
 });
 
 
