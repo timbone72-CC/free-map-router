@@ -3,6 +3,40 @@
 This repository publishes the live app from `main`. Every human or automated
 agent must use these guardrails before changing application behavior.
 
+## Engineering signature v1.0 — controlled adoption pilot
+
+Owner-approved foundational principles (2026-12-05):
+
+- Simplicity first: build the smallest useful, maintainable solution.
+- Application independence: keep product boundaries and data ownership clear;
+  integrations remain optional and authorized.
+- Reuse before rebuilding: evaluate compatible, tested code and its licensing,
+  security, dependencies and suitability before creating replacements.
+- Preserve what works: protect existing functionality, contracts and required
+  verification. Never weaken a gate to make a change pass.
+- Evidence over assumptions: verify actual source, tests and observed results;
+  report failures, unknowns and limitations accurately.
+- Cost awareness: avoid unnecessary infrastructure, processing and repeated
+  tests without sacrificing required verification.
+- Security and recovery: protect permissions, data integrity and recoverability;
+  keep secrets and private data out of shared files.
+- Owner control: work within authorized scope and existing approval rules.
+- Learn from failure: preserve verified corrections, regression evidence and
+  reusable lessons.
+
+Use meaningful, reviewable, verified batches. Preserve the existing inspection
+workbook until a replacement is verified, reconciled, accepted and explicitly
+authorized for transition. This does not authorize changes to the workbook.
+
+These local instructions contain the approved foundational subset. All existing
+FRN contracts, change classes, approvals, tests, independent preservation
+verification and merge protections remain in force. No external repository
+access, new service, new verification rule or code-library dependency is
+required. If requirements conflict, stop the affected action and report the
+conflict rather than weakening a protection. Do not treat planning documents
+as authorization. A future shared-policy revision requires reviewed adoption.
+Instruction adoption is not evidence of automatic enforcement.
+
 ## Mandatory contract read
 
 Before changing runtime code, tests that define runtime behavior, deployment
