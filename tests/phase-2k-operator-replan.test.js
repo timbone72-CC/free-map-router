@@ -123,7 +123,8 @@ function setup(slot = "basic", options = {}) {
         renderAll() {},
     };
     sandbox.selectedRouteJobs = () => sandbox.routeIds.map(id => sandbox.jobs.find(stop => stop.id === id));
-    vm.runInNewContext(operatorSource, sandbox);
+    const tollSource = app.slice(app.indexOf("function tollOptions()"), app.indexOf("globalThis.FMRSettings?.bindAvoidTollsControl?."));
+    vm.runInNewContext(tollSource + operatorSource, sandbox);
     return {
         sandbox, get, localStorage, writes: () => writes,
         current: () => Routes.readRouteHistory(localStorage, ids),

@@ -72,6 +72,7 @@ function runDoneAndNext({ home, jobs, routeIds }) {
         const renderRouteList = () => { renderRouteCalls += 1; };
         const renderJobsList = () => { renderJobsCalls += 1; };
         const persistActiveRoute = () => { persistRouteCalls += 1; };
+        ${extractFunction(app, "tollOptions")}
         ${extractFunction(app, "completeCurrentStopAndNavigate")}
         completeCurrentStopAndNavigate();
         this.result = {
@@ -112,6 +113,8 @@ function runStartNavigation({ home, jobs, routeIds }) {
         const renderRouteList = () => { renderRouteCalls += 1; };
         const renderJobsList = () => { renderJobsCalls += 1; };
         const persistActiveRoute = () => { persistRouteCalls += 1; };
+        const localStorage = {};
+        ${extractFunction(app, "tollOptions")}
         ${extractFunction(app, "startCurrentStopNavigation")}
         startCurrentStopNavigation();
         this.result = {

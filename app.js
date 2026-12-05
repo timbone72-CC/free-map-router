@@ -1283,7 +1283,7 @@ function renderGoogleMapsActions() {
 
     if (!home || routeIds.length === 0) return;
 
-    const sections = buildGoogleMapsRouteSections(home, selectedRouteJobs(), 9, currentReplanMapOrigin());
+    const sections = buildGoogleMapsRouteSections(home, selectedRouteJobs(), 9, currentReplanMapOrigin(), tollOptions());
     if (!sections.length) return;
     const multipleMaps = sections.length > 1;
     els.exportRoute.hidden = multipleMaps;
@@ -2822,7 +2822,7 @@ async function optimizeSelectedRoute() {
     renderRouteList();
     renderJobsList();
     renderRouteChoice();
-    const sections = buildGoogleMapsRouteSections(home, ordered);
+    const sections = buildGoogleMapsRouteSections(home, ordered, 9, home, tollOptions());
     const mapsReady =
         sections.length > 1
             ? ` ${sections.length} numbered Google Maps sections are ready below.`
@@ -2845,7 +2845,7 @@ function exportToGoogleMaps() {
 
     const selected = selectedRouteJobs();
     const origin = currentReplanMapOrigin();
-    const sections = buildGoogleMapsRouteSections(home, selected, 9, origin);
+    const sections = buildGoogleMapsRouteSections(home, selected, 9, origin, tollOptions());
 
     if (sections.length > 1) {
         renderGoogleMapsActions();
@@ -2853,7 +2853,7 @@ function exportToGoogleMaps() {
         return;
     }
 
-    const url = buildGoogleMapsDirectionsUrl(home, selected, origin);
+    const url = buildGoogleMapsDirectionsUrl(home, selected, origin, tollOptions());
     if (!url) {
         alert(
             "Every route item needs a readable address or a valid corrected pin.",
@@ -2887,7 +2887,7 @@ function completeCurrentStopAndNavigate() {
         .map((id) => jobs.find((job) => job.id === id))
         .find(Boolean);
     const destination = nextStop || home;
-    const url = buildGoogleMapsNavigationUrl(destination);
+    const url = buildGoogleMapsNavigationUrl(destination, tollOptions());
 
     if (!url) {
         alert("The next destination needs a readable address or corrected pin.");
@@ -2934,7 +2934,7 @@ function startCurrentStopNavigation() {
         return;
     }
 
-    const url = buildGoogleMapsNavigationUrl(currentStop);
+    const url = buildGoogleMapsNavigationUrl(currentStop, tollOptions());
     if (!url) {
         alert(
             "The first destination needs a readable address or corrected pin.",
@@ -2954,6 +2954,20 @@ function startCurrentStopNavigation() {
 // ============================================================================
 // SECTION 13 — Event Wiring
 // ============================================================================
+function tollOptions() {
+    const avoidTolls = globalThis.FMRSettings?.readAvoidTolls?.(localStorage);
+    return avoidTolls === undefined ? {} : { avoidTolls };
+}
+
+globalThis.FMRSettings?.bindAvoidTollsControl?.({
+    document, storage: localStorage,
+    onChange: avoidTolls => {
+        if (routeIds.length) renderRouteList();
+        else renderGoogleMapsActions();
+        writeOptimizationFeedback("Avoid tolls " + (avoidTolls ? "ON" : "OFF") +
+            " saved. Optimize Google Route again to apply the choice to your route.");
+    },
+});
 // The authorized startup composition owns installation of this controller.
 // The form callbacks use the existing storage owners; receipt mapping never
 // rewrites the local route or gig IDs. No controller means existing behavior.
@@ -4380,6 +4394,7 @@ function currentPlannerScheduleBasis(snapshot, projection, dayContext) {
             home,
             serviceByStopId,
             timing,
+            ...tollOptions(),
         });
     } catch {
         return "";
@@ -4686,9 +4701,10 @@ function remainingReplanContext() {
     return {
         expected, slot: activeRouteSlot, home: savedHome, stops, dayContext,
         assumedStop, startingAddresses, enforceHomeBy, serviceByStopId,
+        ...tollOptions(),
         guard: JSON.stringify({
             expected, home: savedHome, stops, assumed, assumedStop, startingAddresses,
-            enforceHomeBy, serviceByStopId,
+            enforceHomeBy, serviceByStopId, ...tollOptions(),
         }),
     };
 }

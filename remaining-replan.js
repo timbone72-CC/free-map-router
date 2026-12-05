@@ -173,6 +173,7 @@
         const { timing, preferredFinishTime } = googleTiming(dayContext, enforceHomeBy, now);
         const snapshot = {
             home, origin: point(origin, "Starting location"),
+            ...(context.avoidTolls === undefined ? {} : { avoidTolls: context.avoidTolls }),
             ...(timing ? { timing } : {}),
             stops: stops.map(stop => ({ ...stop, serviceDurationSeconds: serviceByStopId[stop.id] })),
         };

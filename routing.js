@@ -129,7 +129,7 @@
         return manualPoint || address;
     }
 
-    function buildGoogleMapsDirectionsUrlFromPoints(points) {
+    function buildGoogleMapsDirectionsUrlFromPoints(points, options = {}) {
         const currentLocation = points[0]?.currentLocation === true;
         const routePoints = points.map(routePoint);
         if (routePoints.some((point, index) => !point && !(index === 0 && currentLocation))) return "";
@@ -150,26 +150,26 @@
             url += `&waypoints=${waypoints}`;
         }
 
-        return url;
+        return options.avoidTolls === true ? url + "&avoid=tolls" : url;
     }
 
-    function buildGoogleMapsDirectionsUrl(home, stops, origin = home) {
+    function buildGoogleMapsDirectionsUrl(home, stops, origin = home, options = origin || {}) {
         const points = [origin, ...(Array.isArray(stops) ? stops : []), home];
-        return buildGoogleMapsDirectionsUrlFromPoints(points);
+        return buildGoogleMapsDirectionsUrlFromPoints(points, options);
     }
 
-    function buildGoogleMapsNavigationUrl(destination) {
+    function buildGoogleMapsNavigationUrl(destination, options = {}) {
         const point = routePoint(destination);
         if (!point) return "";
 
         return (
             "https://www.google.com/maps/dir/?api=1" +
             `&destination=${encodeURIComponent(point)}` +
-            "&travelmode=driving&dir_action=navigate"
+            "&travelmode=driving&dir_action=navigate" + (options.avoidTolls === true ? "&avoid=tolls" : "")
         );
     }
 
-    function buildGoogleMapsRouteSections(home, stops, maxWaypoints = 9, origin = home) {
+    function buildGoogleMapsRouteSections(home, stops, maxWaypoints = 9, origin = home, options = origin || {}) {
         const selectedStops = Array.isArray(stops) ? stops : [];
         if (!home || selectedStops.length === 0) return [];
 
@@ -199,7 +199,7 @@
                 origin: sectionPoints[0],
                 waypoints: sectionPoints.slice(1, -1),
                 destination: sectionPoints[sectionPoints.length - 1],
-                url: buildGoogleMapsDirectionsUrlFromPoints(sectionPoints),
+                url: buildGoogleMapsDirectionsUrlFromPoints(sectionPoints, options),
             });
 
             startIndex = endIndex;
