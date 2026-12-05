@@ -64,13 +64,13 @@
         }
         const newStop = stopsById.get(newStopId);
         const before = insertionIndex === 0
-            ? snapshot.home
+            ? (snapshot.origin || snapshot.home)
             : proposedStops[insertionIndex - 1];
         const after = insertionIndex === proposedStops.length - 1
             ? snapshot.home
             : proposedStops[insertionIndex + 1];
         const sections = routingApi?.buildGoogleMapsRouteSections?.(
-            snapshot.home, proposedStops,
+            snapshot.home, proposedStops, 9, snapshot.origin,
         ) || [];
         // A boundary stop may also be the following map's origin. Identify the
         // map where the driver ARRIVES at the inserted stop, not the next one.
@@ -82,7 +82,8 @@
         const backtracking = assumedIndex < 0 ? null : insertionIndex <= assumedIndex;
         return {
             address: newStop.address,
-            position: `After: ${before?.address || "Home"}\nBefore: ${after?.address || "Home"}`,
+            position: `After: ${insertionIndex === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}` +
+                (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location") + " • End: Home" : ""),
             mapSection: section
                 ? `Proposed Map ${section.number} of ${section.total}`
                 : "Proposed map section unavailable",
@@ -311,11 +312,15 @@
         const routeIds = (prepared?.snapshot?.stops || []).map((stop) =>
             String(stop?.id || ""),
         );
-        return buildScheduleBasisKey({
-            routeIds,
-            home: prepared?.snapshot?.home,
-            serviceByStopId: prepared?.context?.serviceByStopId,
-            timing: prepared?.snapshot?.timing,
+        return JSON.stringify({
+            schedule: buildScheduleBasisKey({
+                routeIds,
+                home: prepared?.snapshot?.home,
+                serviceByStopId: prepared?.context?.serviceByStopId,
+                timing: prepared?.snapshot?.timing,
+            }),
+            origin: prepared?.snapshot?.origin || null,
+            preferredFinishTime: prepared?.context?.preferredFinishTime || null,
         });
     }
 
@@ -434,7 +439,7 @@
         }
 
         const snapshot = options.insertionStopId
-            ? await bridge.prepareGoogleInsertionSnapshot(options.insertionStopId)
+            ? await bridge.prepareGoogleInsertionSnapshot(options.insertionStopId, options.fieldOrigin)
             : await prepareSnapshotForGoogle(bridge);
         const stopIds = (snapshot.stops || []).map((stop) => String(stop.id || ""));
         const existingIds = snapshot.insertion ? stopIds.slice(0, -1) : stopIds;
@@ -489,7 +494,10 @@
             }
         }
 
-        const timing = enforceHomeBy
+        const fieldTiming = snapshot.origin
+            ? runtimeRoot.FMRRemainingReplan.googleTiming(dayContext, enforceHomeBy, options.now || new Date())
+            : null;
+        const timing = fieldTiming ? (fieldTiming.timing || null) : enforceHomeBy
             ? {
                   departureTime: resolveLocalRouteInstant(
                       dayContext.routeDate,
@@ -503,7 +511,7 @@
                   ),
               }
             : null;
-        const preferredFinishTime = enforceHomeBy
+        const preferredFinishTime = fieldTiming ? (fieldTiming.preferredFinishTime || null) : enforceHomeBy
             ? resolveLocalRouteInstant(
                   dayContext.routeDate,
                   dayContext.preferredFinishTime,
@@ -514,6 +522,7 @@
         return {
             snapshot: {
                 home: snapshot.home,
+                ...(snapshot.origin ? { origin: snapshot.origin } : {}),
                 ...(timing ? { timing } : {}),
                 ...(snapshot.insertion ? { insertion: snapshot.insertion } : {}),
                 stops: snapshot.stops.map((stop) => ({
@@ -1185,25 +1194,25 @@
                         typeof workdayContext?.homeByRestrictionEnabled === "function"
                             ? workdayContext.homeByRestrictionEnabled(document)
                             : true;
-                    const prepared = await prepareTimeAwareSnapshot(bridge, {
+                    const fieldOrigin = await bridge.chooseGoogleInsertionOrigin?.(newStopId) || null;
+                    const now = new Date();
+                    const prepareInsertion = () => prepareTimeAwareSnapshot(bridge, {
                         root: runtimeRoot,
                         enforceHomeBy: homeByEnabled(),
                         insertionStopId: newStopId,
+                        fieldOrigin, now,
                     });
-                    const expected = bridge.googleInsertionContext(newStopId);
+                    const prepared = await prepareInsertion();
+                    const expected = bridge.googleInsertionContext(newStopId, fieldOrigin);
                     setOptimizationStatus("Google is finding the best place for the new stop. Existing stops are locked…");
                     const result = await optimizeWithGoogle({
                         snapshot: prepared.snapshot,
                         idToken,
                         sessionRequest,
                     });
-                    const currentPrepared = await prepareTimeAwareSnapshot(bridge, {
-                        root: runtimeRoot,
-                        enforceHomeBy: homeByEnabled(),
-                        insertionStopId: newStopId,
-                    });
+                    const currentPrepared = await prepareInsertion();
                     assertPreparedContextCurrent(prepared, currentPrepared);
-                    if (bridge.googleInsertionContext(newStopId).guard !== expected.guard) {
+                    if (bridge.googleInsertionContext(newStopId, fieldOrigin).guard !== expected.guard) {
                         throw new GoogleRouteBrowserError(
                             "STALE_ROUTE",
                             "Your route or address changed during calculation. Nothing was inserted.",
@@ -1212,7 +1221,7 @@
 
                     const routeIds = result.response.orderedStopIds.slice();
                     let schedule = null;
-                    if (prepared.snapshot.timing) {
+                    if (prepared.snapshot.timing && !prepared.snapshot.origin) {
                         const basisKey = buildScheduleBasisKey({
                             routeIds,
                             home: prepared.snapshot.home,
@@ -1248,6 +1257,11 @@
                     }
                     // Recheck the saved route on Continue; a stale preview must
                     // never overwrite a route edited elsewhere while it was open.
+                    assertPreparedContextCurrent(prepared, await prepareInsertion());
+                    if (prepared.snapshot.origin && prepared.snapshot.timing &&
+                        Date.now() >= Date.parse(prepared.snapshot.timing.homeByTime)) {
+                        throw new Error("Home By has passed. Nothing was inserted.");
+                    }
                     bridge.applyGoogleInsertionResult({
                         expected,
                         request: result.request,

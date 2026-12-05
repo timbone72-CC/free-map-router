@@ -95,7 +95,7 @@ test("Build Route has compact searchable insert-only address, City, County and e
     }
     assert.match(region, /All cities/);
     assert.match(region, /All counties/);
-    assert.match(html, /app\.js\?v=3\.36\.14/);
+    assert.match(html, /app\.js\?v=3\.36\.16/);
     assert.match(app, /els\.googleInsertStopSearch[\s\S]*els\.googleInsertStopCity[\s\S]*els\.googleInsertStopCounty/);
     assert.match(app, /filter === els\.googleInsertStopSearch \? "input" : "change"/);
 });
@@ -312,4 +312,15 @@ test("typing preserves a still-matching chosen stop, and clears it on a mismatch
     fixture.activeRouteSlot = "basic";
     render();
     assert.equal(elements.googleInsertStop.disabled, true);
+});
+
+test("field-replanned Google route offers the same eligible saved addresses and enables locked insertion", () => {
+    const h = setup();
+    h.fixture.readRouteHistory = () => ({ google: { routeIds: ["already"], fieldStart: true } });
+    h.render();
+    assert.ok(h.visible().includes("elk-main"));
+    assert.ok(!h.visible().includes("already"));
+    h.elements.googleInsertStopChoice.value = "elk-main";
+    h.render();
+    assert.equal(h.elements.googleInsertStop.disabled, false);
 });

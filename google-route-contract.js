@@ -224,9 +224,6 @@
         const normalizedTiming = normalizeTiming(timing);
         requireTimedStopDurations(normalizedStops, normalizedTiming);
         const normalizedInsertion = normalizeInsertion(insertion, normalizedStops);
-        if (origin !== undefined && normalizedInsertion) {
-            fail("INVALID_ORIGIN", "A replan origin cannot be combined with new-stop insertion.");
-        }
         return {
             requestId: normalizedRequestId,
             home: normalizePoint(home, "home"),
@@ -243,9 +240,6 @@
         const normalizedTiming = normalizeTiming(timing);
         requireTimedStopDurations(normalizedStops, normalizedTiming);
         const normalizedInsertion = normalizeInsertion(insertion, normalizedStops);
-        if (origin !== undefined && normalizedInsertion) {
-            fail("INVALID_ORIGIN", "A replan origin cannot be combined with new-stop insertion.");
-        }
         return {
             requestId: normalizedRequestId,
             home: normalizePoint(home, "home"),

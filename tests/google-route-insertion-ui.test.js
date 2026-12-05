@@ -213,7 +213,7 @@ test("the existing Google optimize action is separate and the new saved-stop con
     assert.match(html, /id="googleInsertStopChoice"/);
     assert.match(html, /id="googleInsertStop"/);
     assert.ok(html.indexOf('id="googleInsertStopChoice"') < html.indexOf('id="routeOptimizeFeedback"'));
-    assert.match(app, /function googleInsertionContext\(newStopId\)/);
+    assert.match(app, /function googleInsertionContext\(newStopId, fieldOrigin = null\)/);
     assert.match(app, /commitGoogleInsertion\(/);
     assert.match(app, /function renderGoogleInsertionChoices\(/);
     assert.match(browserSource, /insertionStopId: newStopId/);
@@ -226,6 +226,8 @@ async function runAuthenticatedInsertion({
     changeDuringPreview = false,
     decision = "continue",
     assumedStopId = "s2",
+    fieldOrigin = null,
+    originEcho = true,
 } = {}) {
     let authorize = null;
     let insertClick = null;
@@ -288,7 +290,7 @@ async function runAuthenticatedInsertion({
     };
     const dayContext = context();
     const history = {
-        google: { routeIds: ["s1", "s2"] },
+        google: { routeIds: ["s1", "s2"], ...(fieldOrigin ? { fieldStart: true } : {}) },
         dayContext,
     };
     const root = {
@@ -301,6 +303,7 @@ async function runAuthenticatedInsertion({
         localStorage: { getItem() { return null; } },
         addEventListener() {},
         FMRRouting: require("../routing.js"),
+        FMRRemainingReplan: require("../remaining-replan.js"),
         FMRAssumedRouteLocation: {
             read() { return assumedStopId ? { stopId: assumedStopId } : null; },
         },
@@ -328,7 +331,9 @@ async function runAuthenticatedInsertion({
             setRouteStatus() {},
             setOptimizerFeedback(text) { status = text; },
             setGoogleInsertionBusy(value) { newStopSelect.disabled = value; },
-            googleInsertionContext(newStopId) {
+            chooseGoogleInsertionOrigin() { return fieldOrigin; },
+            googleInsertionContext(newStopId, selectedOrigin) {
+                assert.deepEqual(selectedOrigin ?? null, fieldOrigin);
                 return {
                     planId: "plan",
                     planRevision: 1,
@@ -338,9 +343,11 @@ async function runAuthenticatedInsertion({
                     guard,
                 };
             },
-            async prepareGoogleInsertionSnapshot(newStopId) {
+            async prepareGoogleInsertionSnapshot(newStopId, selectedOrigin) {
+                assert.deepEqual(selectedOrigin ?? null, fieldOrigin);
                 return {
                     home: { address: "Home Base", latitude: 35, longitude: -99 },
+                    ...(selectedOrigin ? { origin: selectedOrigin.origin } : {}),
                     stops: [
                         { id: "s1", address: "100 Main St" },
                         { id: "s2", address: "200 Main St" },
@@ -376,6 +383,7 @@ async function runAuthenticatedInsertion({
             async json() {
                 return {
                     requestId: request.requestId,
+                    ...(request.origin && originEcho ? { origin: request.origin } : {}),
                     orderedStopIds: ["s1", "new", "s2"],
                     skippedStopIds: [],
                     totalDistanceMeters: 16093,
@@ -464,7 +472,7 @@ test("new stop review requires Continue and Cancel controls before a route write
     ]) {
         assert.match(html, new RegExp('id="' + id + '"'));
     }
-    assert.match(html, /google-route-browser\.js\?v=1\.11\.0/);
+    assert.match(html, /google-route-browser\.js\?v=1\.12\.0/);
 });
 
 
@@ -569,4 +577,218 @@ test("actual Send Route Order serializes the inserted address-only stop without 
     assert.deepEqual(h.current().basic.routeIds, ["s3", "s2", "s1"]);
     assert.equal(h.current().pending, null);
     // The Drive stubs capture payloads in memory only; no shared handoff is written.
+});
+
+test("field insertion commits once, retains completion and Basic route, and refuses Home-only writes", () => {
+    const h = setup();
+    let current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.completeActivePlanStop(h.current(), "s1", ids), ids);
+    const replan = RouteHistory.prepareRemainingReplan(h.storage, "google", ids);
+    current = RouteHistory.commitRemainingReplan(h.storage, replan, ["s3", "s2"], ids);
+    const input = {
+        planId: current.activePlan.planId, planRevision: current.activePlan.revision,
+        dayId: current.activePlan.activeDayId, originalIds: ["s3", "s2"],
+        newStopId: "new", orderedIds: ["s3", "new", "s2"],
+    };
+    assert.equal(RouteHistory.canInsertSavedStop(current, "new"), true);
+    assert.equal(RouteHistory.canInsertSavedStop(current, "s1"), false);
+    const before = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const count = h.storage.count();
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, input, ids), /active route changed/);
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, { ...input, fieldStart: true, schedule: {} }, ids), /Home-based/);
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, { ...input, fieldStart: true, orderedIds: ["s2", "new", "s3"] }, ids), /order/);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), before);
+    assert.equal(h.storage.count(), count);
+    const written = RouteHistory.commitGoogleInsertion(h.storage, { ...input, fieldStart: true }, ids);
+    assert.equal(h.storage.count(), count + 1);
+    assert.equal(written.google.fieldStart, true);
+    assert.deepEqual(written.google.routeIds, input.orderedIds);
+    assert.deepEqual(written.basic, current.basic);
+    assert.ok(current.activePlan.days[0].completedWorkItems.length > 0);
+    assert.deepEqual(written.activePlan.days[0].completedWorkItems, current.activePlan.days[0].completedWorkItems);
+    assert.equal(RouteHistory.canInsertSavedStop(written, "s1"), false);
+    assert.equal(written.google.schedule, null);
+    assert.equal(h.current().google.fieldStart, true);
+});
+
+const fieldSelection = { source: "heading", origin: {
+    latitude: 36, longitude: -98, pinStatus: "manual", label: "Heading Here — 200 Main St",
+} };
+
+test("signed-in field insertion uses a chosen origin, previews it and preserves the existing order", async () => {
+    const r = await runAuthenticatedInsertion({ fieldOrigin: fieldSelection });
+    assert.deepEqual(r.request.origin, { latitude: 36, longitude: -98 });
+    assert.deepEqual(r.request.home, { latitude: 35, longitude: -99 });
+    assert.deepEqual(r.request.insertion, { newStopId: "new" });
+    assert.deepEqual(r.applied.response.orderedStopIds, ["s1", "new", "s2"]);
+    assert.match(r.preview.position, /Start: Heading Here — 200 Main St/);
+    assert.equal(r.applied.schedule, null);
+});
+
+test("field insertion rejects a missing origin echo and cancellation or stale preview never commits", async () => {
+    const staleBackend = await runAuthenticatedInsertion({ fieldOrigin: fieldSelection, originEcho: false });
+    assert.equal(staleBackend.applied, null);
+    assert.match(staleBackend.status, /starting point/);
+    const cancel = await runAuthenticatedInsertion({ fieldOrigin: fieldSelection, decision: "cancel" });
+    assert.equal(cancel.applied, null);
+    const stale = await runAuthenticatedInsertion({ fieldOrigin: fieldSelection, changeDuringPreview: true });
+    assert.equal(stale.applied, null);
+});
+
+test("field insertion timing uses a captured departure now and never the morning Home departure", async () => {
+    const Replan = require("../remaining-replan.js");
+    const dayContext = context();
+    const root = {
+        localStorage: {},
+        FMRRemainingReplan: Replan,
+        FMRRouteHistory: { readRouteHistory: () => ({ google: { routeIds: ["s1", "s2"], fieldStart: true }, dayContext }),
+            validateDayContext: value => ({ ok: true, dayContext: value }) },
+        FMRWorkItemPlanningRuntime: { projectRoute: () => ({ complete: true, stops: [{ stopId: "s1", serviceMinutes: 5 }, { stopId: "s2", serviceMinutes: 5 }] }) },
+        FMRWorkdayContext: {},
+    };
+    const bridge = { prepareGoogleInsertionSnapshot: () => ({
+        home: { latitude: 35, longitude: -99 },
+        origin: fieldSelection.origin,
+        insertion: { newStopId: "new" },
+        stops: [{ id: "s1" }, { id: "s2" }, { id: "new" }],
+    }) };
+    const options = { root, insertionStopId: "new", fieldOrigin: fieldSelection,
+        now: new Date("2026-11-20T18:10:00Z"), enforceHomeBy: true };
+    const prepared = await GoogleBrowser.prepareTimeAwareSnapshot(bridge, options);
+    assert.equal(prepared.snapshot.timing.departureTime, "2026-11-20T18:10:00Z");
+    assert.equal(prepared.snapshot.timing.homeByTime, "2026-11-20T23:00:00Z");
+    assert.deepEqual(prepared.snapshot.origin, fieldSelection.origin);
+    assert.throws(() => GoogleBrowser.assertPreparedContextCurrent(prepared, {
+        ...prepared, snapshot: { ...prepared.snapshot, origin: { latitude: 34, longitude: -99 } },
+    }), /changed/);
+    await assert.rejects(GoogleBrowser.prepareTimeAwareSnapshot(bridge, { ...options, now: new Date("2026-11-20T23:01:00Z") }), /Home By has already passed/);
+});
+
+function fieldAppFixture() {
+    const vm = require("node:vm");
+    const Replan = require("../remaining-replan.js");
+    const Assumed = require("../assumed-route-location.js");
+    const Contract = require("../google-route-contract.js");
+    const h = setup();
+    const replan = RouteHistory.prepareRemainingReplan(h.storage, "google", ids);
+    const history = RouteHistory.commitRemainingReplan(h.storage, replan, ["s1", "s2", "s3"], ids);
+    const jobs = ["s1", "s2", "s3", "new"].map((id, index) => ({
+        id, address: id + " address", latitude: 35 + index * 0.1, longitude: -99, pinStatus: "manual",
+    }));
+    const home = { address: "Home", latitude: 35, longitude: -98, pinStatus: "manual" };
+    const setHeading = id => Assumed.confirm(h.storage,
+        Assumed.prepare(h.current(), "google", id, jobs), h.current(), "google", jobs);
+    setHeading("s2");
+    const elements = new Map();
+    const get = id => {
+        if (!elements.has(id)) {
+            const listeners = new Map();
+            elements.set(id, {
+                listeners, disabled: false, open: false, textContent: "",
+                addEventListener(event, fn) { listeners.set(event, fn); },
+                removeEventListener(event, fn) { if (listeners.get(event) === fn) listeners.delete(event); },
+                showModal() { this.open = true; },
+                close() { this.open = false; listeners.get("close")?.(); },
+                click() { if (!this.disabled) listeners.get("click")?.(); },
+            });
+        }
+        return elements.get(id);
+    };
+    let gpsCalls = 0;
+    const sandbox = {
+        readRouteHistory: RouteHistory.readRouteHistory,
+        savedJobIds: () => ids, readHome: () => home, readStops: () => ({ stops: jobs }),
+        localStorage: h.storage, home, jobs, routeHistory: history,
+        routeIds: history.google.routeIds.slice(), activeRouteSlot: "google",
+        routeOrderSendPromise: null, pendingRemainingReplan: null, workbookInboxApplying: false,
+        sharedAddressSaveBusy: false, editingJobId: null, pendingAssumedRouteLocation: null,
+        appliedReplanOrigin: null, FMRRouteHistory: RouteHistory,
+        FMRRemainingReplan: Replan, FMRAssumedRouteLocation: Assumed, FMRGoogleRouteContract: Contract,
+        document: { getElementById: get },
+        navigator: { geolocation: { getCurrentPosition(success, failure, options) {
+            gpsCalls++;
+            assert.equal(options.maximumAge, 0);
+            success({ coords: { latitude: 36, longitude: -98, accuracy: 10 } });
+        } } },
+        renderAll() {},
+    };
+    sandbox.selectedRouteJobs = () => sandbox.routeIds.map(id => jobs.find(job => job.id === id));
+    const start = app.indexOf("function googleInsertionContext(newStopId,");
+    const end = app.indexOf("\nfunction renderRouteChoice()", start);
+    const bridgeStart = app.indexOf("    applyGoogleInsertionResult({");
+    const bridgeEnd = app.indexOf("\n    setGoogleInsertionBusy(", bridgeStart);
+    assert.ok(start >= 0 && end > start && bridgeStart >= 0 && bridgeEnd > bridgeStart);
+    vm.runInNewContext(app.slice(start, end) + "\nglobalThis.bridge = ({\n" +
+        app.slice(bridgeStart, bridgeEnd) + "\n});", sandbox);
+    return { h, sandbox, get, setHeading, gpsCalls: () => gpsCalls };
+}
+
+test("actual field origin dialog uses confirmed Heading Here, then the guarded bridge writes exactly once", async () => {
+    const f = fieldAppFixture();
+    const before = f.h.storage.count();
+    assert.throws(() => f.sandbox.prepareGoogleInsertionSnapshot("new"), /Choose a field starting location/);
+    const selecting = f.sandbox.chooseGoogleInsertionOrigin("new");
+    assert.equal(f.get("googleInsertionOriginDialog").open, true);
+    assert.match(f.get("googleInsertionHeadingSummary").textContent, /s2 address \(not GPS\)/);
+    f.get("googleInsertionUseHeading").click();
+    const choice = await selecting;
+    assert.equal(choice.source, "heading");
+    assert.equal(choice.origin.savedStopId, "s2");
+    assert.equal(f.gpsCalls(), 0);
+    assert.equal(f.h.storage.count(), before);
+    const expected = f.sandbox.googleInsertionContext("new", choice);
+    const snapshot = f.sandbox.prepareGoogleInsertionSnapshot("new", choice);
+    const request = GoogleBrowser.buildBrowserRequest(snapshot, "field-app");
+    const response = { requestId: request.requestId, origin: request.origin,
+        orderedStopIds: ["s1", "new", "s2", "s3"], totalDistanceMeters: 1000, totalDurationSeconds: 100 };
+    f.sandbox.bridge.applyGoogleInsertionResult({ expected, request, response });
+    assert.equal(f.h.storage.count(), before + 1);
+    assert.deepEqual(f.h.current().google.routeIds, response.orderedStopIds);
+    assert.equal(f.h.current().google.fieldStart, true);
+    assert.equal(f.sandbox.appliedReplanOrigin.origin.savedStopId, "s2");
+});
+
+test("actual field origin dialog cancellation, changed Heading Here and fresh GPS do not write routes", async () => {
+    const f = fieldAppFixture();
+    const before = f.h.storage.count();
+    const cancel = f.sandbox.chooseGoogleInsertionOrigin("new");
+    f.get("googleInsertionOriginCancel").click();
+    await assert.rejects(cancel, /cancelled/);
+    assert.equal(f.h.storage.count(), before);
+    assert.equal(f.gpsCalls(), 0);
+    const stale = f.sandbox.chooseGoogleInsertionOrigin("new");
+    f.setHeading("s3");
+    const changed = f.h.storage.count();
+    f.get("googleInsertionUseHeading").click();
+    await assert.rejects(stale, /starting address changed/);
+    assert.equal(f.h.storage.count(), changed);
+    const gps = f.sandbox.chooseGoogleInsertionOrigin("new");
+    f.get("googleInsertionUseGps").click();
+    const choice = await gps;
+    assert.equal(choice.source, "gps");
+    assert.equal(choice.origin.latitude, 36);
+    assert.equal(f.gpsCalls(), 1);
+    assert.equal(f.h.storage.count(), changed);
+});
+
+test("actual field insertion bridge refuses a mismatched origin or changed assumption without writing", async () => {
+    const f = fieldAppFixture();
+    const selecting = f.sandbox.chooseGoogleInsertionOrigin("new");
+    f.get("googleInsertionUseHeading").click();
+    const choice = await selecting;
+    const expected = f.sandbox.googleInsertionContext("new", choice);
+    const snapshot = f.sandbox.prepareGoogleInsertionSnapshot("new", choice);
+    const request = GoogleBrowser.buildBrowserRequest(snapshot, "field-app");
+    const wrong = { ...request, origin: { latitude: 36, longitude: -98 } };
+    const response = { requestId: request.requestId, origin: wrong.origin,
+        orderedStopIds: ["s1", "new", "s2", "s3"], totalDistanceMeters: 1000, totalDurationSeconds: 100 };
+    const before = f.h.storage.count();
+    assert.throws(() => f.sandbox.bridge.applyGoogleInsertionResult({ expected, request: wrong, response }), /starting location does not match/);
+    assert.equal(f.h.storage.count(), before);
+    f.setHeading("s3");
+    const changed = f.h.storage.count();
+    assert.throws(() => f.sandbox.bridge.applyGoogleInsertionResult({
+        expected, request, response: { ...response, origin: request.origin },
+    }), /Heading Here changed/);
+    assert.equal(f.h.storage.count(), changed);
 });
