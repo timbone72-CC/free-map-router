@@ -283,7 +283,17 @@
                 if(Object.hasOwn(remap,parts[1]))parts[1]=remap[parts[1]];
                 return JSON.stringify(parts);
             }).sort()}))}});
-        const result=await recovery.restoreReviewedShared(storage,parsed,stateForRestore,verifyPermanent);
+        const verified=typeof verifyPermanent==="function"?async (...args)=>{
+            const result=await verifyPermanent(...args);
+            if(result?.reviewedLegacy===true){
+                const latest=await read();
+                await inspectSnapshot(latest,crypto);
+                if(!same(meta(latest),meta(review))||recovery.restoreBasis(storage)!==before)
+                    throw Error("Shared backup or local work changed during recovery review. No data was replaced.");
+            }
+            return result;
+        }:verifyPermanent;
+        const result=await recovery.restoreReviewedShared(storage,parsed,stateForRestore,verified);
         sessionStorage.removeItem(STAGE);
         return result;
     }

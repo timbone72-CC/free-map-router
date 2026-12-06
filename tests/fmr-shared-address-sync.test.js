@@ -1356,3 +1356,93 @@ test("reviewed route restore does not revive a remotely deleted stop still cache
     assert.deepEqual(other.local.readStops(),before);
     assert.equal(other.calls.length,0);
 });
+
+test("one-time reviewed legacy recovery binds only a verified current generation without permanent writes",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),sid=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid});
+    const home=contract.normalizeHome({address:"Home"});await c.saveHome(home,null);await c.resume();
+    const stale=await f.otherDevice({[a.id]:sid});
+    await c.deleteStop(a);await c.resume();
+    await c.readdStop(stop("replacement",a.address));await c.resume();
+    const current=f.local.readStops()[0],other=await f.otherDevice({[current.id]:sid});
+    const source=stop("backup-local",a.address),before=structuredClone(f.rows),remote=structuredClone(f.record());
+    const never=()=>assert.fail("unverified review must not be offered");
+    await assert.rejects(stale.controller.verifyRouteRestore([source],home,[source.id],null,never),{code:"SYNC_RESTORE_DELETED"});
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[source.id]),{code:"SYNC_RESTORE_DELETED"});
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[source.id],null,()=>false),{code:"SYNC_RESTORE_REVIEW_CANCELLED"});
+    let approvals=0;
+    const result=await other.controller.verifyRouteRestore([source],home,[source.id],null,entries=>{
+        approvals++;assert.deepEqual(entries,[{localId:source.id,serverId:sid,generation:2,address:a.address}]);return true;
+    });
+    assert.equal(approvals,1);assert.equal(result.remap[source.id],"other-"+current.id);
+    assert.equal(result.invalidateTiming,true);assert.equal(result.reviewedLegacy,true);
+    assert.deepEqual(f.rows,before);assert.deepEqual(f.record(),remote);assert.equal(other.calls.length,0);
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[source.id]),{code:"SYNC_RESTORE_DELETED"});
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[source.id],null,()=>{
+        f.remote([remoteEdit(f.record(),sid,"notes","changed during review")]);return true;
+    }),{code:"SYNC_RESTORE_REVIEW_CHANGED"});
+    assert.equal(other.calls.length,0);
+});
+
+test("actual startup reviewed legacy recovery restores both routes with current generation",async()=>{
+    const recovery=require("../fmr-device-recovery.js"),rolling=require("../fmr-rolling-backup-ui.js"),
+        history=require("../route-history.js"),backup=require("../backup.js"),ui=require("../fmr-shared-sync-ui.js"),
+        startup=require("../fmr-startup.js"),{createHash}=require("node:crypto");
+    const f=fixture();let a=stop("local-a","1 Example St");const b=stop("local-b","2 Example St"),d=stop("local-d","4 Example St");
+    const extra=Array.from({length:20},(_,i)=>stop("extra-"+i,(100+i)+" Synthetic Ave"));
+    const mapping=f.seedMany([a,b,d,...extra]),c=f.controller();await c.initialize(f.snapshot(),mapping);
+    const home=contract.normalizeHome({address:"Current Home"});
+    await c.saveHome(home,null);await c.resume();
+    await c.deleteStop(a);await c.resume();
+    await c.readdStop(stop("replacement",a.address));await c.resume();
+    a=f.local.readStops().find(s=>s.address==="1 Example St");
+    assert.equal(f.record().stops[mapping["local-a"]].generation,2);
+    const queued=await c.inspect(),beforeRows=structuredClone(f.rows),writes=f.calls.length;
+    const mem=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,String(v)),removeItem:k=>m.delete(k)};};
+    const storage=mem(),sessionStorage=mem();
+    contract.writeStops(storage,f.local.readStops());contract.writeHome(storage,home);
+    recovery.markSharedManaged(storage);storage.setItem("fmr_shared_sync_scope_v1",JSON.stringify(scope));storage.setItem("fmr_home_by_enabled","false");
+    const originalStops=storage.getItem(contract.STOPS_STORAGE_KEY),originalHome=storage.getItem(contract.HOME_STORAGE_KEY);
+    const source=stop("source-a","1 Example St"),unused=stop("unused-old","99 Old St");
+    const sourceExtras=extra.map((s,i)=>stop("backup-extra-"+i,s.address));
+    const sourceIds=[source.id,...sourceExtras.map(s=>s.id)];
+    const orders=Object.fromEntries(sourceIds.map((id,i)=>[id,["ORDER-"+(i+1)]]));
+    const record=backup.createBackup({home:contract.normalizeHome({address:"Old Home"}),stops:[source,unused,...sourceExtras],gigs:[],planning:[],
+        routes:history.normalizeRouteHistory({version:6,google:{routeIds:sourceIds,orderIdsByStopId:orders},basic:{routeIds:sourceIds.slice().reverse(),orderIdsByStopId:orders}})});
+    const contents=JSON.stringify(record,null,2),snapshot={contents,revision:3,deviceLabel:"Laptop",updatedAt:record.createdAt,
+        digest:createHash("sha256").update(contents).digest("hex")};
+    let staged=false,reloaded=false,approvals=0;
+    const driver=rolling.createController({storage,sessionStorage,crypto:webcrypto,online:()=>true,
+        connection:()=>({read:async()=>snapshot}),capture:()=>record,clearLocal:()=>assert.fail("clear"),
+        confirm:()=>true,prompt:()=>null,stageReload:()=>{staged=true;},status:()=>{}});
+    assert.equal(await driver.restore(),true);assert.equal(staged,true);
+    const element=()=>({hidden:false,inert:false,style:{removeProperty(k){delete this[k];}}});
+    const nodes=Object.fromEntries(["fmrStartupPanel","fmrStartupStatus","fmrStartupRetry"].map(k=>[k,element()]));
+    const main=element(),header=element(),loaded=[];
+    const root={FMRDeviceRecovery:recovery,FMRRollingBackupUI:rolling,FMRSharedSyncUI:ui,
+        FMRSharedAddressSync:{createController},FMRContract:contract,FMRSharedSyncQueue:{createIndexedDBStore:()=>f.storage},
+        FMRWorkspaceRouting:{prepare:async()=>true},FMRRouteConnection:{sharedScope:()=>scope,canUseLocal:()=>true,isConnected:()=>true,
+            request:(kind,input)=>kind==="backupRead"?Promise.resolve(snapshot):f.request(kind,input)},
+        confirm(message){approvals++;assert.match(message,/1 Example St/);assert.match(message,/current generation 2/);return true;},
+        localStorage:storage,sessionStorage,crypto:webcrypto,indexedDB:{},navigator:{locks:{request:(name,opts,fn)=>f.locks.request(name,opts,()=>fn({name}))},onLine:true},
+        location:{hash:"#shared-backup-restore",pathname:"/app",search:"",reload(){reloaded=true;}},
+        history:{replaceState(){}},addEventListener(){},removeEventListener(){},
+        document:{getElementById:k=>nodes[k],querySelector:k=>k==="main"?main:header,
+            querySelectorAll:()=>[...startup.DEPENDENCIES,"backup.js","fmr-rolling-backup-ui.js","fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js","app.js"].map(name=>({dataset:{fmrSrc:name+"?v=1"}})),
+            createElement:element,head:{appendChild(script){loaded.push(script.src);script.onload();}}}};
+    startup.mount(root);
+    for(let i=0;i<100&&!reloaded&&!nodes.fmrStartupRetry.onclick;i++)await new Promise(r=>setTimeout(r,10));
+    assert.equal(reloaded,true,nodes.fmrStartupStatus.textContent);assert.equal(approvals,1);
+    assert.ok(loaded.includes("fmr-shared-sync-ui.js?v=1"));assert.ok(!loaded.includes("app.js?v=1"));
+    const restored=history.readRouteHistory(storage,new Set([a.id,b.id,d.id,...extra.map(s=>s.id)]));
+    const expected=[a.id,...extra.map(s=>s.id)];
+    assert.deepEqual(restored.google.routeIds,expected);assert.deepEqual(restored.basic.routeIds,expected.slice().reverse());
+    assert.deepEqual(restored.google.orderIdsByStopId,Object.fromEntries(expected.map((id,i)=>[id,["ORDER-"+(i+1)]])));
+    assert.deepEqual(restored.basic.orderIdsByStopId,restored.google.orderIdsByStopId);
+    assert.equal(storage.getItem(contract.STOPS_STORAGE_KEY),originalStops);
+    assert.equal(storage.getItem(contract.HOME_STORAGE_KEY),originalHome);
+    assert.equal(storage.getItem("fmr_home_by_enabled"),"false");
+    assert.equal(storage.getItem(recovery.MARKER),null);
+    assert.equal(sessionStorage.getItem(rolling.STAGE),null);
+    assert.deepEqual(await c.inspect(),queued);assert.deepEqual(f.rows,beforeRows);assert.equal(f.calls.length,writes);
+});

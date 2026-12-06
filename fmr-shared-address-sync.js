@@ -439,7 +439,7 @@
         // Verify only referenced route/gig identities against the current
         // authorized snapshot. Never project, dispatch, clear or rebase the
         // permanent-data queue during the exclusive route restore.
-        async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id),provenance=null){
+        async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id),provenance=null,reviewLegacy=null){
             return serial(async()=>{
                 const state=await baseline(),pending=await queue.inspect();
                 requireOk(isConnected(),"SYNC_RESTORE_OFFLINE");
@@ -474,13 +474,28 @@
                     !equal(homeValue(currentHome),record.ownerPrivate.home.value)||
                     local.readPreference()!==state.applied.homeByEnabled||
                     (pref(record).value!==null&&pref(record).value!==local.readPreference());
-                const remap=Object.create(null),used=new Set();
+                const remap=Object.create(null),used=new Set(),reviewed=[];
+                const preferenceBefore=local.readPreference();
                 for(const k of referencedIds){
                     const stop=source[k],identity=groups(stop).identity;
                     const candidates=Object.values(current).filter(s=>keys(s).some(key=>keys(stop).includes(key)));
                     requireOk(candidates.length===1&&routeIdentityMatches(stop,candidates[0]),"SYNC_RESTORE_IDENTITY");
                     const dest=candidates[0],sid=state.mapping[dest.id],prior=old.stops[sid],server=record.stops[sid];
-                    const ref=proven?.get(k);
+                    let ref=proven?.get(k);
+                    // An older backup cannot establish a generation. Only
+                    // an explicit, one-use review of the current active
+                    // binding may recover its route membership; it is not
+                    // historical provenance and is never saved to the backup.
+                    if(!proven && typeof reviewLegacy==="function" && prior && server &&
+                        server.generation>1 && prior.generation===server.generation &&
+                        equal(identity,groups(dest).identity) &&
+                        equal(groups(dest),remoteGroups(server)) &&
+                        equal(state.applied.stops[dest.id],dest) &&
+                        record.tombstones[sid+":"+(server.generation-1)] &&
+                        pending.length===0 && state.journal===null){
+                        ref={localId:k,serverId:sid,generation:server.generation};
+                        reviewed.push({...ref,address:dest.address});
+                    }
                     const tombstoneOverlaps=(snapshot,serverId,stop)=>(
                         Object.values(snapshot.tombstones).some(t=>
                             (!ref||t.id!==serverId||t.generation>=ref.generation)&&
@@ -507,6 +522,21 @@
                     }
                     invalidateTiming ||= !equal(identity,currentIdentity)||!equal(groups(dest).pin,server.pin.value);
                     used.add(dest.id);remap[k]=dest.id;
+                }
+                if(reviewed.length){
+                    // Review is allowed only against a fully current
+                    // generation baseline, not a skipped deletion or re-add.
+                    checkProgress(state.snapshot,fresh);
+                    checkMappedGenerations(state,fresh);
+                    requireOk(await reviewLegacy(clone(reviewed))===true,"SYNC_RESTORE_REVIEW_CANCELLED");
+                    requireOk(isConnected(),"SYNC_RESTORE_OFFLINE");
+                    const again=validateSnapshot(await request("sharedSync"),scope);
+                    requireOk(equal(again.record,record)&&equal(await baseline(),state)&&
+                        equal(await queue.inspect(),pending)&&equal(byId(local.readStops()),current)&&
+                        equal(local.readHome(),currentHome)&&local.readPreference()===preferenceBefore,
+                        "SYNC_RESTORE_REVIEW_CHANGED");
+                    authorized();
+                    return {remap,invalidateTiming:true,reviewedLegacy:true};
                 }
                 authorized();
                 return {remap,invalidateTiming};
