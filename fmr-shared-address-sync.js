@@ -667,6 +667,17 @@
         };
         const changedIds=(before,after)=>Array.from(new Set([...Object.keys(before),...Object.keys(after)]))
             .filter(k=>!equal(before[k]??null,after[k]??null));
+        // Only existing normalized stops with exactly unchanged non-display
+        // fields qualify. Adds, removals, source, identity and pin changes
+        // remain route-sensitive; do not trust a caller-supplied classification.
+        function metadataOnlyIds(before,after,ids){
+            return ids.filter(k=>{
+                if(!Object.hasOwn(before,k)||!Object.hasOwn(after,k))return false;
+                const {label:oldLabel,notes:oldNotes,...oldRest}=before[k];
+                const {label:newLabel,notes:newNotes,...newRest}=after[k];
+                return equal(oldRest,newRest)&&(oldLabel!==newLabel||oldNotes!==newNotes);
+            });
+        }
         const hasRemovalOwner=typeof local.applyConfirmedRemovals==="function";
         function confirmedRemovedIds(state,snapshot){
             // Progress and mapped-generation checks precede this helper.
@@ -723,11 +734,13 @@
             requireOk(equal(h,before.home)||equal(h,target.home),"SYNC_LOCAL_CONFLICT");
             requireOk(preference===before.homeByEnabled||preference===target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
+            const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
             const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
             const needsStops=!equal(current,target.stops),needsHome=!equal(h,target.home),needsPreference=preference!==target.homeByEnabled;
             if(needsStops||needsHome||needsPreference){
                 authorized();
                 const projection={changedLocalIds:ids,homeChanged,preferenceChanged,
+                    ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                     ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})};
                 requireOk(local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
                 if(!hasRemovalOwner){
@@ -748,6 +761,7 @@
             const next={version:3,snapshot:j.snapshot,mapping:j.mapping,applied:target,journal:null};
             await persist(next);
             if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged,preferenceChanged,
+                ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                 ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})});
             return next;
         }
@@ -804,12 +818,14 @@
             target.home=h===null?null:contract.normalizeHome({...h.identity,...h.pin});
             validateMappings(mapping,snapshot);
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
+            const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
             const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
             if(!ids.length&&!homeChanged&&!preferenceChanged){
                 if(!equal(state.snapshot,snapshot))await persist({...state,snapshot});
                 return {projected:false};
             }
-            requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged})===true,"SYNC_ROUTE_REVIEW");
+            requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged,
+                ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {})})===true,"SYNC_ROUTE_REVIEW");
             await persist({...state,journal:{snapshot,mapping,target}});
             await recoverProjection();
             return {projected:true,changed:ids.length,homeChanged,preferenceChanged};

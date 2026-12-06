@@ -255,7 +255,7 @@ test("conflicting queued edit stops inbound projection and preserves original pe
 });
 test("app projection callbacks protect stored plan days and render without changing route membership",()=>{
     const source=readFileSync(require.resolve("../app.js"),"utf8");
-    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] })");
+    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[] })");
     const end=source.indexOf("\n    }),",start);
     assert.ok(start>=0&&end>start);
     const callback=source.slice(start,end);
@@ -264,7 +264,7 @@ test("app projection callbacks protect stored plan days and render without chang
     assert.match(helper,/history\.activePlan\?\.days/);
     assert.match(helper,/history\.activePlan\?\.workItems/);
     assert.match(helper,/history\.pending/);
-    assert.match(callback,/changedLocalIds\.filter\(id=>protectedIds\.has\(id\)&&!confirmed\.has\(id\)\)/);
+    assert.match(callback,/changedLocalIds\.filter\(id=>protectedIds\.has\(id\)&&!confirmed\.has\(id\)&&!displayOnly\.has\(id\)\)/);
     assert.match(callback,/applyConfirmedRemovals:applyIncomingDeletionReferences/);
     assert.match(callback,/homeDraftLatitude/);
     assert.doesNotMatch(callback,/writeRouteHistory\(|writeGigs\(|remapRouteStopIds\(/);
@@ -521,7 +521,9 @@ test("actual workbook refresh and projection guard recover shared changes before
         return context.FMRSharedAddressControls.local.canProject(args);
     };
     f.remote([{kind:"edit",id:server,generation:f.record().stops[server].generation,
-        fields:{notes:{baseFieldRevision:f.record().stops[server].notes.revision,value:"shared update"}}}]);
+        fields:{notes:{baseFieldRevision:f.record().stops[server].notes.revision,value:"shared update"},
+            pin:{baseFieldRevision:f.record().stops[server].pin.revision,
+                value:{latitude:35,longitude:-99,placeId:"",pinStatus:"manual"}}}}]);
     assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"sync-review");
     assert.equal(context.FMRSharedAddressControls.getProjectionBlock().canClearPlan,true);
     assert.equal(context.FMRSharedAddressControls.getProjectionBlock().addresses[0],a.address);
@@ -1090,7 +1092,9 @@ test("confirmed deletions apply before an unrelated protected route edit without
     const h=await guidedCleanupFixture({fourGigs:true});
     try{
         h.f.remote(remoteDeletionChanges(h,["archive-a","gig","route"]));
-        h.f.remote([remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note")]);
+        h.f.remote([{...remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note"),
+            fields:{...remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note").fields,
+                ...remoteEdit(h.f.record(),h.mapping.keep,"pin",{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}).fields}}]);
         const result=await h.c.resume();
         assert.equal(result.code,"SYNC_ROUTE_REVIEW");
         assert.equal(h.remaining().length,4);
@@ -1164,7 +1168,9 @@ test("a confirmed outgoing deletion receipt retires even when a different incomi
     const h=await guidedCleanupFixture();
     try{
         const state=h.open(["ready-a"]);
-        h.f.remote([remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note")]);
+        h.f.remote([{...remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note"),
+            fields:{...remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note").fields,
+                ...remoteEdit(h.f.record(),h.mapping.keep,"pin",{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}).fields}}]);
         await h.action("Delete 1 address");
         assert.equal(state.rows[0].status,"deleted",state.message);
         assert.equal((await h.c.inspect()).length,0);
@@ -1445,4 +1451,62 @@ test("actual startup reviewed legacy recovery restores both routes with current 
     assert.equal(storage.getItem(recovery.MARKER),null);
     assert.equal(sessionStorage.getItem(rolling.STAGE),null);
     assert.deepEqual(await c.inspect(),queued);assert.deepEqual(f.rows,beforeRows);assert.equal(f.calls.length,writes);
+});
+
+test("same-owner phone note and label sync to a routed address without clearing either order or work",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const phone=await h.f.otherDevice(h.mapping),a16=await h.f.otherDevice(h.mapping);
+        const before=h.storage.getItem(routeHistory.STORAGE_KEY),gigs=h.savedGigs();
+        const remote=phone.local.readStops().find(s=>s.id==="other-keep");
+        await phone.controller.saveStop(stop(remote.id,remote.address,{...remote,notes:"phone note",label:"field label"}),remote);
+        assert.equal((await phone.controller.resume()).pending,0);
+        assert.equal((await h.c.resume({incomingOnly:true})).paused,false);
+        assert.equal((await a16.controller.resume({incomingOnly:true})).paused,false);
+        assert.equal(h.remaining().find(s=>s.id==="keep").notes,"phone note");
+        assert.equal(h.remaining().find(s=>s.id==="keep").label,"field label");
+        assert.equal(a16.local.readStops().find(s=>s.id==="other-keep").notes,"phone note");
+        assert.equal(a16.local.readStops().find(s=>s.id==="other-keep").label,"field label");
+        assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+        assert.deepEqual(h.savedGigs(),gigs);
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.f.calls.length,0);assert.equal(h.confirms.length,0);
+    }finally{h.restoreGlobal();}
+});
+test("routed metadata sync still respects open edits and recovers interrupted projection without losing route",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const before=h.storage.getItem(routeHistory.STORAGE_KEY);
+        h.context.editingJobId="keep";
+        h.f.remote([remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note")]);
+        assert.equal((await h.c.resume()).code,"SYNC_ROUTE_REVIEW");
+        assert.equal(h.remaining().find(s=>s.id==="keep").notes,"");
+        h.context.editingJobId=null;
+        const write=h.f.local.writeStops;h.f.local.writeStops=()=>false;
+        assert.equal((await h.c.resume()).code,"SYNC_LOCAL_APPLY_REQUIRED");
+        h.f.local.writeStops=write;
+        assert.equal((await h.f.controller().resume()).paused,false);
+        assert.equal(h.remaining().find(s=>s.id==="keep").notes,"shared note");
+        assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+        assert.equal(h.confirms.length,0);
+    }finally{h.restoreGlobal();}
+});
+test("a routed metadata edit cannot disguise an identity, source, or pin change",async()=>{
+    for(const [field,value] of [
+        ["identity",{address:"501 Corrected Address, Example, OK",addressAliases:["501 Unselected Address, Example, OK"]}],
+        ["source","DCFS"],
+        ["pin",{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}]
+    ]){
+        const h=await guidedCleanupFixture();
+        try{
+            const before=h.storage.getItem(routeHistory.STORAGE_KEY),saved=h.remaining();
+            const edit=remoteEdit(h.f.record(),h.mapping.keep,field,value);
+            edit.fields.notes=remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note").fields.notes;
+            h.f.remote([edit]);
+            assert.equal((await h.c.resume()).code,"SYNC_ROUTE_REVIEW",field);
+            assert.deepEqual(h.remaining(),saved);
+            assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+            assert.equal(h.confirms.length,0);
+        }finally{h.restoreGlobal();}
+    }
 });
