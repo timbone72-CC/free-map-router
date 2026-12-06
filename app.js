@@ -3650,7 +3650,7 @@ if (els.sendRouteOrder) {
 
 async function syncWorkbookInboxFrom(
     loadInbox,
-    { allowStaleConfirmation = true } = {},
+    { allowStaleConfirmation = true, allowDeletedReaddConfirmation = false } = {},
 ) {
     if (driveInboxSyncPromise) return driveInboxSyncPromise;
 
@@ -3718,12 +3718,60 @@ async function syncWorkbookInboxFrom(
             return "empty";
         }
 
+        let expectedJobs = jobs;
+        let imported = applyAddressInbox(expectedJobs, inbox);
+        if (sharedAddressController) {
+            const existingIds = new Set(expectedJobs.map(stop => stop.id));
+            const proposedIds = new Set(imported.stops.map(stop => stop.id));
+            // Do not restore anything if this import would also remove a saved ID.
+            // The normal shared save guard remains authoritative for deletions.
+            if (expectedJobs.every(stop => proposedIds.has(stop.id))) {
+                const returning = [];
+                for (const stop of imported.stops) {
+                    if (!existingIds.has(stop.id) && await sharedAddressController.wasDeleted(stop))
+                        returning.push(stop);
+                }
+                if (returning.length) {
+                    const review = message => {
+                        if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent = message;
+                        return "sync-review";
+                    };
+                    // Background refresh, retired exports and offline copies must
+                    // not resurrect a deletion. Only a new export and explicit
+                    // Check Workbook Route confirmation may restore these addresses.
+                    if (inboxRelation !== "newer")
+                        return review("Previously deleted addresses require a new workbook export. Saved work kept.");
+                    if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
+                        return review("Returning deleted addresses need review. Connect and tap Check Workbook Route. Saved work kept.");
+                    if (!confirm("This new workbook route includes " + returning.length +
+                        " previously deleted address(es):\n\n" +
+                        returning.map(stop => stop.address).join("\n") +
+                        "\n\nRestore these addresses to shared data and load the workbook route?"))
+                        return review("Returning addresses were not restored. Saved work kept.");
+                    if (jobs !== expectedJobs)
+                        return review("Saved addresses changed during review. Check Workbook Route again.");
+                    // Re-add through the existing generation/receipt owner.
+                    // Keep the projection guard released until each receipt is applied.
+                    const controller = sharedAddressController;
+                    for (const stop of returning) {
+                        await controller.readdStop(stop);
+                        const result = await (controller.resumeAddresses?.() ?? controller.resume());
+                        if (!result || result.paused || result.status === "paused" || result.pending || result.count ||
+                            !jobs.some(saved => saved.addressKey === stop.addressKey))
+                            return review("Returning address save needs shared data review. Saved work kept.");
+                    }
+                    // The receipt assigns a new local ID. Rebuild all exact
+                    // workbook order/pay mappings against the acknowledged IDs.
+                    expectedJobs = jobs;
+                    imported = applyAddressInbox(expectedJobs, inbox);
+                }
+            }
+        }
         // Only the actual apply/stage interval protects the import from a
         // concurrent remote projection. A failed recovery leaves work intact
         // and releases this flag before the deferred synchronization retry.
         workbookInboxApplying = true;
-        const imported = applyAddressInbox(jobs, inbox);
-        await saveSharedStopList(imported.stops, jobs, {resumeAfter:false});
+        await saveSharedStopList(imported.stops, expectedJobs, {resumeAfter:false});
         const stagedRoute = stageWorkbookRoute(
             routeHistory,
             imported.routeIds,
@@ -3785,13 +3833,13 @@ async function checkWorkbookRouteFromDrive() {
             if (!connection) throw Error("Google connection is not ready. Check Settings.");
             result = await syncWorkbookInboxFrom(
                 async () => JSON.stringify(await connection.request("workbookInbox")),
-                { allowStaleConfirmation: true },
+                { allowStaleConfirmation: true, allowDeletedReaddConfirmation: true },
             );
         } else {
             const token = await requestDriveToken();
             result = await syncWorkbookInboxFrom(
                 () => loadAddressInboxFromDrive(token),
-                { allowStaleConfirmation: true },
+                { allowStaleConfirmation: true, allowDeletedReaddConfirmation: true },
             );
         }
 

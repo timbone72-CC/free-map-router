@@ -353,6 +353,57 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
     assert.equal(context.jobs[0].source,"GIS");
     f.online(true);assert.equal((await c.resume()).pending,0);
 });
+test("explicit new workbook route restores a deleted address through its receipt and preserves exact work",async()=>{
+    const f=fixture(),retired=stop("retired","100 Example St, Elk City, OK 73644"),
+        kept=stop("kept","200 Example St, Elk City, OK 73644",{source:"GIS",latitude:35.4,longitude:-99.4,pinStatus:"manual"}),
+        retiredServer=f.seed(retired),keptServer=f.seed(kept),c=f.controller();
+    await c.initialize(f.snapshot(),{retired:retiredServer,kept:keptServer});
+    await c.deleteStop(retired);assert.equal((await c.resume()).pending,0);
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
+    const history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    let approve=false,prompts=0;
+    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,workbookInboxApplying:false,
+        FMRRouteConnection:{isConnected:()=>true},jobs:f.local.readStops(),routeHistory:history.normalizeRouteHistory(null),
+        routeIds:[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
+        loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
+        confirm:message=>{if(message.includes("previously deleted")){prompts++;assert.match(message,/100 Example St/);return approve;}return true;},
+        renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const original=f.local.writeStops;
+    f.local.writeStops=next=>{const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
+    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    vm.runInNewContext(slice("async function saveSharedStopList(","\nfunction blockSharedAddressDeletion")+"\n"+
+        slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:new Date().toISOString(),planningDate:"2026-12-06",addresses:[
+            {address:retired.address,source:"GIS",orderIds:["100001","100002"],expectedPay:10,expectedPayComplete:true},
+            {address:kept.address,source:"GIS",orderIds:["100003"]},
+            {address:"300 Example St, Elk City, OK 73644",source:"DCFS",orderIds:["100004"]}]};
+    const load=async()=>JSON.stringify(payload),before=f.calls.length;
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowStaleConfirmation:false}),"sync-review");
+    assert.equal(prompts,0);assert.equal(f.calls.length,before);assert.equal(context.routeHistory.pending,null);
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"sync-review");
+    assert.equal(prompts,1);assert.equal(f.calls.length,before);
+    approve=true;
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"newer");
+    assert.equal(prompts,2);
+    assert.equal((await c.resume()).pending,0);
+    assert.equal(f.record().stops[retiredServer].generation,2);
+    assert.equal(f.calls[before].operation.changes[0].kind,"readd");
+    assert.equal(context.jobs.length,3);
+    const restored=context.jobs.find(s=>s.address===retired.address);
+    assert.notEqual(restored.id,retired.id);
+    assert.deepEqual(context.jobs.find(s=>s.id===kept.id),kept);
+    const stored=history.readRouteHistory(localStorage,new Set(context.jobs.map(s=>s.id)));
+    assert.equal(stored.pending.planningDate,payload.planningDate);
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[restored.id]),["100001","100002"]);
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[kept.id]),["100003"]);
+    const added=context.jobs.find(s=>s.address.startsWith("300 "));
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[added.id]),["100004"]);
+    const after=f.calls.length;
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"pending");
+    assert.equal(prompts,2);assert.equal(f.calls.length,after);
+});
 test("reviewed initial join retains all local IDs, applies missing shared addresses and Home only after approval",async()=>{
     const f=fixture(),a=stop("local-a","1 Example St"),id=f.seed(a),c=f.controller();
     f.remote([remoteCreate("other","2 Example St"),remoteHome(f.record(),"Shared Home"),
