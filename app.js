@@ -2987,8 +2987,8 @@ function routeProjectionBusyReason() {
     return null;
 }
 function routeProjectionBusy() { return Boolean(routeProjectionBusyReason()); }
-function currentProtectedRouteIds(history) {
-    const protectedIds = new Set(routeIds);
+function currentProtectedRouteIds(history, activeIds=routeIds) {
+    const protectedIds = new Set(activeIds);
     for (const snapshot of [history.google, history.basic, history.pending]) {
         for (const id of snapshot?.routeIds || []) protectedIds.add(id);
     }
@@ -3042,7 +3042,15 @@ function clearEntireLocalRoutePlan() {
     if (!confirm("Clear the entire route plan on this device? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route ("+count+" referenced addresses). Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
     if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
         throw Error("The route changed during review. Review it again before clearing.");
-    routeHistory=writeRouteHistory(localStorage,globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,savedJobIds()),savedJobIds());
+    const validIds=savedJobIds();
+    const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
+    const saved=writeRouteHistory(localStorage,cleared,validIds);
+    const persisted=readRouteHistory(localStorage,validIds);
+    if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
+        JSON.stringify(saved)!==JSON.stringify(persisted) ||
+        currentProtectedRouteIds(persisted,[]).size)
+        throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
+    routeHistory=persisted;
     activeRouteSlot="google";
     routeIds=[];
     renderAll();
@@ -3052,7 +3060,7 @@ function clearEntireLocalRoutePlan() {
 els.clearEntireLocalPlan?.addEventListener("click",()=>{
     try {
         if(clearEntireLocalRoutePlan() && sharedAddressController)
-            void sharedAddressController.resume().catch(()=>{});
+            void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
     } catch(e) { alert(e.message); }
 });
 

@@ -76,7 +76,7 @@
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume,resumeAfterImport,resumeAddresses:()=>controller.resume()}),corrections);
+            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:()=>controller.resume()}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
             async function reviewChanges(){
@@ -93,7 +93,7 @@
                                 button.disabled=true;
                                 try{
                                     if(!routePaused()||!controls.clearEntireLocalPlan())return;
-                                    details.replaceChildren();await resume();
+                                    details.replaceChildren();await resumeFresh();
                                     if(routePaused())await reviewChanges();
                                 }catch(e){addLine(doc,details,e?.message||"Plan could not be cleared. Saved work kept.");}
                                 finally{button.disabled=false;}
@@ -176,10 +176,9 @@
                 })().finally(()=>{running=null;runningPeriodic=false;});
                 return running;
             }
-            // A foreground sync may have observed the short import guard.
-            // Request one fresh pass after that run settles and the guard
-            // is released, instead of reusing its obsolete paused result.
-            async function resumeAfterImport(){
+            // After an import or confirmed plan clear, wait for an earlier
+            // pass to settle, then read current state in a fresh full pass.
+            async function resumeFresh(){
                 if(running)await running;
                 return resume();
             }

@@ -476,12 +476,18 @@ test("actual workbook refresh and projection guard recover shared changes before
     const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
         updatedAt:"2026-12-02T12:00:00.000Z",planningDate:"2026-12-03",addresses:[
             {address:a.address,source:"GIS",orderIds:["100001"],expectedPay:0,expectedPayComplete:false}]};
-    const plan=history.startPendingRoute(history.stageWorkbookRoute(history.normalizeRouteHistory(null),[a.id],payload.updatedAt,
+    const single=history.startPendingRoute(history.stageWorkbookRoute(history.normalizeRouteHistory(null),[a.id],payload.updatedAt,
         new Set([a.id]),{[a.id]:["100001"]},null,payload.planningDate).history,new Set([a.id]),{routeDate:"2026-12-03",departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"}).history;
+    const days=require("../route-plan-days.js");
+    const ctx=single.dayContext;
+    const multi=days.planFromAssignments({plan:single.activePlan,dayContexts:days.buildDayContexts(ctx,2),assignmentByStopId:{[a.id]:"2026-12-04"},activeRouteDate:"2026-12-03",replaceIdentity:true,identitySeed:"sync-clear-multi",now:payload.updatedAt});
+    const plan=history.normalizeRouteHistory({version:7,activePlan:multi,pending:null},new Set([a.id]));
+    assert.equal(plan.activePlan.days.length,2);
+    assert.ok(plan.activePlan.days[1].google.routeIds.includes(a.id));
     const context={...history,...inbox,...corrections,localStorage,
         FMRRouteConnection:{isConnected:()=>true},FMRRouteWorkClear:require("../route-work-clear.js"),
         driveInboxSyncPromise:null,workbookInboxApplying:false,editingJobId:null,routeOrderSendPromise:null,
-        googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,jobs:[a],routeHistory:plan,routeIds:[a.id],
+        googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,jobs:[a],routeHistory:plan,routeIds:plan.google?.routeIds.slice()||[],
         activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},readStops:()=>({stops:f.local.readStops()}),
         loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
         confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
@@ -522,16 +528,20 @@ test("actual workbook refresh and projection guard recover shared changes before
     assert.equal(context.jobs[0].notes,a.notes);
     assert.equal(f.calls.length,0);
     assert.equal(context.FMRSharedAddressControls.clearEntireLocalPlan(),true);
+    assert.equal(history.readRouteHistory(localStorage).activePlan.days.length,1);
+    assert.equal(history.readRouteHistory(localStorage).activePlan.workItems.length,0);
     // Simulate an interrupted projection write: the next workbook preflight
     // must recover the durable journal before deriving the imported stops.
     f.failLocal(true);
     f.local.canProject=context.FMRSharedAddressControls.local.canProject;
     assert.equal((await c.resume()).paused,true);
     f.failLocal(false);
-    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"same");
+    const resent={...payload,updatedAt:"2026-12-02T13:00:00.000Z"};
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(resent)),"newer");
     assert.equal(context.jobs[0].notes,"shared update");
     assert.equal(context.jobs[0].id,a.id);
-    assert.equal(context.routeHistory.pending,null);
+    assert.deepEqual(Array.from(context.routeHistory.pending.routeIds),[a.id]);
+    assert.deepEqual(Array.from(context.routeHistory.pending.orderIdsByStopId[a.id]),["100001"]);
     assert.equal(context.routeHistory.activePlan.workItems.length,0);
     assert.equal(context.driveInboxSyncPromise,null);
     assert.equal(context.workbookInboxApplying,false);
