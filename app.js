@@ -3141,7 +3141,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             globalThis.FMRWorkdayContext.writeHomeByPreference(localStorage, value);
             return true;
         },
-        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] }) {
+        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[] }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
@@ -3161,7 +3161,10 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                     return false;
                 }
             }
-            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id));
+            // Verified display-only edits do not change route targets or timing.
+            // Missing classification retains the existing conservative guard.
+            const displayOnly=new Set(metadataOnlyIds);
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id));
             const routeBlocked=affected.length || ((homeChanged || preferenceChanged) && protectedIds.size);
             if (routeBlocked) {
                 const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
