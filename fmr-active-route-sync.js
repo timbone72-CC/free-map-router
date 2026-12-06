@@ -1,0 +1,151 @@
+"use strict";
+
+// Stage 1: pure preparation only. No storage, network, browser or backup
+// access. A future server adapter must authenticate and atomically commit
+// against BOTH the observed route revision and shared-address snapshot.
+const { createHash, randomUUID } = require("node:crypto");
+const { isDeepStrictEqual: equal } = require("node:util");
+const routes = require("./route-history.js");
+const shared = require("./fmr-shared-sync.js");
+
+const MAX_BYTES = 1024 * 1024;
+const MAX_REFS = shared.LIMITS.stops;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HASH = /^[0-9a-f]{64}$/;
+const plain = v => v !== null && typeof v === "object" &&
+    !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+const badKey = k => k === "prototype" || Object.hasOwn(Object.prototype, k);
+const id = v => typeof v === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v) && !badKey(v);
+const uuid = v => typeof v === "string" && UUID.test(v);
+const revision = v => Number.isSafeInteger(v) && v >= 0;
+const positive = v => revision(v) && v > 0;
+class RouteSyncError extends Error {
+    constructor(code) { super(code); this.code = code; }
+}
+function requireOk(ok, code = "ROUTE_SYNC_INVALID") {
+    if (!ok) throw new RouteSyncError(code);
+}
+function exact(v, keys) {
+    requireOk(plain(v) && Object.keys(v).length === keys.length &&
+        keys.every(k => Object.hasOwn(v, k)));
+}
+// Only bounded JSON data is supported. Reject prototype keys, non-JSON
+// values and cycles before invoking the existing tolerant normalizer.
+function jsonData(value) {
+    let count = 0;
+    const visit = (v, depth) => {
+        requireOk(++count <= 200000 && depth <= 32, "ROUTE_SYNC_LIMIT");
+        if (v === null || typeof v === "boolean" || typeof v === "string") return;
+        if (typeof v === "number") { requireOk(Number.isFinite(v)); return; }
+        requireOk(Array.isArray(v) || plain(v));
+        for (const [k, item] of Object.entries(v)) {
+            requireOk(!badKey(k));
+            visit(item, depth + 1);
+        }
+    };
+    visit(value, 0);
+    const raw = JSON.stringify(value);
+    requireOk(Buffer.byteLength(raw, "utf8") <= MAX_BYTES, "ROUTE_SYNC_LIMIT");
+    return raw;
+}
+const copy = value => JSON.parse(jsonData(value));
+const hash = raw => createHash("sha256").update(raw).digest("hex");
+const operationId = (v, base) => typeof v === "string" &&
+    v.startsWith(String(base) + ":") && uuid(v.slice(String(base).length + 1));
+
+function validatePayload(payload) {
+    jsonData(payload);
+    exact(payload, ["history", "generations"]);
+    exact(payload.history, ["version", "activePlan", "pending"]);
+    requireOk(payload.history.version === routes.ROUTE_HISTORY_VERSION);
+    let normalized;
+    try { normalized = JSON.parse(JSON.stringify(routes.normalizeRouteHistory(payload.history))); }
+    catch { throw new RouteSyncError("ROUTE_SYNC_INVALID_HISTORY"); }
+    // Never silently normalize away invalid, missing or unknown route data.
+    requireOk(equal(normalized, payload.history), "ROUTE_SYNC_INVALID_HISTORY");
+    const ids = new Set();
+    const add = s => {
+        if (!s) return;
+        // Timing basis can embed device-local coordinates. Its projection and
+        // revalidation belong to a later stage. No implicit stripping here.
+        requireOk(s.schedule === null, "ROUTE_SYNC_TIMING_REVIEW");
+        for (const ref of s.routeIds) ids.add(ref);
+    };
+    const plan = normalized.activePlan;
+    add(normalized.pending);
+    for (const item of [...(plan?.workItems || []), ...(plan?.standaloneStops || [])]) ids.add(item.stopId);
+    for (const day of plan?.days || []) {
+        add(day.google); add(day.basic);
+        for (const item of [...(day.completedWorkItems || []), ...(day.completedStandaloneStops || [])]) ids.add(item.stopId);
+    }
+    requireOk(ids.size <= MAX_REFS, "ROUTE_SYNC_LIMIT");
+    requireOk(plain(payload.generations) && Object.keys(payload.generations).length === ids.size);
+    for (const ref of ids) requireOk(id(ref) && Object.hasOwn(payload.generations, ref) &&
+        positive(payload.generations[ref]), "ROUTE_SYNC_REFERENCE_INVALID");
+    return payload;
+}
+function validateRecord(record) {
+    jsonData(record);
+    exact(record, ["schemaVersion","workspaceId","subject","epoch","addressEpoch","revision","payload","lastOperation"]);
+    requireOk(record.schemaVersion === 1 && id(record.workspaceId) && id(record.subject) &&
+        uuid(record.epoch) && uuid(record.addressEpoch) && revision(record.revision));
+    validatePayload(record.payload);
+    if (record.revision === 0) {
+        requireOk(record.lastOperation === null && record.payload.history.activePlan === null &&
+            record.payload.history.pending === null);
+    } else {
+        const last = record.lastOperation;
+        exact(last, ["id","deviceId","digest"]);
+        requireOk(operationId(last.id, record.revision - 1) && uuid(last.deviceId) &&
+            typeof last.digest === "string" && HASH.test(last.digest));
+    }
+    return record;
+}
+// Creation is not a migration or a grant. The future owner-reviewed
+// provisioning path must never overwrite an existing record.
+function createRecord({ workspaceId, subject, addressEpoch, epoch = randomUUID() }) {
+    return validateRecord({schemaVersion:1, workspaceId, subject, epoch, addressEpoch, revision:0,
+        payload:{history:JSON.parse(JSON.stringify(routes.normalizeRouteHistory(null))), generations:{}},
+        lastOperation:null});
+}
+function prepareRouteUpdate(record, operation, context) {
+    validateRecord(record);
+    const {workspaceId, subject, deviceId, environment, role, sharedRecord, authorize} = context || {};
+    requireOk(environment === "candidate" && role === "owner" &&
+        workspaceId === record.workspaceId && subject === record.subject && uuid(deviceId) &&
+        typeof authorize === "function" && authorize({action:"routeWrite",workspaceId,subject,deviceId}) === true,
+        "ROUTE_SYNC_ACCESS_DENIED");
+    // The adapter must supply an authoritative, server-verified address
+    // record, not a device snapshot or client-supplied generation map.
+    shared.validateRecord(sharedRecord);
+    requireOk(sharedRecord.workspaceId === workspaceId && sharedRecord.ownerPrivate.subject === subject &&
+        sharedRecord.epoch === record.addressEpoch, "ROUTE_SYNC_ADDRESS_SCOPE");
+    const raw = jsonData(operation);
+    exact(operation, ["schemaVersion","epoch","baseRevision","operationId","payload"]);
+    requireOk(operation.schemaVersion === 1 && uuid(operation.epoch) && revision(operation.baseRevision) &&
+        operationId(operation.operationId, operation.baseRevision));
+    requireOk(operation.epoch === record.epoch, "ROUTE_SYNC_EPOCH_CONFLICT");
+    const payload = validatePayload(operation.payload);
+    const digest = hash(JSON.stringify([deviceId, raw]));
+    const last = record.lastOperation;
+    if (last?.id === operation.operationId) {
+        requireOk(last.deviceId === deviceId && last.digest === digest, "ROUTE_SYNC_OPERATION_CONFLICT");
+        return {record:copy(record),receipt:{operationId:last.id,revision:record.revision,outcome:"replay"},
+            expectedRevision:record.revision,addressRevision:sharedRecord.revision,writeRequired:false};
+    }
+    requireOk(operation.baseRevision === record.revision, "ROUTE_SYNC_STALE");
+    for (const [ref, generation] of Object.entries(payload.generations)) {
+        requireOk(Object.hasOwn(sharedRecord.stops, ref) && sharedRecord.stops[ref].generation === generation,
+            "ROUTE_SYNC_REFERENCE_CONFLICT");
+    }
+    const common = {expectedRevision:record.revision,addressRevision:sharedRecord.revision};
+    if (equal(payload, record.payload)) return {record:copy(record),
+        receipt:{operationId:operation.operationId,revision:record.revision,outcome:"unchanged"},...common,writeRequired:false};
+    requireOk(positive(record.revision + 1), "ROUTE_SYNC_LIMIT");
+    const next = validateRecord({...copy(record),revision:record.revision+1,payload:copy(payload),
+        lastOperation:{id:operation.operationId,deviceId,digest}});
+    return {record:next,receipt:{operationId:operation.operationId,revision:next.revision,outcome:"prepared"},
+        ...common,writeRequired:true};
+}
+
+module.exports = Object.freeze({MAX_BYTES, RouteSyncError, createRecord, validateRecord, validatePayload, prepareRouteUpdate});
