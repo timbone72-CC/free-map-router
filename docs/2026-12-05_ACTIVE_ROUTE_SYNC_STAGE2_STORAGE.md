@@ -1,0 +1,112 @@
+# Active route synchronization — Stage 2A storage and coordination
+
+Level 3; baseline b3a58b4de03eb5d3c0918b8a2504b08de3b797ad
+(merged Stage 1). Operator authorized this implementation batch. Explicit
+pre-merge approval pending; live resource provisioning is not authorized
+by this change. The shared-data policy still keeps routes local until
+the full activation contract is approved and verified.
+
+## Storage decision
+
+Use a distinct owner-private app-owned Drive JSON record named
+Field Route Navigator Active Route.json in the isolated candidate folder.
+Keep the existing six resource IDs and shared address record unchanged.
+The existing Firestore database continues to hold coordination metadata
+only. No extra database, Cloud Run service, polling job, OAuth scope,
+business payload in Firestore or independent route-history archive.
+The rolling backup remains on its existing separate pinned file and
+reservation. Manual local and cloud backup/restore remain independent
+and available even when route sync is blocked. No automatic write to
+the backup is permitted.
+
+Reuse the established pinned, unique-file transport with a strict route
+parser and the Stage 1 1 MiB limit. Reject collisions with any of the seven
+existing files, folder or legacy workbook location. This is a proposed
+storage target; no file has been created or registered.
+
+## Cooperative atomic-write protection
+
+Actual candidate shared-address and manual-library writers serialize on
+the workspace manualWork reservation via fmr-shared-library-guard.js.
+Use that same underlying Firestore CAS row, not a new route-only lock.
+Verify the server-owned scope, resource pins, authorization, observed
+base and exact replacement intent; read both route and shared address
+records; prepare against the existing route engine's epoch/revision and
+address generations. Acquire the row conditionally against the observed
+version. Under the reservation, re-read and compare BOTH provider
+versions and SHA-256 contents, revalidate all referenced generations and
+authorization, then send at most one pinned route PATCH. Verify exact
+target bytes and strictly advanced provider version, re-read the shared
+address record, and release only this reservation. An exact no-op or
+replay performs no PATCH; verify current references and stable idle row.
+Reads expose owner-only route data without last-operation metadata and
+fail if a reservation changes or a referenced generation no longer exists.
+
+A lost response permits one pinned read-only confirmation, not a repeated
+PATCH. Unconfirmed outcomes retain the durable shared reservation.
+Only a private trusted recovery action, after independently confirmed
+writer quiescence, can release it against the exact target or original
+version and digest. No timer takeover, blind repair, unrelated lock
+release, or automatic retry after an ambiguous dispatch. Recheck
+authorization before disclosing a receipt. An unconfirmed route save may
+temporarily block shared-address/library writes as well; it must not
+block the independently governed manual backup.
+
+This is serialized atomicity among cooperating writers, not a distributed
+transaction across arbitrary external Drive clients. Before activation,
+prove every authorized writer uses the same workspace reservation, pin
+the private route file in server-owned resource claims, verify owner-only
+permissions and exclusive writer isolation. Prevent out-of-band writers.
+Stage 2A does not implement an HTTP endpoint, actual session/grant
+binding, signed observed-route proof or replacement-intent verifier.
+The injected trusted decision is an adapter contract, not authentication.
+No activation on the basis of caller-provided booleans.
+
+## Remaining required Stage 2B and later work
+
+Implement the reviewed create-only private provisioning and exact
+resource claim, fresh licensed-device/session/grant checks, protected
+observed-base and replacement intent, and integration with actual
+shared-address removal protection. The current address writer can still
+delete an address referenced by a dormant route; this adapter refuses
+to read/save stale referenced generations, but does not prevent that
+deletion. Do not enable the service before the deletion guard and
+recovery path are proven under the same lock. Verify actual owner/device
+claims and deployment configuration before any provisioning. Initial
+device choice, protected local remap, offline durable queue, gig/planning
+projection, timing and backup-restore interaction remain subsequent
+activation gates. No automatic whole-app restore, workbook submission,
+or backup mutation. No workbook/router integration impact in this batch.
+
+## PCL review
+
+Current catalog main remains 4f4ea62969ba18cc0045791f94bad3c337e92f16
+with 23 approved entries. No approved component supplies concurrent
+Drive/Firestore storage or transaction coordination. PCL-0016–0019
+are bounded backup diagnostics and additive review; PCL-0017's Node
+byte-integrity comparison is compatible but does not replace the existing
+transport, provider version checks, or authoritative digest ownership.
+Avoid duplicate runtime integrity code/dependencies. Reuse existing
+FRN transport, actual shared-library reservation, Firestore CAS and
+Stage 1 engine. Use PCL-0022 v0.1.0 externally for complete base/staged
+Git tree comparison of the four intended paths, with pinned SHA-256
+ad3ec3d4157062e9359b2a47df96b4659f90e5652ce824f843a5728f28dbe1de
+and test SHA-256
+cad6cd8c8d089cdc9d8ea8270f758b340046b96161ca8d870d75733e4ce4b669.
+Component tests 6/6 passed on the identical approved revision in Stage 1.
+PCL-0020/21/23 remain diagnostic only; no change to trusted verifier or
+branch protection. No new PCL admission; evaluate the reusable pieces
+after independent verification and generalization.
+
+## Verification and rollback
+
+Nine focused tests use actual route producer/completion, shared writer
+and shared-library guard with simulated provider and reservation,
+including both contention directions, address and route drift, stale
+clear, authorization, duplicate resource, lost reply, quiescent recovery,
+actual Firestore reservation request shape and deleted-generation read
+rejection. Assert independent backup bytes unchanged and no backup
+writes. Existing transport coverage and final complete exact-head CI
+plus independent feature preservation are required before merge.
+No live data or cloud resources modified in tests. Rollback: revert the
+four changed files; no live storage or route migration to undo.
