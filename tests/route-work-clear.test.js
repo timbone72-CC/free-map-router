@@ -224,3 +224,29 @@ test("selected stop removal preserves unrelated route work, pending route, and r
     assert.ok(after.activePlan.workItems.every(w=>w.stopId!=="ade"));
     assert.ok(after.activePlan.workItems.some(w=>w.workItemId==="ADE-2"));
 });
+
+test("confirmed entire plan clear persists removal of every Day and completion reference",()=>{
+    const {clearEntireLocalPlan}=require("../route-work-clear.js");
+    const history=require("../route-history.js"), days=require("../route-plan-days.js");
+    const valid=new Set(["a","b"]), timestamp="2026-12-05T12:00:00.000Z";
+    const ctx={routeDate:"2026-12-05",departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"};
+    const original=history.normalizeRouteHistory({version:6,dayContext:ctx,google:{routeIds:["a","b"],sourceUpdatedAt:timestamp,orderIdsByStopId:{a:["ORDER-A"],b:["ORDER-B"]}},basic:{routeIds:["b","a"],sourceUpdatedAt:timestamp,orderIdsByStopId:{a:["ORDER-A"],b:["ORDER-B"]}}},valid);
+    const multi=days.planFromAssignments({plan:original.activePlan,dayContexts:days.buildDayContexts(ctx,2),assignmentByStopId:{a:"2026-12-05",b:"2026-12-06"},activeRouteDate:"2026-12-05",replaceIdentity:true,identitySeed:"clear-regression",now:timestamp});
+    const record=history.completeActivePlanStop(history.normalizeRouteHistory({version:7,activePlan:multi,pending:null},valid),"a",valid,"2026-12-05T12:30:00.000Z");
+    assert.equal(record.activePlan.days[0].completedWorkItems[0].workItemId,"ORDER-A");
+    assert.equal(record.activePlan.days.length,2);
+    assert.ok(record.activePlan.days[1].google.routeIds.includes("b"));
+    const data=new Map(),storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,String(v))};
+    history.writeRouteHistory(storage,record,valid);
+    history.writeRouteHistory(storage,clearEntireLocalPlan(record,valid),valid);
+    const persisted=history.readRouteHistory(storage,valid);
+    assert.equal(persisted.activePlan.days.length,1);
+    assert.deepEqual(persisted.activePlan.workItems,[]);
+    assert.deepEqual(persisted.activePlan.standaloneStops,[]);
+    assert.deepEqual(persisted.google.routeIds,[]);
+    assert.deepEqual(persisted.basic.routeIds,[]);
+    assert.equal(persisted.pending,null);
+    assert.equal(persisted.activePlan.days.some(day=>day.completedWorkItems?.length||day.completedStandaloneStops?.length),false);
+    assert.equal(history.workbookRouteRelation(persisted,timestamp),"same");
+    assert.equal(history.workbookRouteRelation(persisted,"2026-12-05T13:00:00.000Z"),"newer");
+});
