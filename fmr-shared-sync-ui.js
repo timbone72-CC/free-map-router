@@ -243,7 +243,13 @@
             writeStops:()=>false,writeHome:()=>false,writePreference:()=>false,canProject:()=>false,canRemove:()=>false};
         const controller=buildController(root,scope,local,()=>{});
         return async (stops,home,referencedIds,provenance=null)=>{
-            try{return await controller.verifyRouteRestore(stops,home,referencedIds,provenance);}
+            try{return await controller.verifyRouteRestore(stops,home,referencedIds,provenance,
+                typeof root.confirm==="function" ? entries=>root.confirm(
+                    "This older backup cannot prove the original identity of these re-added addresses:\n\n"+
+                    entries.map(e=>e.address+" (current generation "+e.generation+")").join("\n")+
+                    "\n\nUse the currently verified saved addresses for this route only? "+
+                    "No saved address will be created, deleted or changed. The shared backup stays unchanged. Timing must be recalculated."
+                ) : null);}
             catch(error){
                 const descriptions={
                     SYNC_BASELINE_REQUIRED:"This device's shared identity baseline needs review.",
@@ -254,6 +260,8 @@
                     SYNC_RESTORE_IDENTITY:"A saved route address is missing, ambiguous or changed identity.",
                     SYNC_RESTORE_DELETED:"A route address has been deleted, re-added or lacks a verified shared identity.",
                     SYNC_RESTORE_PENDING_ADDRESS:"A pending shared operation overlaps a route address.",
+                    SYNC_RESTORE_REVIEW_CANCELLED:"Reviewed recovery was cancelled.",
+                    SYNC_RESTORE_REVIEW_CHANGED:"Shared or local data changed during recovery review.",
                     SHARED_RECOVERY_REQUIRED:"A previous shared-data save needs server verification.",
                     SHARED_RECORD_CHANGED:"Shared data changed during verification. Review again.",
                     SYNC_STORAGE_INVALID:"The pending address queue needs review."

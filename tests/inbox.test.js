@@ -78,6 +78,21 @@ test("inbox status shows export time, source, job count, and import result", () 
     );
 });
 
+test("latest inbox exact address reuses the existing local stop ID without proving shared generation", () => {
+    const existing = [{ id: "legacy-local", address: "21 Synthetic Ave, Test, OK 00000", source: "GIS" }];
+    const inbox = parseAddressInbox(JSON.stringify({
+        app: "free-map-router",
+        inboxVersion: 1,
+        source: "InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt: "2026-12-06T05:44:30.000Z",
+        addresses: [{ address: existing[0].address, source: "GIS", orderIds: ["ORDER-21"] }],
+    }));
+    const result = applyAddressInbox(existing, inbox);
+    assert.deepEqual(result.routeIds, ["legacy-local"]);
+    assert.deepEqual(result.orderIdsByStopId, { "legacy-local": ["ORDER-21"] });
+    assert.equal(result.stops.length, 1);
+});
+
 test("empty inbox status is explicit without inventing an export time", () => {
     const inbox = parseAddressInbox(
         JSON.stringify({
