@@ -235,7 +235,9 @@ test("business-authenticated inbox keeps the protected import path", () => {
         app,
         /applyWorkbookInboxFromBackend[\s\S]*syncWorkbookInboxFrom/,
     );
-    assert.match(app, /applyAddressInbox\(jobs, inbox\)/);
+    assert.match(app, /let expectedJobs = jobs;\s*let imported = applyAddressInbox\(expectedJobs, inbox\)/);
+    assert.match(app, /expectedJobs = jobs;\s*imported = applyAddressInbox\(expectedJobs, inbox\)/);
+    assert.match(app, /await saveSharedStopList\(imported\.stops, expectedJobs, \{resumeAfter:false\}\)/);
     assert.match(app, /stageWorkbookRoute\([\s\S]*imported\.routeIds/);
     assert.match(app, /New Route Available/);
     assert.match(app, /startPendingRoute/);
