@@ -24,6 +24,12 @@
     const flatten=g=>({...g.identity,...g.pin,label:g.label,source:g.source,notes:g.notes});
     const remoteGroups=s=>Object.fromEntries(FIELDS.map(f=>[f,s[f].value]));
     function keys(s){return [s.address,...(s.addressAliases||[])].map(contract.addressKey);}
+    // Corrections retain every old key. A route may use an earlier spelling,
+    // but never a partially overlapping or unrelated identity.
+    function routeIdentityMatches(source,dest){
+        const known=new Set(keys(dest));
+        return keys(source).every(key=>key&&known.has(key));
+    }
     function validateSnapshot(snapshot,scope){
         const {record:r,proofs:p}=snapshot??{};
         requireOk(exact(snapshot,["record","proofs"])&&r?.schemaVersion===1&&r.workspaceId===scope.workspaceId&&
@@ -433,7 +439,7 @@
         // Verify only referenced route/gig identities against the current
         // authorized snapshot. Never project, dispatch, clear or rebase the
         // permanent-data queue during the exclusive route restore.
-        async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id)){
+        async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id),provenance=null){
             return serial(async()=>{
                 const state=await baseline(),pending=await queue.inspect();
                 requireOk(isConnected(),"SYNC_RESTORE_OFFLINE");
@@ -447,6 +453,23 @@
                     referencedIds.every(k=>Object.hasOwn(source,k)),"SYNC_RESTORE_IDENTITY");
                 const currentHome=local.readHome();
                 requireOk(currentHome&&record.ownerPrivate.home.value,"SYNC_RESTORE_HOME");
+                let proven = null;
+                if (provenance !== null && provenance !== undefined) {
+                    requireOk(provenance && typeof provenance === "object" && !Array.isArray(provenance) &&
+                        Object.keys(provenance).length === 2 && typeof provenance.workspaceEpoch === "string" &&
+                        uuid(provenance.workspaceEpoch) && Array.isArray(provenance.references),
+                        "SYNC_RESTORE_IDENTITY");
+                    requireOk(provenance.workspaceEpoch===record.epoch&&provenance.references.length===referencedIds.length,
+                        "SYNC_RESTORE_DELETED");
+                    proven = new Map();
+                    for (const ref of provenance.references) {
+                        requireOk(ref&&typeof ref === "object"&&!Array.isArray(ref)&&Object.keys(ref).length===3&&
+                            id(ref.localId)&&id(ref.serverId)&&Number.isSafeInteger(ref.generation)&&ref.generation>0&&
+                            !proven.has(ref.localId),"SYNC_RESTORE_IDENTITY");
+                        proven.set(ref.localId,ref);
+                    }
+                    requireOk(referencedIds.every(id=>proven.has(id)),"SYNC_RESTORE_IDENTITY");
+                }
                 let invalidateTiming=!equal(homeValue(home),homeValue(currentHome))||
                     !equal(homeValue(currentHome),record.ownerPrivate.home.value)||
                     local.readPreference()!==state.applied.homeByEnabled||
@@ -454,14 +477,22 @@
                 const remap=Object.create(null),used=new Set();
                 for(const k of referencedIds){
                     const stop=source[k],identity=groups(stop).identity;
-                    const candidates=Object.values(current).filter(s=>equal(groups(s).identity,identity));
-                    requireOk(candidates.length===1,"SYNC_RESTORE_IDENTITY");
+                    const candidates=Object.values(current).filter(s=>keys(s).some(key=>keys(stop).includes(key)));
+                    requireOk(candidates.length===1&&routeIdentityMatches(stop,candidates[0]),"SYNC_RESTORE_IDENTITY");
                     const dest=candidates[0],sid=state.mapping[dest.id],prior=old.stops[sid],server=record.stops[sid];
-                    requireOk(!used.has(dest.id)&&prior&&server&&prior.generation===1&&server.generation===1&&
-                        !Object.values(record.tombstones).some(t=>t.addressKeys.some(key=>keys(stop).includes(key)))&&
-                        !Object.values(old.tombstones).some(t=>t.addressKeys.some(key=>keys(stop).includes(key))),
+                    const ref=proven?.get(k);
+                    const tombstoneOverlaps=(snapshot,serverId,stop)=>(
+                        Object.values(snapshot.tombstones).some(t=>
+                            (!ref||t.id!==serverId||t.generation>=ref.generation)&&
+                            t.addressKeys.some(key=>keys(stop).includes(key)))
+                    );
+                    requireOk(!used.has(dest.id)&&prior&&server&&
+                        (ref ? ref.serverId===sid&&ref.generation===prior.generation&&server.generation===ref.generation :
+                            prior.generation===1&&server.generation===1)&&
+                        !tombstoneOverlaps(record,sid,stop)&&!tombstoneOverlaps(old,sid,stop),
                         "SYNC_RESTORE_DELETED");
-                    requireOk(equal(prior.identity.value,identity)&&equal(server.identity.value,identity)&&
+                    const currentIdentity=groups(dest).identity;
+                    requireOk(equal(prior.identity.value,currentIdentity)&&equal(server.identity.value,currentIdentity)&&
                         server.identity.revision>=prior.identity.revision&&
                         Object.values(record.stops).filter(s=>keys(flatten(remoteGroups(s))).some(key=>keys(stop).includes(key))).length===1,
                         "SYNC_RESTORE_IDENTITY");
@@ -471,14 +502,41 @@
                         keys(c.identity).some(key=>keys(stop).includes(key))))),"SYNC_RESTORE_PENDING_ADDRESS");
                     if(state.journal){
                         const j=state.journal,target=j.target?.stops?.[dest.id];
-                        requireOk(target&&j.mapping?.[dest.id]===sid&&equal(groups(target).identity,identity)&&
-                            j.snapshot?.record?.stops?.[sid]?.generation===1,"SYNC_RESTORE_PENDING_ADDRESS");
+                        requireOk(target&&j.mapping?.[dest.id]===sid&&equal(groups(target).identity,currentIdentity)&&
+                            j.snapshot?.record?.stops?.[sid]?.generation===server.generation,"SYNC_RESTORE_PENDING_ADDRESS");
                     }
-                    invalidateTiming ||= !equal(groups(dest).pin,server.pin.value);
+                    invalidateTiming ||= !equal(identity,currentIdentity)||!equal(groups(dest).pin,server.pin.value);
                     used.add(dest.id);remap[k]=dest.id;
                 }
                 authorized();
                 return {remap,invalidateTiming};
+            });
+        }
+        // Capture provenance from the authorized shared snapshot at backup
+        // creation. Local IDs are deliberately retained as the route file's
+        // keys; the server ID and generation make their meaning portable.
+        async function captureRouteIdentity(stops,routes,gigs=[]){
+            return serial(async()=>{
+                const state=await baseline();
+                requireOk(isConnected(),"SYNC_RESTORE_OFFLINE");
+                const fresh=validateSnapshot(await request("sharedSync"),scope);
+                authorized();checkProgress(state.snapshot,fresh);
+                const ids=new Set(),add=s=>{for(const id of s?.routeIds||[])ids.add(id);};
+                const plan=routes?.activePlan;add(routes?.pending);
+                for(const item of [...(plan?.workItems||[]),...(plan?.standaloneStops||[]),...gigs])if(item?.stopId)ids.add(item.stopId);
+                for(const day of plan?.days||[]){add(day.google);add(day.basic);
+                    for(const item of [...(day.completedWorkItems||[]),...(day.completedStandaloneStops||[])])if(item?.stopId)ids.add(item.stopId);}
+                const local=byId(stops),references=[];
+                for(const localId of ids){
+                    const stop=local[localId],serverId=state.mapping[localId],server=fresh.record.stops[serverId];
+                    requireOk(stop&&serverId&&server&&state.snapshot.record.stops[serverId]&&
+                        state.snapshot.record.stops[serverId].generation===server.generation&&
+                        equal(groups(stop).identity,server.identity.value),"SYNC_RESTORE_IDENTITY");
+                    requireOk(!Object.values(fresh.record.tombstones).some(t=>t.id===serverId&&t.generation>=server.generation),"SYNC_RESTORE_DELETED");
+                    references.push({localId,serverId,generation:server.generation});
+                }
+                references.sort((a,b)=>a.localId.localeCompare(b.localId));
+                return {workspaceEpoch:fresh.record.epoch,references};
             });
         }
         function saveHome(next,expected){
@@ -773,7 +831,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

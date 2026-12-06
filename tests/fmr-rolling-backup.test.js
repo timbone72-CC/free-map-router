@@ -2,7 +2,7 @@
 const test=require("node:test");
 const assert=require("node:assert/strict");
 const {createRollingBackupCoordinator,createFirestoreRollingBackupStore,parseWritable}=require("../fmr-rolling-backup.js");
-const {createBackup}=require("../backup.js");
+const {createBackup,routeReferenceIds}=require("../backup.js");
 const {normalizeStopList,normalizeHome}=require("../contract.js");
 const history=require("../route-history.js");
 const days=require("../route-plan-days.js");
@@ -79,6 +79,20 @@ test("rolling backup adopts existing file only under confirmed quiescence, then 
     assert.equal((await b.read(token)).deviceLabel,"Laptop");
     assert.equal(f.writes(),1);
 });
+test("clearing a rolling backup keeps only identity references for remaining current work",async()=>{
+    const original=backup();
+    const ids=routeReferenceIds(original.routes,original.gigs);
+    original.routeIdentity={workspaceEpoch:op(123),references:[...ids].sort().map(localId=>({localId,serverId:"server-"+localId,generation:2}))};
+    const f=fixture(original),a=f.create();
+    await a.initialize(token,{confirmedQuiescent:true});
+    await a.clear(token,clear(1,1,original));
+    const current=f.contents();
+    const remaining=routeReferenceIds(current.routes,current.gigs);
+    assert.deepEqual(current.routeIdentity.references.map(ref=>ref.localId),[...remaining].sort());
+    assert.equal(f.writes(),1);
+    assert.equal(f.row().state.revision,2);
+});
+
 test("matching clear modifies only the selected route, keeps other days, pending work and permanent records",async()=>{
     const f=fixture(),a=f.create();
     await a.initialize(token,{confirmedQuiescent:true});

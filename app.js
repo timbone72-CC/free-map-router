@@ -5473,6 +5473,9 @@ if (globalThis.FMRStartup) {
             storage: localStorage, sessionStorage: globalThis.sessionStorage,
             connection: () => globalThis.FMRRollingBackupConnection,
             capture: () => createBackup({ home, stops: jobs, routeIds, routes: routeHistory }),
+            captureRouteIdentity: sharedAddressController
+                ? record => sharedAddressController.captureRouteIdentity(record.stops, record.routes, record.gigs)
+                : null,
             clearLocal: slot => {
                 if (slot !== activeRouteSlot) return false;
                 clearLocalRouteSelection();

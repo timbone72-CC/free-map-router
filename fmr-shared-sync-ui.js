@@ -243,8 +243,8 @@
             readPreference:()=>storage.getItem("fmr_home_by_enabled")!=="false",
             writeStops:()=>false,writeHome:()=>false,writePreference:()=>false,canProject:()=>false,canRemove:()=>false};
         const controller=buildController(root,scope,local,()=>{});
-        return async (stops,home,referencedIds)=>{
-            try{return await controller.verifyRouteRestore(stops,home,referencedIds);}
+        return async (stops,home,referencedIds,provenance=null)=>{
+            try{return await controller.verifyRouteRestore(stops,home,referencedIds,provenance);}
             catch(error){
                 const descriptions={
                     SYNC_BASELINE_REQUIRED:"This device's shared identity baseline needs review.",
