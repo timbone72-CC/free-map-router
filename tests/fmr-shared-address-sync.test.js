@@ -7,6 +7,7 @@ const contract=require("../contract.js");
 const {createRecord,applyOperation}=require("../fmr-shared-sync.js");
 const {createSharedSyncProof}=require("../fmr-shared-sync-proof.js");
 const {createController}=require("../fmr-shared-address-sync.js");
+const routeHistory=require("../route-history.js");
 const scope={environment:"candidate",workspaceId:"first",subject:"owner",deviceId:randomUUID()};
 const proof=createSharedSyncProof({workspaceId:scope.workspaceId,subject:scope.subject,fileId:"file",key:"a".repeat(64),allowRemoval:true});
 const stop=(id,address,extra={})=>contract.normalizeStop({id,address,...extra});
@@ -1224,6 +1225,19 @@ test("cloud route verifier maps only referenced identities across devices and ig
     assert.deepEqual(await c.inspect(),queued);
     assert.equal(f.local.readStops().find(s=>s.id===b.id).notes,"pending unrelated");
 });
+test("legacy route restore accepts verified correction history without accepting unrelated aliases",async()=>{
+    const f=fixture(),a=stop("local-a","1 Corrected St",{addressAliases:["1 Old St","1 Prior St"]}),sid=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid});
+    const home=contract.normalizeHome({address:"Home"});await c.saveHome(home,null);await c.resume();
+    const other=await f.otherDevice({[a.id]:sid}),before=other.local.readStops();
+    const source=stop("source-a","1 Old St",{addressAliases:["1 Prior St"]});
+    const result=await other.controller.verifyRouteRestore([source],home,[source.id]);
+    assert.deepEqual({...result.remap},{[source.id]:"other-local-a"});
+    assert.equal(result.invalidateTiming,true);
+    await assert.rejects(other.controller.verifyRouteRestore([stop(source.id,source.address,{addressAliases:["Unrelated address"]})],home,[source.id]),{code:"SYNC_RESTORE_IDENTITY"});
+    assert.deepEqual(other.local.readStops(),before);assert.equal(other.calls.length,0);
+});
+
 test("cloud route verifier refuses referenced pending changes, deleted and re-added identities",async()=>{
     const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
     await c.initialize(f.snapshot(),{"local-a":server});
@@ -1240,11 +1254,37 @@ test("cloud route verifier refuses referenced pending changes, deleted and re-ad
     await assert.rejects(c.verifyRouteRestore([a],home),{code:"SYNC_RESTORE_DELETED"});
 });
 
+test("captured generation-2 provenance restores workbook and manual route work across devices",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    await c.deleteStop(a);await c.resume();
+    await c.readdStop(stop("readded-a",a.address));await c.resume();
+    assert.equal(f.record().stops[server].generation,2);
+    const readded=f.local.readStops()[0];
+    const history=routeHistory.replaceRoute(routeHistory.normalizeRouteHistory(null),"google",[readded.id],new Set([readded.id]));
+    const provenance=await c.captureRouteIdentity([readded],history,[]);
+    const other=await f.otherDevice({[readded.id]:server});
+    const home=contract.normalizeHome({address:"Home"});
+    await other.controller.saveHome(home,null);await other.controller.resume();
+    const source=stop(readded.id,a.address);
+    const result=await other.controller.verifyRouteRestore([source],home,[readded.id],provenance);
+    assert.equal(result.remap[readded.id],"other-"+readded.id);
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[readded.id],{
+        ...provenance, references:[{...provenance.references[0],generation:1}],
+    }),{code:"SYNC_RESTORE_DELETED"});
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[readded.id],{
+        ...provenance, references:[],
+    }),{code:"SYNC_RESTORE_DELETED"});
+    await assert.rejects(other.controller.verifyRouteRestore([source],home,[readded.id],{
+        ...provenance, references:[{...provenance.references[0],serverId:"forged-server"}],
+    }),{code:"SYNC_RESTORE_DELETED"});
+});
+
 test("actual shared restore startup applies both routes despite unrelated pending and newer shared data",async()=>{
     const recovery=require("../fmr-device-recovery.js"),rolling=require("../fmr-rolling-backup-ui.js"),
         history=require("../route-history.js"),backup=require("../backup.js"),ui=require("../fmr-shared-sync-ui.js"),
         startup=require("../fmr-startup.js"),{createHash}=require("node:crypto");
-    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St"),d=stop("local-d","4 Example St");
+    const f=fixture(),a=stop("local-a","1 Example St",{addressAliases:["1 Former St"]}),b=stop("local-b","2 Example St"),d=stop("local-d","4 Example St");
     const mapping=f.seedMany([a,b,d]),c=f.controller();await c.initialize(f.snapshot(),mapping);
     const home=contract.normalizeHome({address:"Current Home"});
     await c.saveHome(home,null);await c.resume();
@@ -1256,7 +1296,7 @@ test("actual shared restore startup applies both routes despite unrelated pendin
     contract.writeStops(storage,f.local.readStops());contract.writeHome(storage,home);
     recovery.markSharedManaged(storage);storage.setItem("fmr_shared_sync_scope_v1",JSON.stringify(scope));storage.setItem("fmr_home_by_enabled","false");
     const originalStops=storage.getItem(contract.STOPS_STORAGE_KEY),originalHome=storage.getItem(contract.HOME_STORAGE_KEY);
-    const source=stop("source-a",a.address),unused=stop("unused-old","99 Old St");
+    const source=stop("source-a","1 Former St"),unused=stop("unused-old","99 Old St");
     const record=backup.createBackup({home:contract.normalizeHome({address:"Old Home"}),stops:[source,unused],gigs:[],planning:[],
         routes:history.normalizeRouteHistory({version:6,google:{routeIds:[source.id],orderIdsByStopId:{[source.id]:["ORDER-1"]}},basic:{routeIds:[source.id]}})});
     const contents=JSON.stringify(record,null,2),snapshot={contents,revision:3,deviceLabel:"Laptop",updatedAt:record.createdAt,

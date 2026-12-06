@@ -97,6 +97,48 @@
             };
         }
 
+        function routeReferenceIds(routes, gigs = []) {
+            const ids = new Set();
+            const add = snapshot => { for (const id of snapshot?.routeIds || []) ids.add(id); };
+            const plan = routes?.activePlan;
+            add(routes?.pending);
+            for (const item of [...(plan?.workItems || []), ...(plan?.standaloneStops || []), ...gigs]) {
+                if (item?.stopId) ids.add(item.stopId);
+            }
+            for (const day of plan?.days || []) {
+                add(day.google); add(day.basic);
+                for (const item of [...(day.completedWorkItems || []), ...(day.completedStandaloneStops || [])]) {
+                    if (item?.stopId) ids.add(item.stopId);
+                }
+            }
+            return ids;
+        }
+
+        function normalizeRouteIdentity(value, stops, routes, gigs) {
+            if (value === null || value === undefined) return null;
+            if (!value || typeof value !== "object" || Array.isArray(value) ||
+                Object.keys(value).length !== 2 || !Object.hasOwn(value, "workspaceEpoch") ||
+                !Object.hasOwn(value, "references") || typeof value.workspaceEpoch !== "string" ||
+                !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.workspaceEpoch) ||
+                !Array.isArray(value.references) || value.references.length > 5000) {
+                throw new Error("That Free Map Router backup has invalid route identity provenance.");
+            }
+            const stopIds = validStopIds(stops), routeIds = routeReferenceIds(routes, gigs), seen = new Set();
+            const references = value.references.map(ref => {
+                if (!ref || typeof ref !== "object" || Array.isArray(ref) || Object.keys(ref).length !== 3 ||
+                    !Object.hasOwn(ref, "localId") || !Object.hasOwn(ref, "serverId") || !Object.hasOwn(ref, "generation") ||
+                    typeof ref.localId !== "string" || !stopIds.has(ref.localId) || !routeIds.has(ref.localId) ||
+                    typeof ref.serverId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ref.serverId) ||
+                    !Number.isSafeInteger(ref.generation) || ref.generation < 1 || seen.has(ref.localId)) {
+                    throw new Error("That Free Map Router backup has invalid route identity provenance.");
+                }
+                seen.add(ref.localId);
+                return { localId: ref.localId, serverId: ref.serverId, generation: ref.generation };
+            }).sort((a, b) => a.localId.localeCompare(b.localId));
+            if (seen.size !== routeIds.size) throw new Error("That Free Map Router backup has incomplete route identity provenance.");
+            return { workspaceEpoch: value.workspaceEpoch, references };
+        }
+
         function createBackup({
             home,
             stops,
@@ -104,6 +146,7 @@
             planning,
             routeIds,
             routes,
+            routeIdentity = null,
         }) {
             const validIds = validStopIds(stops);
             const persistedRoutes = currentBrowserRoutes(validIds);
@@ -120,6 +163,8 @@
                 planning === undefined
                     ? currentBrowserPlanning()
                     : planning;
+            const normalizedGigs = normalizeGigList(backupGigs, { validStopIds: validIds });
+            const normalizedIdentity = normalizeRouteIdentity(routeIdentity, stops, normalizedRoutes, normalizedGigs);
 
             return {
                 app: "free-map-router",
@@ -127,10 +172,9 @@
                 createdAt: new Date().toISOString(),
                 home: home || null,
                 stops: Array.isArray(stops) ? stops : [],
-                gigs: normalizeGigList(backupGigs, {
-                    validStopIds: validIds,
-                }),
+                gigs: normalizedGigs,
                 planning: normalizePlanningList(backupPlanning),
+                routeIdentity: normalizedIdentity,
                 routeIds: normalizedRoutes.google?.routeIds.length
                     ? normalizedRoutes.google.routeIds
                     : normalizedRoutes.basic?.routeIds || [],
@@ -216,6 +260,9 @@
                 parsed.backupVersion === PLANNING_BACKUP_VERSION
                     ? normalizePlanningList(parsed.planning)
                     : [];
+            const routeIdentity = parsed.backupVersion >= BACKUP_VERSION
+                ? normalizeRouteIdentity(parsed.routeIdentity ?? null, parsed.stops, routes, gigs)
+                : null;
 
             parsedGigsForRestore = gigs.map((gig) => ({ ...gig }));
             parsedPlanningForRestore = planning.map((record) => ({
@@ -244,6 +291,7 @@
                     ? routes.google.routeIds
                     : routes.basic?.routeIds || [],
                 routes,
+                routeIdentity,
             };
         }
 
@@ -286,6 +334,7 @@
             BACKUP_VERSION,
             backupFilename,
             createBackup,
+            routeReferenceIds,
             parseBackup,
             takeParsedGigsForRestore,
             takeParsedGoogleScheduleForRestore,
