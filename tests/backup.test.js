@@ -121,6 +121,23 @@ test("backup preserves Google, Basic, and pending route snapshots", () => {
     });
 });
 
+test("repaired v5 binds route references to workspace epoch, server ID, and generation", () => {
+    const original = createBackup({
+        home: { address: "Home" },
+        stops: [{ id: "a", address: "A" }],
+        routes: { google: { routeIds: ["a"] }, basic: { routeIds: ["a"] } },
+        routeIdentity: {
+            workspaceEpoch: "11111111-1111-4111-8111-111111111111",
+            references: [{ localId: "a", serverId: "server-a", generation: 2 }],
+        },
+    });
+    assert.equal(original.backupVersion, 5);
+    assert.deepEqual(parseBackup(JSON.stringify(original)).routeIdentity, original.routeIdentity);
+    const forged = JSON.parse(JSON.stringify(original));
+    forged.routeIdentity.references[0].generation = 0;
+    assert.throws(() => parseBackup(JSON.stringify(forged)), /route identity provenance/);
+});
+
 test("legacy Current and Previous backup data migrates without losing either route", () => {
     const legacy = {
         app: "free-map-router",

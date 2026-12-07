@@ -2987,8 +2987,15 @@ function routeProjectionBusyReason() {
     return null;
 }
 function routeProjectionBusy() { return Boolean(routeProjectionBusyReason()); }
-function currentProtectedRouteIds(history) {
-    const protectedIds = new Set(routeIds);
+function homeDraftChanged() {
+    return Boolean(els.homeAddress &&
+        (els.homeAddress.value !== (home?.address || "") ||
+        homeDraftLatitude !== (home?.latitude ?? null) ||
+        homeDraftLongitude !== (home?.longitude ?? null) ||
+        homeDraftPinStatus !== (home?.pinStatus || "unverified")));
+}
+function currentProtectedRouteIds(history, activeIds=routeIds) {
+    const protectedIds = new Set(activeIds);
     for (const snapshot of [history.google, history.basic, history.pending]) {
         for (const id of snapshot?.routeIds || []) protectedIds.add(id);
     }
@@ -3042,7 +3049,15 @@ function clearEntireLocalRoutePlan() {
     if (!confirm("Clear the entire route plan on this device? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route ("+count+" referenced addresses). Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
     if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
         throw Error("The route changed during review. Review it again before clearing.");
-    routeHistory=writeRouteHistory(localStorage,globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,savedJobIds()),savedJobIds());
+    const validIds=savedJobIds();
+    const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
+    const saved=writeRouteHistory(localStorage,cleared,validIds);
+    const persisted=readRouteHistory(localStorage,validIds);
+    if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
+        JSON.stringify(saved)!==JSON.stringify(persisted) ||
+        currentProtectedRouteIds(persisted,[]).size)
+        throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
+    routeHistory=persisted;
     activeRouteSlot="google";
     routeIds=[];
     renderAll();
@@ -3052,7 +3067,7 @@ function clearEntireLocalRoutePlan() {
 els.clearEntireLocalPlan?.addEventListener("click",()=>{
     try {
         if(clearEntireLocalRoutePlan() && sharedAddressController)
-            void sharedAddressController.resume().catch(()=>{});
+            void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
     } catch(e) { alert(e.message); }
 });
 
@@ -3119,21 +3134,49 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         readStops: () => readStops(localStorage).stops,
         readHome: () => readHome(localStorage),
         writeStops(next) {
+            // Shared local intents and incoming journal projection use this
+            // same owner. Clear stale derived facts before any changed
+            // route location is persisted, including a corrected address.
+            const previous = new Map(readStops(localStorage).stops.map(s => [s.id,s]));
+            const changedLocations = next.filter(s => {
+                const old = previous.get(s.id);
+                return old && ["address","latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
+            }).map(s => s.id);
+            if (changedLocations.length) {
+                routeHistory = globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage, {stopIds:changedLocations});
+            }
             jobs = writeStops(localStorage, next);
             return true;
         },
         writeHome(next) {
+            const previous=readHome(localStorage);
+            if (["address","latitude","longitude","pinStatus","placeId"].some(k=>previous?.[k]!==next?.[k])) {
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{homeChanged:true});
+            }
             home = writeHome(localStorage, next);
+            if (JSON.stringify(readHome(localStorage))!==JSON.stringify(home))
+                throw Error("Shared Home could not be verified.");
+            // Keep the accepted draft aligned even if a later journal write
+            // fails and recovery must revisit the remaining fields.
+            renderHome();
+            renderRouteList();
             return true;
         },
         readPreference() {
             return globalThis.FMRWorkdayContext.readHomeByPreference(localStorage);
         },
         writePreference(value) {
-            globalThis.FMRWorkdayContext.writeHomeByPreference(localStorage, value);
+            if (typeof value!=="boolean") throw Error("Invalid Home By preference.");
+            const workday=globalThis.FMRWorkdayContext;
+            if (workday.readHomeByPreference(localStorage)!==value) {
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{preferenceChanged:true});
+            }
+            workday.writeHomeByPreference(localStorage, value);
+            workday.refreshHomeByPreference(document, localStorage);
+            renderRouteList();
             return true;
         },
-        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] }) {
+        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[], verifiedHomeChange=false, verifiedPreferenceChange=false }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
@@ -3153,8 +3196,13 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                     return false;
                 }
             }
-            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id));
-            const routeBlocked=affected.length || ((homeChanged || preferenceChanged) && protectedIds.size);
+            // Verified display-only edits do not change route targets or timing.
+            // Missing classification retains the existing conservative guard.
+            const displayOnly=new Set(metadataOnlyIds);
+            const pinOnly=new Set(verifiedPinOnlyIds);
+            const correctionOnly=new Set(verifiedCorrectionIds);
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id)&&!pinOnly.has(id)&&!correctionOnly.has(id));
+            const routeBlocked=affected.length || (((homeChanged&&!verifiedHomeChange) || (preferenceChanged&&!verifiedPreferenceChange)) && protectedIds.size);
             if (routeBlocked) {
                 const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
                 sharedProjectionBlock={
@@ -3164,11 +3212,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                 };
                 return false;
             }
-            if (homeChanged && els.homeAddress &&
-                (els.homeAddress.value !== (home?.address || "") ||
-                homeDraftLatitude !== (home?.latitude ?? null) ||
-                homeDraftLongitude !== (home?.longitude ?? null) ||
-                homeDraftPinStatus !== (home?.pinStatus || "unverified"))) {
+            if (homeChanged && homeDraftChanged()) {
                 sharedProjectionBlock={reason:"Finish the Home address edit before synchronizing.",addresses:[],canClearPlan:false};
                 return false;
             }
@@ -3180,22 +3224,23 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             const gigs = readGigs(localStorage);
             return !gigs.some(gig => gig.stopId === stop.id);
         },
-        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] }) {
+        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[] }) {
             if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);
             // Also refresh in-memory state after recovery of an already
             // committed local write; no route/history writes here.
             if (homeChanged) {
+                const draftChanged=homeDraftChanged();
                 home = readHome(localStorage);
-                renderHome();
+                if (!draftChanged) renderHome();
             }
             if (changedLocalIds.length) {
                 jobs = readStops(localStorage).stops;
                 globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
                 renderJobsList();
-                if(confirmedRemovedIds.length){
-                    renderRouteList();renderRouteChoice();renderNewRouteAvailable();
-                }
                 refreshAddressSuggestions();
+            }
+            if(homeChanged||preferenceChanged||confirmedRemovedIds.length||verifiedPinOnlyIds.length||verifiedCorrectionIds.length){
+                renderRouteList();renderRouteChoice();renderNewRouteAvailable();
             }
         },
     }),
@@ -3655,18 +3700,27 @@ async function syncWorkbookInboxFrom(
     if (driveInboxSyncPromise) return driveInboxSyncPromise;
 
     driveInboxSyncPromise = (async () => {
-        let inbox = parseAddressInbox(await loadInbox());
-        // A read-only inbox check must not hold the projection guard. Recover
-        // existing shared operations first; never stage workbook work against
-        // a blocked or unconfirmed shared baseline.
+        const rawInbox=await loadInbox();
+        let inbox = parseAddressInbox(rawInbox);
+        // Recover shared operations first. A known unrelated review may
+        // permit a strictly read-only, independently verified route stage.
+        let isolatedReview = false;
+        const review = () => {
+            if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                "Workbook route waiting for shared data review. Saved work kept.";
+            return "sync-review";
+        };
         if (sharedAddressController && inbox.addresses.length) {
             const preflight = await sharedAddressController.resume();
             const offline = globalThis.FMRRouteConnection?.isConnected?.() === false;
             if (!preflight || preflight.paused || preflight.status === "paused" ||
                 (!offline && (preflight.pending || preflight.count))) {
-                if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
-                    "Workbook route waiting for shared data review. Saved work kept.";
-                return "sync-review";
+                isolatedReview = !offline && ["FIELD_CONFLICT","SYNC_ROUTE_REVIEW"].includes(preflight?.code) &&
+                    typeof sharedAddressController.withVerifiedWorkbookReferences === "function" &&
+                    typeof routeProjectionBusyReason === "function" && !routeProjectionBusyReason() &&
+                    !(typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) &&
+                    !(typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count());
+                if (!isolatedReview) return review();
             }
         }
         const corrections = await loadPermanentAddressCorrections();
@@ -3720,6 +3774,96 @@ async function syncWorkbookInboxFrom(
 
         let expectedJobs = jobs;
         let imported = applyAddressInbox(expectedJobs, inbox);
+        if (isolatedReview) {
+            // Existing references can be staged read-only. A verified
+            // independent non-removal import may use the existing queue and
+            // receipt owner without resolving or discarding the rejected head.
+            const exactOrders=imported.routeIds.map(id=>imported.orderIdsByStopId[id]||[]);
+            const orderIds=exactOrders.flat();
+            if (inboxRelation !== "newer" ||
+                imported.routeIds.length === 0 || exactOrders.some(ids=>!ids.length) ||
+                new Set(orderIds).size!==orderIds.length) return review();
+            try {
+                // The ordinary backend refresh can pass an already loaded
+                // artifact. For this exceptional path, independently re-read
+                // the existing governed inbox; a cached/changed export is
+                // not sufficient evidence.
+                const connection=globalThis.FMRRouteConnection;
+                if(typeof connection?.request!=="function" ||
+                    JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                    return review();
+                const controller=sharedAddressController;
+                const rawRows=JSON.parse(rawInbox).addresses;
+                const evidenceIds=new Set();
+                if(allowDeletedReaddConfirmation){
+                    const stamp=v=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+                    for(const raw of rawRows){
+                        if(!Array.isArray(raw.orderIds)||!Array.isArray(raw.assignmentEvidence)||
+                            raw.assignmentEvidence.length!==raw.orderIds.length)continue;
+                        if(raw.assignmentEvidence.every((e,i)=>e&&e.orderId===raw.orderIds[i]&&
+                            stamp(e.importedAt)&&stamp(e.acceptedAt)&&Date.parse(e.importedAt)<=Date.parse(e.acceptedAt)&&
+                            Date.parse(e.acceptedAt)<=Date.parse(inbox.updatedAt)))
+                            for(const id of raw.orderIds)evidenceIds.add(id);
+                    }
+                }
+                const allowCurrentReadd=evidenceIds.size>0;
+                if(allowCurrentReadd&&typeof controller.readdWorkbookStop==="function"&&
+                    expectedJobs.every(s=>imported.stops.some(n=>n.id===s.id))){
+                    const originalIds=new Set(expectedJobs.map(s=>s.id));
+                    const returning=[];
+                    for(const stop of imported.stops){
+                        if(!originalIds.has(stop.id)&&await controller.wasDeleted(stop))returning.push(stop);
+                    }
+                    for(const stop of returning){
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox))||
+                            jobs!==expectedJobs||routeProjectionBusyReason()||
+                            (typeof pendingAddressDeletion!=="undefined"&&pendingAddressDeletion)||
+                            (typeof sharedCorrectionQueue!=="undefined"&&sharedCorrectionQueue?.count()))return review();
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,
+                            imported.orderIdsByStopId[stop.id],{independent:true}))return review();
+                        expectedJobs=jobs;
+                    }
+                    if(returning.length)imported=applyAddressInbox(expectedJobs,inbox);
+                }
+                const currentReaddIds=allowCurrentReadd?imported.routeIds.filter(id=>{
+                    const ids=imported.orderIdsByStopId[id]||[];
+                    return ids.length>0&&ids.every(orderId=>evidenceIds.has(orderId));
+                }):[];
+                const changed=JSON.stringify(imported.stops)!==JSON.stringify(expectedJobs);
+                const pending=typeof controller.inspect==="function"?await controller.inspect():[];
+                const needsWrite=changed||pending.length>1;
+                const commit=async verifiedStops=>{
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                            return review();
+                        if ((verifiedStops?JSON.stringify(jobs)!==JSON.stringify(verifiedStops):jobs!==expectedJobs) || routeProjectionBusyReason() ||
+                            (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) ||
+                            (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count()) ||
+                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt)!=="newer")
+                            return review();
+                        // Rebuild exact Order IDs against the acknowledged
+                        // local identities, including interrupted creates.
+                        const accepted=verifiedStops?applyAddressInbox(verifiedStops,inbox):imported;
+                        if(verifiedStops&&JSON.stringify(accepted.stops)!==JSON.stringify(verifiedStops))return review();
+                        const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
+                            localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
+                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null);
+                        if(staged.result!=="newer")return review();
+                        routeHistory=staged.history;
+                        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+                        // Pending availability only: do not render over a Home
+                        // draft or unrelated editor awaiting review.
+                        renderNewRouteAvailable();
+                        if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                            formatInboxImportStatus(inbox,accepted.importedCount)+" New Route Available. Existing routes kept; unrelated shared data still needs review.";
+                        return staged.result;
+                    };
+                if(needsWrite){
+                    if(typeof controller.withVerifiedWorkbookWrites!=="function")return review();
+                    return await controller.withVerifiedWorkbookWrites(expectedJobs,imported.stops,imported.routeIds,commit,{currentReaddIds});
+                }
+                return await controller.withVerifiedWorkbookReferences(expectedJobs,imported.routeIds,commit,{currentReaddIds});
+            } catch { return review(); }
+        }
         if (sharedAddressController) {
             const existingIds = new Set(expectedJobs.map(stop => stop.id));
             const proposedIds = new Set(imported.stops.map(stop => stop.id));
@@ -3743,23 +3887,46 @@ async function syncWorkbookInboxFrom(
                         return review("Previously deleted addresses require a new workbook export. Saved work kept.");
                     if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
                         return review("Returning deleted addresses need review. Connect and tap Check Workbook Route. Saved work kept.");
-                    if (!confirm("This new workbook route includes " + returning.length +
-                        " previously deleted address(es):\n\n" +
-                        returning.map(stop => stop.address).join("\n") +
+                    const controller=sharedAddressController;
+                    const connection=globalThis.FMRRouteConnection;
+                    const sameInbox=async()=>typeof connection?.request==="function"&&
+                        JSON.stringify(await connection.request("workbookInbox"))===JSON.stringify(JSON.parse(rawInbox));
+                    const fallback=[];
+                    const hasEvidence=JSON.parse(rawInbox).addresses.some(row=>Array.isArray(row.assignmentEvidence));
+                    for(const stop of returning){
+                        if(!hasEvidence||typeof controller.readdWorkbookStop!=="function"||
+                            !(imported.orderIdsByStopId[stop.id]||[]).length){
+                            fallback.push(stop);continue;
+                        }
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed. Check Workbook Route again.");
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,imported.orderIdsByStopId[stop.id])){
+                            fallback.push(stop);continue;
+                        }
+                        const result=await (controller.resumeAddresses?.()??controller.resume());
+                        if(!result||result.paused||result.status==="paused"||result.pending||result.count||
+                            !jobs.some(saved=>saved.addressKey===stop.addressKey))
+                            return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
+                    }
+                    if(fallback.length&&!confirm("This new workbook route includes "+fallback.length+
+                        " previously deleted address(es) without verified new-assignment evidence:\n\n"+
+                        fallback.map(stop=>stop.address).join("\n")+
                         "\n\nRestore these addresses to shared data and load the workbook route?"))
                         return review("Returning addresses were not restored. Saved work kept.");
-                    if (jobs !== expectedJobs)
-                        return review("Saved addresses changed during review. Check Workbook Route again.");
-                    // Re-add through the existing generation/receipt owner.
-                    // Keep the projection guard released until each receipt is applied.
-                    const controller = sharedAddressController;
-                    for (const stop of returning) {
+                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check Workbook Route again.");
+                    for(const stop of fallback){
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed during review. Check Workbook Route again.");
                         await controller.readdStop(stop);
-                        const result = await (controller.resumeAddresses?.() ?? controller.resume());
-                        if (!result || result.paused || result.status === "paused" || result.pending || result.count ||
-                            !jobs.some(saved => saved.addressKey === stop.addressKey))
+                        const result=await (controller.resumeAddresses?.()??controller.resume());
+                        if(!result||result.paused||result.status==="paused"||result.pending||result.count||
+                            !jobs.some(saved=>saved.addressKey===stop.addressKey))
                             return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
                     }
+                    if(!await sameInbox()||jobs!==expectedJobs)
+                        return review("Workbook export changed during import. Saved addresses kept; check Workbook Route again.");
                     // The receipt assigns a new local ID. Rebuild all exact
                     // workbook order/pay mappings against the acknowledged IDs.
                     expectedJobs = jobs;
@@ -5473,6 +5640,9 @@ if (globalThis.FMRStartup) {
             storage: localStorage, sessionStorage: globalThis.sessionStorage,
             connection: () => globalThis.FMRRollingBackupConnection,
             capture: () => createBackup({ home, stops: jobs, routeIds, routes: routeHistory }),
+            captureRouteIdentity: sharedAddressController
+                ? record => sharedAddressController.captureRouteIdentity(record.stops, record.routes, record.gigs)
+                : null,
             clearLocal: slot => {
                 if (slot !== activeRouteSlot) return false;
                 clearLocalRouteSelection();

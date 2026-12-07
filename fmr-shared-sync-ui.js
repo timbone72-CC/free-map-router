@@ -76,7 +76,7 @@
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume,resumeAfterImport,resumeAddresses:()=>controller.resume()}),corrections);
+            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:()=>controller.resume()}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
             async function reviewChanges(){
@@ -93,7 +93,7 @@
                                 button.disabled=true;
                                 try{
                                     if(!routePaused()||!controls.clearEntireLocalPlan())return;
-                                    details.replaceChildren();await resume();
+                                    details.replaceChildren();await resumeFresh();
                                     if(routePaused())await reviewChanges();
                                 }catch(e){addLine(doc,details,e?.message||"Plan could not be cleared. Saved work kept.");}
                                 finally{button.disabled=false;}
@@ -176,10 +176,9 @@
                 })().finally(()=>{running=null;runningPeriodic=false;});
                 return running;
             }
-            // A foreground sync may have observed the short import guard.
-            // Request one fresh pass after that run settles and the guard
-            // is released, instead of reusing its obsolete paused result.
-            async function resumeAfterImport(){
+            // After an import or confirmed plan clear, wait for an earlier
+            // pass to settle, then read current state in a fresh full pass.
+            async function resumeFresh(){
                 if(running)await running;
                 return resume();
             }
@@ -243,8 +242,14 @@
             readPreference:()=>storage.getItem("fmr_home_by_enabled")!=="false",
             writeStops:()=>false,writeHome:()=>false,writePreference:()=>false,canProject:()=>false,canRemove:()=>false};
         const controller=buildController(root,scope,local,()=>{});
-        return async (stops,home,referencedIds)=>{
-            try{return await controller.verifyRouteRestore(stops,home,referencedIds);}
+        return async (stops,home,referencedIds,provenance=null)=>{
+            try{return await controller.verifyRouteRestore(stops,home,referencedIds,provenance,
+                typeof root.confirm==="function" ? entries=>root.confirm(
+                    "This older backup cannot prove the original identity of these re-added addresses:\n\n"+
+                    entries.map(e=>e.address+" (current generation "+e.generation+")").join("\n")+
+                    "\n\nUse the currently verified saved addresses for this route only? "+
+                    "No saved address will be created, deleted or changed. The shared backup stays unchanged. Timing must be recalculated."
+                ) : null);}
             catch(error){
                 const descriptions={
                     SYNC_BASELINE_REQUIRED:"This device's shared identity baseline needs review.",
@@ -255,6 +260,8 @@
                     SYNC_RESTORE_IDENTITY:"A saved route address is missing, ambiguous or changed identity.",
                     SYNC_RESTORE_DELETED:"A route address has been deleted, re-added or lacks a verified shared identity.",
                     SYNC_RESTORE_PENDING_ADDRESS:"A pending shared operation overlaps a route address.",
+                    SYNC_RESTORE_REVIEW_CANCELLED:"Reviewed recovery was cancelled.",
+                    SYNC_RESTORE_REVIEW_CHANGED:"Shared or local data changed during recovery review.",
                     SHARED_RECOVERY_REQUIRED:"A previous shared-data save needs server verification.",
                     SHARED_RECORD_CHANGED:"Shared data changed during verification. Review again.",
                     SYNC_STORAGE_INVALID:"The pending address queue needs review."

@@ -2,7 +2,7 @@
 const { createHash } = require("node:crypto");
 const { isDeepStrictEqual } = require("node:util");
 const { createRollingBackupTransport, DriveRecordError, MAX_BYTES } = require("./fmr-drive-records.js");
-const { parseBackup } = require("./backup.js");
+const { parseBackup, routeReferenceIds } = require("./backup.js");
 const { normalizeHome, normalizeStopList } = require("./contract.js");
 const { normalizeRouteHistory, replaceRoute, setRouteOptimizationStatus } = require("./route-history.js");
 const { WORKBOOK_FOLDER_ID } = require("./google-drive.js");
@@ -37,7 +37,9 @@ function parseReadable(raw) {
 }
 function parseWritable(raw) {
     const record = parseReadable(raw);
-    if (!exact(record,["app","backupVersion","createdAt","home","stops","gigs","planning","routeIds","routes"]) ||
+    const legacyKeys=["app","backupVersion","createdAt","home","stops","gigs","planning","routeIds","routes"];
+    const provenanceKeys=[...legacyKeys,"routeIdentity"];
+    if (!(exact(record,legacyKeys)||exact(record,provenanceKeys)) ||
         record.backupVersion !== 5 || !timestamp(record.createdAt) || !Array.isArray(record.gigs) || !Array.isArray(record.planning) ||
         !Array.isArray(record.stops) || !Array.isArray(record.routeIds)) throw invalid();
     const parsed = parseBackup(raw);
@@ -82,8 +84,14 @@ function clearMatchingRoute(record,target,now) {
         !isDeepStrictEqual(jsonCopy(next.pending),jsonCopy(history.pending)) ||
         !isDeepStrictEqual(jsonCopy(nextDay[other]),jsonCopy(day[other])) ||
         !isDeepStrictEqual(jsonCopy(nextPlan.days.filter(d=>d.dayId!==day.dayId)),jsonCopy(plan.days.filter(d=>d.dayId!==day.dayId)))) throw mismatch();
-    return { ...record, createdAt: now, routes: jsonCopy(next),
+    const result={ ...record, createdAt: now, routes: jsonCopy(next),
         routeIds: next.google?.routeIds.length ? next.google.routeIds.slice() : next.basic?.routeIds.slice() || [] };
+    if(record.routeIdentity){
+        const remaining=routeReferenceIds(next,record.gigs);
+        result.routeIdentity={...record.routeIdentity,
+            references:record.routeIdentity.references.filter(ref=>remaining.has(ref.localId))};
+    }
+    return result;
 }
 function validOperation(x) {
     return x===null || (exact(x,["id","requestDigest"]) && operationId(x.id) && hex(x.requestDigest));

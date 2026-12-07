@@ -59,12 +59,12 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.8":file==="fmr-shared-sync-queue.js"?"?v=1.0.4":"?v=1.0.5");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.8":file==="fmr-shared-sync-queue.js"?"?v=1.0.8":"?v=1.0.13");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.19","manual-gigs.js?v=2.1.16"]){
+    for(const ref of ["app.js?v=3.36.27","manual-gigs.js?v=2.1.16"]){
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
@@ -158,4 +158,26 @@ test("restore verifier preserves actionable failure codes without exposing recor
     f.controller.verifyRouteRestore=async()=>{throw Object.assign(Error("private detail"),{code:"SYNC_RESTORE_PENDING_ADDRESS"});};
     const verify=ui.restoreVerifier(f.root);
     await assert.rejects(verify([],null,[]),{code:"SYNC_RESTORE_PENDING_ADDRESS",message:"A pending shared operation overlaps a route address. Local work is kept. (SYNC_RESTORE_PENDING_ADDRESS)"});
+});
+
+test("confirmed plan clear does not reuse the pre-clear running full sync",async()=>{
+    const f=fixture({initial:true,routeBlocked:true});
+    await ui.mount(f.root,f);
+    await new Promise(resolve=>setImmediate(resolve));
+    let release,passes=0;
+    f.controller.resume=async()=>{
+        passes++;
+        if(passes===1)return new Promise(resolve=>{release=resolve;});
+        return {pending:0,paused:false};
+    };
+    const first=f.root.boundController.resume();
+    f.nodes.get("fmrSharedSyncResolve").events.click();
+    const clear=f.nodes.get("fmrSharedSyncDetails").children.find(e=>e.textContent==="Clear entire local plan and sync");
+    assert.ok(clear);
+    const clearing=clear.events.click();
+    assert.ok(f.calls.includes("clear"));
+    release({pending:0,paused:true,code:"SYNC_ROUTE_REVIEW"});
+    await Promise.all([first,clearing]);
+    assert.equal(passes,2);
+    assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
 });

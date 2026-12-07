@@ -227,7 +227,7 @@
         if(typeof verifyPermanent!=="function")throw Error("Verify current shared addresses online before restoring a route backup.");
         const before=restoreBasis(storage);
         const referenced=routeRestoreIds(parsed);
-        const verified=await verifyPermanent(parsed.stops,parsed.home,referenced);
+        const verified=await verifyPermanent(parsed.stops,parsed.home,referenced,parsed.routeIdentity ?? null);
         if(!verified||restoreBasis(storage)!==before)
             throw Error("Shared or local data changed. Review the backup again.");
         const current=JSON.parse(storage.getItem(stops.STOPS_STORAGE_KEY)??"[]");
@@ -245,12 +245,15 @@
         const byId=new Map(current.map(s=>[s.id,s]));
         const selected=parsed.stops.filter(s=>referenced.includes(s.id));
         if(selected.length!==referenced.length)throw mismatch();
+        const identityKeys=stop=>[stop.address,...(stop.addressAliases||[])].map(stops.addressKey);
         for(const old of selected){
             const dest=byId.get(remap[old.id]);
-            if(!dest||old.address!==dest.address||!same(old.addressAliases,dest.addressAliases))throw mismatch();
+            if(!dest||!identityKeys(old).every(key=>key&&identityKeys(dest).includes(key)))throw mismatch();
         }
         const validIds=new Set(byId.keys());
         const requiresRemap=verified.invalidateTiming===true||!same(home,parsed.home)||selected.some(s=>remap[s.id]!==s.id||
+            !same(identityKeys(s),identityKeys(byId.get(remap[s.id])))||
+            s.address!==byId.get(remap[s.id]).address||
             ["latitude","longitude","placeId","pinStatus"].some(k=>s[k]!==byId.get(remap[s.id])[k]));
         const record={...parsed,stops:current,home,
             gigs:gigs.remapGigStopIds(parsed.gigs,remap,validIds),

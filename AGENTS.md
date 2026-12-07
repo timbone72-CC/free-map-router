@@ -47,6 +47,7 @@ configuration, or the app's data contract, read:
 3. the relevant sections of `REGRESSION_CHECKLIST.md`
 4. `TESTING_CONTRACT.md`
 5. `INTEGRATION_CONTRACT.md` when the change may touch the workbook handoff
+6. `SINGLE_OWNER_MULTI_DEVICE_CONTRACT.md`
 
 Documentation-only edits must still read the document they change and the
 change-class rules below. No one may treat `main` as an experiment surface.

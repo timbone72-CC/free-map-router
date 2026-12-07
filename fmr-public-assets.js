@@ -126,7 +126,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
     const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
     // Distinct workspace asset URLs prevent an old service worker from
     // serving a mixed release during a network-only Update App.
-    if (workspace) html = html.replace("app.js?v=3.36.18","app.js?v=3.36.19")
+    if (workspace) html = html.replace("app.js?v=3.36.18","app.js?v=3.36.27")
         .replace("manual-gigs.js?v=2.1.15","manual-gigs.js?v=2.1.16")
         .replace("manual-work-library.js?v=2.0.0","manual-work-library.js?v=2.0.1")
         .replace("workday-context.js?v=1.0.1","workday-context.js?v=1.0.2")
@@ -134,7 +134,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
         .replace("fmr-rolling-backup-ui.js?v=1.0.0","fmr-rolling-backup-ui.js?v=1.1.2")
         .replace('<header class="appHeader">','<header class="appHeader"><p id="fmrSharedSyncHeader" class="tiny muted" role="status" hidden></p><button id="fmrSharedSyncResolve" type="button" class="btn btnSmall" hidden>Resolve sync pause</button>')
         .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Shared data</h3><p id="fmrSharedSyncStatus" role="status"></p><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button><div id="fmrSharedSyncDetails"></div></section>')
-        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.4"></script><script src="fmr-shared-address-sync.js?v=1.0.5"></script><script src="fmr-shared-sync-ui.js?v=1.0.8"></script>'+match);
+        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.8"></script><script src="fmr-shared-address-sync.js?v=1.0.13"></script><script src="fmr-shared-sync-ui.js?v=1.0.8"></script>'+match);
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
         .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')

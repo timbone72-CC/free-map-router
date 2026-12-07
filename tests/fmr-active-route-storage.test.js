@@ -213,7 +213,9 @@ test("Firestore adapter reserves the same workspace manualWork document using co
     assert.equal(await store.compareAndSet("manualWork",null,pending),true);
     assert.equal(calls[0].url,calls[1].url.split("?")[0]);
     assert.match(calls[0].url,/candidate-workspace-[a-f0-9]{64}-manualWork$/);
-    assert.match(calls[1].url,/currentDocument.exists=false$/);
+    const query=new URL(calls[1].url).searchParams;
+    assert.equal(query.get("currentDocument.exists"),"false");
+    assert.deepEqual(query.getAll("updateMask.fieldPaths"),["pending"]);
     assert.deepEqual(JSON.parse(calls[1].data.fields.pending.stringValue),pending);
 });
 test("read refuses a route whose referenced address was deleted by the existing writer",async()=>{
@@ -224,5 +226,33 @@ test("read refuses a route whose referenced address was deleted by the existing 
     await assert.rejects(s.read(auth),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
     await assert.rejects(s.save(auth,f.op(1)),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
     assert.deepEqual(f.writes(),[fileId,sharedFileId]);
+    f.backupUnchanged();
+});
+
+test("route reservation acquire and release preserve the post-deletion workbook fence",async()=>{
+    const {createFirestoreDriveSaveStore}=require("../fmr-drive-records.js");
+    const fence={epoch:randomUUID(),revision:2,fileId:pins.workbookInbox,inboxVersion:"3",
+        exportTime:"2026-12-06T00:00:00.000Z",observedAt:1796515200000};
+    let fields={pending:{stringValue:"null"},workbookFence:{stringValue:JSON.stringify(fence)}};
+    let version=0;
+    const writes=[];
+    const request=async input=>{
+        if(input.method==="GET")return {fields:structuredClone(fields),updateTime:String(version)};
+        const url=new URL(input.url);
+        assert.equal(url.searchParams.get("currentDocument.updateTime"),String(version));
+        assert.deepEqual(url.searchParams.getAll("updateMask.fieldPaths"),["pending"]);
+        assert.deepEqual(Object.keys(input.data.fields),["pending"]);
+        fields={...fields,...structuredClone(input.data.fields)};
+        writes.push(input.data.fields.pending.stringValue);
+        return {updateTime:String(++version)};
+    };
+    const store=createFirestoreDriveSaveStore({environment:"candidate",workspaceId:scope.workspaceId,request});
+    const f=fixture(),s=f.storage({store});
+    assert.deepEqual((await store.read("manualWork")).workbookFence,fence);
+    await s.save(auth,f.op());
+    const after=await store.read("manualWork");
+    assert.equal(after.pending,null);
+    assert.deepEqual(after.workbookFence,fence);
+    assert.equal(writes.length,2);
     f.backupUnchanged();
 });

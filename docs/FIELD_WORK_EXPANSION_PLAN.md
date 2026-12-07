@@ -1,16 +1,35 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** IN PROGRESS — PHASE 2J HISTORICAL CLOSEOUT COMPLETE / PHASE 2K CANDIDATE SOAK AND REMAINING WORK / SHARED-ADDRESS DELETION ACCEPTED  
-**Updated:** 2026-12-03  
+**Status:** IN PROGRESS — ROUTE PLANNER AND ROUTE-FOCUSED PHASE 6 ACTIVE / PHASES 3–5 PREPARE ONLY, IMPLEMENTATION DEFERRED
+
+**Updated:** 2026-12-06
+
 **Primary repo:** `timbone72-CC/free-map-router`
 
 ## Purpose
 
-Make this document the durable execution roadmap for expanding Free Map Router from a workbook-fed route optimizer into a broader field-work tool that can also handle manually entered gigs, route pay, realistic workday planning, multi-day routes, HNP work orders, job-site photos, business Drive storage, and later file-organizer integration.
+Make this document the durable execution roadmap for Field Route Navigator (FRN) as an independent, professional field-focused route planner: workbook-fed and manual work, route pay, realistic workdays, multi-day plans, navigation, one-owner multi-device operation and reliable field execution. Preserve future work-order, photo, business-media and file-organizer integration options without implementing those workflows now.
 
 This is the single planning source of truth for this expansion. Add future ideas here instead of scattering the same plan across multiple documents.
 
 The evidence and product reasoning behind the current route-planner direction are recorded in `docs/2026-09-02_ROUTE_PLANNER_PRODUCT_AUDIT.md`. That audit preserves alternatives, risks, and deferred ideas; this roadmap carries only the operator-approved direction so the planning source of truth stays concise.
+
+## Owner-approved roadmap direction — 2026-12-06
+
+The owner directed preparation for Phase 3 (work orders/photos), Phase 4 (business Drive job media) and Phase 5 (File Organizer integration), with implementation of each deferred. Phase 6 is retained. Consolidate the remaining route-planner features here; no existing functionality is authorized for removal.
+
+| Track | Disposition |
+| --- | --- |
+| Phases 1–2J | Preserve implemented behavior and historical acceptance; candidate-specific gates remain separate. |
+| Phase 2K | Active: reliability, targeted shared-data sync, work reception, one shared current plan, field execution, road awareness and acceptance. |
+| Phase 3 | Prepare only; work-order/evidence runtime deferred. |
+| Phase 4 | Prepare only; new job-media storage/upload runtime deferred. |
+| Phase 5 | Prepare only; file-organizer runtime deferred. |
+| Phase 6 | Active for route-related usability, resilience and field validation. Media-dependent checks remain deferred with their parent phases. |
+
+Preparation means document ownership/integration boundaries, preserve compatible stable work/route identities, and evaluate reuse when a real requirement is defined. It does not mean adding dormant runtime code, speculative interfaces, hooks, permissions, duplicate job databases, extra Drive files or new services. Separate owner approval is required for Phase 3–5 implementation. Detailed historical requirements remain reference material, not an active build queue.
+
+FRN remains independently usable without Field Work Hub (FWH), Field Photo Prep (FPP), the File Organizer or another optional app. FWH is a separate multi-user contractor dispatch, offline evidence, office review and controlled client-delivery product; FPP is a separate photo workflow. Evaluate existing capabilities and boundaries before any future reuse; no decision that FWH replaces FRN's work-order concept, app dependency, merger or authority transfer is approved. Preserve existing InspectorADE handoff and exact work identities.
 
 ## Approved Product Name — 2026-11-29
 
@@ -37,7 +56,7 @@ The recurring Google sign-in defect is an approved, bounded maintenance project.
 - Existing InspectorADE/workbook address corrections remain owned by the permanent address-corrections store. They are not replaced by the Manual Work Library or by point-in-time backups.
 - Cross-device writes must be stale-safe so an older phone/PC state cannot silently replace newer job data.
 
-## Target User Flow
+## Target User Flow (historical full expansion; work-order/media portions of steps 9–14 deferred)
 
 1. Receive InspectorADE jobs from the workbook and/or manually add an HNP or other gig in Free Map Router.
 2. Mix all selected work into one planning pool while retaining each exact Order ID / `Gig_ID` even when several work items share one physical address.
@@ -52,7 +71,7 @@ The recurring Google sign-in defect is an approved, bounded maintenance project.
 11. Keep each photo tied to the correct `Gig_ID`, work order, evidence category/line item, and capture session from the moment it enters the job workflow.
 12. Preserve the original field evidence and any required capture metadata; derivative resize/compression is allowed only after the client-specific requirement is known.
 13. Save/upload job media safely to the configured Google Drive destination, with recoverable pending state when offline or interrupted.
-14. Send the HNP/gig record and relevant work-order information to the gig side of the workbook and include it on the Google Print route output where appropriate.
+14. Preserve the existing HNP/gig handoff to the workbook and mixed Google Print output. Additional evidence-specific handoff is deferred.
 15. Record actual pay later without overwriting what the route was expected to earn when planned.
 
 ## Route-Planning Usability Principle
@@ -88,19 +107,17 @@ Route Plans, Day assignments, temporary completion state and individual manual-g
 
 ## Product Lanes
 
-Keep one master roadmap, but treat the expansion as two visible product lanes so route planning and field-media work do not become one giant release.
+One master roadmap; the active route-planner lane includes retained route-related Phase 6 improvements. The field-media lane is preparation-only and does not block route-planner completion.
 
 ### Lane 1 — Route Planner Core
 
-Phase 2F through Phase 2K: selectable sync, work-item planning metadata, time-aware routing, planner UI foundation, multi-day Route Plans, active-plan completion state, replanning, day-aware workbook return/print, known-road handling, persistence, and route-planner soak/polish.
+Phase 2F–2K plus route-related Phase 6: selectable sync, work-item planning, time-aware routing, planner UI, multi-day plans, active-plan completion, replanning, day-aware workbook return/print, known-road handling, shared current-plan sync, persistence, field soak and usability.
 
-### Lane 2 — Field Operations
+### Lane 2 — Field Operations (deferred)
 
-Phase 3 through Phase 6: work-order/evidence workflow, photos, business Drive media, file-organizer integration, and broader field-work cleanup/soak.
+Phases 3–5 and media-dependent Phase 6: prepare only. Revisit work-order/evidence, photos, business Drive media and file-organizer integration when the owner identifies a need and approves a design. Preserve exact work identity and route context for separately approved optional integrations; no runtime dependency on this lane.
 
-The lanes share exact work identity and route context, but Phase 3 runtime must not be built on an unstable Route Plan model.
-
-## Planned Job Lifecycle
+## Planned Job Lifecycle (future field-media reference, not an active runtime requirement)
 
 Initial lifecycle to validate during implementation:
 
@@ -357,7 +374,7 @@ This phase is cross-application work and must use the Integration Contract / Cro
 
 ### Phase 2K — Replanning, Persistence, Road Avoidance, and Real-World Soak
 
-**Status — 2026-12-03:** IN PROGRESS. The following work is merged and included in the verified candidate revision `fmr-route-optimizer-00138-vxj` (runtime commit `0b5b11ff19149278592575b8109987ea8de9eb73`). Production traffic remains on `00098-ln5`. The latest exact-head CI passed 1,188/1,188 tests. Do not treat candidate deployment as production cutover or assume that every earlier feature has completed live field acceptance.
+**Status — 2026-12-06:** IN PROGRESS. Historical December 3 checkpoint: candidate `fmr-route-optimizer-00138-vxj`, runtime `0b5b11ff19149278592575b8109987ea8de9eb73`, exact CI 1,188/1,188. PR #290 exact CI 1,242/1,242; operator accepted label sync on `fmr-route-optimizer-pr290-9685d2a`. Latest confirmed candidate deployment: `fmr-route-optimizer-pr291-41f9519`, runtime merge `41f9519fc40f4a4929a9276998ec312cf1fd4e13`, exact PR #291 CI 1,250/1,250, independent preservation passed, Cloud Build `7d42f93f-158e-4d83-a5be-8b4e6862c824` SUCCESS, exact live runtime assets matched. At that deployment production remained on `00098-ln5`; refresh actual deployment state before release. PR #291 merged and candidate-deployed; operator device acceptance remains outstanding. PR #284 is open and inactive. Do not equate historical or candidate acceptance with production cutover.
 
 #### Implemented and candidate-deployed
 
@@ -374,14 +391,24 @@ This phase is cross-application work and must use the Integration Contract / Cro
 
 Implementation evidence: [operator replan](2026-12-03_PHASE_2K_OPERATOR_REPLAN.md), [nearby and pin filters](2026-12-03_PHASE_2K_NEARBY_AND_PIN_FILTERS.md), [bulk pins](2026-12-03_PHASE_2K_BULK_MISSING_PINS.md), [pin review history](2026-12-03_PHASE_2K_PIN_REVIEW_HISTORY.md), [independent deletion](2026-12-03_PHASE_2K_INDEPENDENT_ADDRESS_DELETION.md), [confirmed gig deletion](2026-12-03_PHASE_2K_CONFIRMED_ADDRESS_GIG_DELETION.md), [cross-device deletion](2026-12-03_PHASE_2K_CONFIRMED_DELETION_PROJECTION.md).
 
-#### Remaining Phase 2K work
+#### Consolidated active execution queue — 2026-12-06
 
-- Reconcile incomplete route-execution work, including any unmerged pause/resume changes, against the accepted candidate before resuming implementation. Do not reuse a stale branch or undo the deletion fixes.
-- Finish the candidate's live replan, navigation, completion, reopen/backup and active-Day workbook return acceptance where evidence is outstanding; distinguish existing historical workbook acceptance from the current candidate.
-- Settle the operator-controlled handling of new work arriving during an active multi-day plan without silently disturbing started/completed/locked work.
-- Design and perform the approved controlled road/construction-avoidance test before selecting an enforcement method.
-- Finish real-work soak/calibration and then the separate responsive usability/visual-polish slice. Preserve the simple ordinary workflow; do not add unnecessary setup steps.
-- Broader live Route Plan / gig synchronization and production cutover remain separate governed decisions, not part of this deletion closeout.
+Read with [SINGLE_OWNER_MULTI_DEVICE_CONTRACT.md](../SINGLE_OWNER_MULTI_DEVICE_CONTRACT.md). This order consolidates agreed work; new runtime designs and each applicable approval/acceptance gate still require their existing process.
+
+| Batch | Remaining scope | Current evidence / completion gate |
+| --- | --- | --- |
+| 1. Targeted shared address sync | Finish verified pin acceptance, then reconcile Home, workday preferences and address corrections with affected-only timing invalidation and existing busy/conflict protections. | Contract adopted #288–289; notes/labels #290 deployed and operator accepted. #291 merged after 87/87 focused tests, 1,250/1,250 complete CI, independent preservation and explicit approval; exact candidate deployment verified. Device acceptance remains. |
+| 2. Workbook reception and targeted conflicts | Automatically resolve/re-add verified legitimate fresh work at deleted addresses; reconcile devices that missed generation changes; isolate unrelated review from valid imports/restores. Preserve new-route confirmation, exact Order IDs, approved corrections and stale-replay protection. | Remaining. Investigate known 16-job inbox versus 21-job backup discrepancy separately on producer side; never fabricate omitted jobs. Actual producer/consumer acceptance required for affected handoffs. |
+| 3. Live active-plan and gig sync | One logical current plan across approved devices: both route versions, Days, exact assignments and completion. Complete on one device and continue on another. Evaluate manual-gig occurrence sync as a separate governed slice. | #284 open, inactive storage foundation; reconcile latest main/contract before reuse. Resource claim, authorized session, observed-base/intent verification, deletion guards, recovery and client integration remain. No second plan owner or historical archive. |
+| 4. Field execution and changing work | Design genuine driving-route pause/resume; operator-controlled staging/placement of new work mid-plan; protect locked/started/completed work when replanning or moving unfinished work between Days. Review clear/rolling-backup semantics separately. | Remaining design/acceptance. Preserve existing replan, chosen start, Google insertion, navigation, completion and recovery. Verify live preview/Cancel, Apply, navigation, completion, reopen and recovery where evidence remains missing. One verified rolling backup independent of active-plan sync. |
+| 5. Road awareness and calibration | Controlled known-road/construction avoidance test and evidence-based implementation; truthful timing when inputs change, explicit paid reoptimization; field calibration of service/travel/finish estimates; consider configurable reserve only if actual field evidence warrants it. | Planned. Preserve Basic fallback and ordinary no-restriction workflow; no promise Google Maps honors arbitrary blocked corridors before testing. |
+| 6. Usability and release closeout | Retained route-focused Phase 6: daily Home summary, responsive Map/List and stop cards, clear actions, fewer taps, actionable sync/recovery status, real-work soak. Candidate active-Day workbook return/print and final authentication/production readiness. | Active objective. Professional polish follows reliable core behavior; cutover separately authorized. |
+
+Existing capabilities to preserve, not rebuild: Replan Remaining From Here, Optimize New Stop Only, saved-address starting point/Heading Here, GPS-on-demand nearby and pin filters, bulk missing-pin review, Basic/Google switching, avoid tolls, both route orders, multi-day assignment/locks, exact stop completion, address deletion and cross-device permanent-data sync.
+
+**Retired address-review draft, not route pause/resume:** PR #273's documentation-only draft records that audited stash `a04466c8e98a222da2309f4d3c8be9380f21724c` (base `bfd56ec`) paused obsolete address-deletion review; PRs #269–271 supersede that workflow. Keep as historical reference, do not apply, rebase or revive its archive/reference blockers. Real driving-route pause/resume is a distinct future design. This consolidation incorporates #273's useful finding; do not merge its stale competing roadmap draft blindly.
+
+**Acceptance and release boundaries:** Required CI and independent preservation remain mandatory. Candidate replan/navigation/completion/reopen, verified rolling backup/restore, active-Day workbook send/receive/print, real-device sync and field soak require current evidence where outstanding. Credit accepted tests rather than repeat for reassurance. Final authentication publication/production cutover separately governed. The missing-work discrepancy is a separate producer investigation, not permission to change workbook history or eligibility.
 
 The detailed approved requirements below remain the acceptance target. Finish the route-planning track by protecting it against the changes that happen during actual field work.
 
@@ -435,7 +462,7 @@ Route-planner visual polish after behavior is proven:
 - Home may evolve from primarily Home Base setup into a useful daily summary once reliable day-plan data exists, while Home Base editing remains available;
 - professional polish must not become a prerequisite for validating the underlying planner behavior.
 
-**Phase 2F-2K sequencing rule:** complete and validate each phase before making the next phase depend on it. Phase 3 design work may continue in parallel, but Phase 3 runtime coding should not depend on an unstable route/day identity model.
+**Phase 2F-2K sequencing rule:** complete and validate each affected boundary before making the next feature depend on it. Retained Phase 6 route usability belongs to the active track. Phases 3–5 remain preparation-only even after Phase 2K acceptance until separately authorized.
 
 ## Route-Planner Decisions Intentionally Deferred
 
@@ -443,7 +470,7 @@ The following are deliberately **not** locked into the first route-planner imple
 
 - exact placement/suggestion behavior for new work arriving during an active multi-day plan;
 - the exact technical enforcement method for arbitrary known-road avoidance until the controlled Google behavior test is performed;
-- the provider/model, offline queue and conflict resolution for broader live Route Plan/Day/gig synchronization (permanent-address shared sync is already implemented);
+- exact technical implementation and conflict resolution for broader live Route Plan/Day/gig sync (active roadmap objective; reconcile existing inactive foundation and single-owner contract rather than create a competing design);
 - permanent detailed completed-route history;
 - continuous GPS/fleet tracking;
 - automatic background replanning;
@@ -456,7 +483,7 @@ Deferring these items does not mean they are forgotten. The audit remains the ev
 
 ### Phase 3 — HNP Work-Order View and Field Photo Evidence
 
-**Status:** DESIGN AUDIT IN PROGRESS — NO RUNTIME CODING AUTHORIZED.
+**Status — 2026-12-06:** PREPARE ONLY — IMPLEMENTATION DEFERRED BY OWNER. No work-order/photo runtime, placeholders or new storage authorized. Historical requirements below remain future reference; first evaluate existing FWH/FPP capabilities and boundaries.
 
 An HNP stop should be able to open a job/work-order view in the app, but the photo workflow must preserve field evidence and client-specific requirements rather than reducing every job to a generic Inside/Outside photo bucket.
 
@@ -498,12 +525,14 @@ Therefore the current design direction is:
 
 - Free Map Router owns job identity, work-order context, evidence requirements, evidence manifest, route linkage, and job-level completion/QC state.
 - Field Photo Prep may later remain an optional derivative-processing helper, but it must not become the authority for `Gig_ID`, work-order state, route state, or evidence completeness.
-- Do not make Phase 3 depend on Field Photo Prep runtime until that project is itself approved and implemented; its GitHub `main` currently does not contain a production Android runtime.
+- The historical audit noted FPP runtime was not present at that time. Recheck its actual capability and approved boundaries when a future integration is authorized; FRN must remain independently usable.
 - Do not duplicate photo-byte ownership in both apps without an explicit handoff contract.
 
 See `docs/2026-08-27_PHASE_3_FIELD_PHOTO_DESIGN_AUDIT.md` for the evidence-based starting audit.
 
 ### Phase 4 — Business Google Drive Job Media
+
+**Status — 2026-12-06:** PREPARE ONLY — IMPLEMENTATION DEFERRED BY OWNER. Preserve existing routing/permanent-record/backup Drive connectivity. The following is future media design reference; no additional media storage, upload worker, account migration or permissions authorized.
 
 Photo/work-order storage must use a configurable Drive destination and must not hard-code the current personal Google account.
 
@@ -542,6 +571,8 @@ Upload integrity:
 
 ### Phase 5 — Existing File Organizer Integration
 
+**Status — 2026-12-06:** PREPARE ONLY — IMPLEMENTATION DEFERRED BY OWNER. Preserve future optional integration boundaries; no filing, archival or cleanup runtime now. Historical design direction follows.
+
 Review the existing file-organizer workbook before assigning it responsibilities.
 
 Preferred separation:
@@ -553,17 +584,19 @@ Preferred separation:
 
 ### Phase 6 — Field Workflow Cleanup and Soak
 
-After the core features work together:
+**Status — 2026-12-06:** RETAINED — ACTIVE ROUTE-FOCUSED SCOPE. Coordinate with Phase 2K's consolidated queue rather than duplicate it or wait for deferred media phases.
 
-- streamline taps and status visibility for phone use;
-- clearly show job state, photo state, upload state, and pay state;
-- confirm remote/multi-device edits cannot overwrite newer field state;
-- add practical recovery for interrupted work;
-- validate representative real HNP jobs before broad use.
+- streamline taps, confirmations and status visibility on phone and desktop;
+- improve responsive Map/List, stop cards, action hierarchy and daily Home summary (remaining stops, due work, expected pay, truthful finish estimates when supported); retain easy Home Base editing;
+- clearly show route, stop completion, work planning, expected pay and shared-sync status; isolate failures and show affected items and recovery actions;
+- verify approved-device edits cannot overwrite newer field state;
+- preserve recoverable interrupted/offline work, both route orders and plan progress;
+- validate representative real inspection and manual-gig/HNP routes, workbook return/printing and everyday field execution;
+- conduct real-work soak for sync conflicts, pay mismatches, timing calibration and handoff problems before broader release.
 
-A successful test run is not the end of the rollout. Use a controlled soak period with real jobs and watch for sync conflicts, missing photos, duplicate uploads, Drive filing errors, route-pay mismatches, and workbook handoff problems before expanding the feature set.
+**Deferred media-dependent reference:** Job-level evidence/photo/upload status, missing-photo/duplicate-upload/Drive-filing checks and real end-to-end HNP evidence delivery remain future acceptance requirements with Phases 3–5, not prerequisites for finishing the navigator. Retaining Phase 6 does not authorize a new work-order lifecycle, photo runtime or file-management responsibility.
 
-## Decisions Still Needed Before Phase 3 Photo Runtime
+## Decisions Still Needed Before Any Future Phase 3 Photo Runtime (deferred)
 
 - Exact HNP/client image requirements: original resolution versus accepted resized copies, maximum/minimum dimensions, file type, and file-size limits.
 - Exact HNP/client metadata requirements: visible timestamp, EXIF capture time, GPS/location metadata, or combinations of these.
@@ -600,6 +633,8 @@ Future work must preserve unless a later approved change explicitly says otherwi
 - workbook ownership of `Actual_Pay`.
 
 ## Risk and Change-Control Notes
+
+- 2026-12-06 consolidation: Level 1 documentation-only owner-directed change to `docs/FIELD_WORK_EXPANSION_PLAN.md` only. Baseline `9685d2aa60c539d977902e6ca1b39f1db61c0774`. Preserve all existing behavior, historical acceptance and deferred requirements. Queue is an ordering/ownership decision, not runtime authorization. No workbook/router integration impact. No runtime, contract, storage, schema, dependency, permission, service, other-app, deployment or data changes. Verify exact one-file diff, owner decisions, current PR status and required repository gates. No local runtime testing or live acceptance implied. Existing protections remain mandatory; revert documentation through governed PR path if necessary.
 
 - 2026-12-03 reconciliation: Level 1 documentation-only change to this master roadmap, reflecting merged candidate work and operator-reported acceptance. The prior runtime baseline is `0b5b11f`. Existing route, deletion, synchronization, authentication, storage, permissions, workbook contracts, deployment and historical phase decisions are protected. Verify the documentation diff against merged PRs, deployed revision and operator acceptance, plus repository CI. No workbook/router integration impact. No runtime feature or deployment is authorized by this record.
 

@@ -19,7 +19,7 @@
         throw new Error("Free Map Router route history failed to load.");
     }
 
-    const { normalizeRouteHistory, normalizeRouteSnapshot } = routeHistory;
+    const { normalizeRouteHistory, normalizeRouteSnapshot, markRestoreReplacement } = routeHistory;
 
     function stringIds(values) {
         const result = [];
@@ -192,10 +192,13 @@
                 [day.google?.sourceUpdatedAt, day.basic?.sourceUpdatedAt]),
         ].filter(Boolean).sort().at(-1) || null;
         const empty = sourceUpdatedAt ? {routeIds:[],sourceUpdatedAt,optimizationStatus:"not_optimized"} : null;
-        return normalizeRouteHistory({
+        // Entire-plan disposal is an explicit replacement, not a legacy
+        // single-Day edit. Keep the export watermark but never rebase this
+        // empty plan onto the old Days or completed-work references.
+        return markRestoreReplacement(normalizeRouteHistory({
             version:6, dayContext:current.dayContext,
             google:empty, basic:empty, pending:null,
-        },validIds);
+        },validIds));
     }
 
     function removeSelectedStops(history, stopIds, now = new Date().toISOString()) {

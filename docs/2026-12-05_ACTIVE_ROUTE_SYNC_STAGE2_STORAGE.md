@@ -110,3 +110,26 @@ writes. Existing transport coverage and final complete exact-head CI
 plus independent feature preservation are required before merge.
 No live data or cloud resources modified in tests. Rollback: revert the
 four changed files; no live storage or route migration to undo.
+
+## Reconciliation against PR #294 main — 2026-12-06
+
+Owner authorized reconciliation of this inactive Stage 2A branch only.
+Main baseline eec4c75545be946a8af355f275e7719dfbbee41d.
+Preserve all current main code, including the post-deletion workbookFence
+observation and its existing Firestore pending-only update mask. Transplant
+only the original active-route transport and export into the current
+fmr-drive-records.js; keep the existing route adapter unchanged. Update
+the older conditional-create assertion to check both the original
+precondition and the current pending-only mask. Extend the focused storage
+fixture to exercise the actual Firestore store with a preexisting fence
+across route acquire/release and verify backup bytes remain untouched.
+No new fields, permissions, provisioning, runtime activation, service
+wiring, workbook/router integration impact or live writes.
+Previous focused results are historical; require fresh focused verification
+on this reconciliation and final exact-head CI and independent preservation
+before any approved merge. Baseline main full suite 1279; expected net
+10 new storage tests, subject to actual suite results.
+Rollback: abandon this branch or revert its inactive four-path diff;
+the prior candidate and live workspace remain unchanged. Stage 2B
+authorization, resource claim, deletion guard, timing and recovery
+remain outstanding. Explicit Level 3 pre-merge approval not granted.

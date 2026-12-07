@@ -1334,6 +1334,50 @@
             return normalized;
         }
 
+        // Invalidate only derived route facts before publishing changed inputs.
+        // Home is the common destination for every Day/slot; the general
+        // Home By constraint affects Google only, not Basic ordering.
+        function invalidateSharedTiming(storage, { stopIds=[], homeChanged=false, preferenceChanged=false }={}) {
+            const ids = new Set(stopIds);
+            const raw = storage.getItem(STORAGE_KEY);
+            const current = normalizeRouteHistory(raw ? JSON.parse(raw) : null);
+            if (!current.activePlan || (!ids.size && !homeChanged && !preferenceChanged)) return current;
+            const plan = current.activePlan;
+            const now = nextTimestamp();
+            const invalidate = (snapshot, slot) => {
+                if (!snapshot?.routeIds.length ||
+                    !(homeChanged || (preferenceChanged && slot === "google") ||
+                        snapshot.routeIds.some(id => ids.has(id))) ||
+                    (snapshot.optimizationStatus === "not_optimized" && !snapshot.schedule)) return snapshot;
+                return { ...snapshot, optimizationStatus: "not_optimized", schedule: null };
+            };
+            let changed = false;
+            const days = plan.days.map(day => {
+                const google = invalidate(day.google, "google"), basic = invalidate(day.basic, "basic");
+                if (google === day.google && basic === day.basic) return day;
+                changed = true;
+                return { ...day, google, basic, revision: day.revision + 1, updatedAt: now };
+            });
+            if (!changed) return current;
+            const next = attachCompatibility({
+                activePlan: normalizeRoutePlan({
+                    ...plan, days, revision: plan.revision + 1, updatedAt: now,
+                }),
+                pending: current.pending,
+            });
+            Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
+            Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: JSON.stringify(plan) });
+            const saved = writeRouteHistory(storage, next);
+            if (JSON.stringify(saved.activePlan) !== JSON.stringify(next.activePlan) ||
+                JSON.stringify(readRouteHistory(storage)) !== JSON.stringify(saved))
+                throw new Error("Route timing invalidation could not be verified. Shared change not saved.");
+            return saved;
+        }
+
+        function invalidateStopPinTiming(storage, stopIds) {
+            return invalidateSharedTiming(storage, { stopIds });
+        }
+
         function writeDayContext(storage, dayContext, validIds = null) {
             const current = readRouteHistory(storage, validIds);
             return writeRouteHistory(
@@ -1841,8 +1885,9 @@
                 );
             }
             const timestamps = [
-                normalized.google?.sourceUpdatedAt,
-                normalized.basic?.sourceUpdatedAt,
+                ...(normalized.activePlan?.days || []).flatMap(day => [
+                    day.google?.sourceUpdatedAt, day.basic?.sourceUpdatedAt,
+                ]),
                 normalized.pending?.sourceUpdatedAt,
             ]
                 .filter(Boolean)
@@ -1901,6 +1946,29 @@
                 ),
                 result,
             };
+        }
+
+        // The verified read-only inbox path owns the pending slot only.
+        // Read the exact persisted plan, reject invalid references/corruption,
+        // and do not rebase or touch the active Day merely to stage an inbox.
+        function writeVerifiedPendingWorkbookRoute(storage,routeIds,sourceUpdatedAt,validIds,
+            orderIdsByStopId,workbookPayByStopId,planningDate=null) {
+            const raw=storage.getItem(STORAGE_KEY);
+            const parsed=raw!==null?JSON.parse(raw):null;
+            const current=normalizeRouteHistory(parsed);
+            const filtered=normalizeRouteHistory(current,validIds);
+            if((raw!==null&&JSON.stringify(parsed)!==JSON.stringify(canonicalStoredHistory(current)))||
+                JSON.stringify(filtered)!==JSON.stringify(current))
+                throw new Error("Saved route references need review. No workbook route staged.");
+            const staged=stageWorkbookRoute(current,routeIds,sourceUpdatedAt,validIds,
+                orderIdsByStopId,workbookPayByStopId,planningDate);
+            if(staged.result!=="newer")return {history:current,result:staged.result};
+            const target=attachCompatibility({activePlan:current.activePlan,pending:staged.history.pending});
+            const saved=writeRouteHistory(storage,target,validIds);
+            if(JSON.stringify(saved)!==JSON.stringify(target)||
+                JSON.stringify(readRouteHistory(storage))!==JSON.stringify(target))
+                throw new Error("Pending workbook route could not be verified.");
+            return {history:saved,result:"newer"};
         }
 
         function startPendingRoute(history, validIds = null, initialDayContext = null) {
@@ -2358,6 +2426,8 @@
             commitGoogleInsertion,
             commitRemainingReplan,
             initializeEmptyRouteVersion,
+            invalidateStopPinTiming,
+            invalidateSharedTiming,
             prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,
@@ -2375,6 +2445,7 @@
             setGigRouteMembership,
             setRouteOptimizationStatus,
             stageWorkbookRoute,
+            writeVerifiedPendingWorkbookRoute,
             startPendingRoute,
             summarizeRouteExpectedPay,
             validateDayContext,

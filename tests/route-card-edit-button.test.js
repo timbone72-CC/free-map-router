@@ -114,6 +114,14 @@ function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false
         getItem: key => values.get(key) ?? null,
         setItem: (key, value) => values.set(key, value),
     };
+    const history = require("../route-history.js");
+    const originalHistory = history.writeRouteHistory(storage, history.normalizeRouteHistory({
+        version: 5,
+        google: { routeIds: routeIds.slice(), optimizationStatus: "google_optimized" },
+        basic: { routeIds: routeIds.slice().reverse(), optimizationStatus: "basic_optimized" },
+    }));
+    assert.equal(originalHistory.google.optimizationStatus, "google_optimized");
+    assert.equal(originalHistory.basic.optimizationStatus, "basic_optimized");
     assert.equal(filters.savePinReviewHistory(storage, saved, saved), true);
     const addressInput = { value: "", focus() {} };
     const els = {
@@ -139,7 +147,8 @@ function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false
         els,
         jobs: saved,
         routeIds,
-        routeHistory: { google: { routeIds: routeIds.slice() } },
+        routeHistory: originalHistory,
+        FMRRouteHistory: history,
         activeRouteSlot: "google",
         localStorage: storage,
         FMRAddressFilters: filters,
@@ -206,6 +215,8 @@ function makeSaveHarness({ routeOrigin = false, failSave = false, shared = false
         submit: () => handlers.submit({ preventDefault() {} }),
         reviews: () => [...filters.readPinReviewHistory(storage, sandbox.jobs).keys()],
         rawReviews: () => JSON.parse(storage.getItem(filters.PIN_REVIEW_KEY)),
+        savedHistory: () => history.readRouteHistory(storage),
+        originalHistory,
     };
 }
 
@@ -252,6 +263,11 @@ test("shared route-originated save returns to the same stop without changing rou
     await editor.submit();
     assert.ok(editor.calls.includes("shared:stop-2"));
     assert.ok(editor.calls.includes("resume"));
+    assert.equal(editor.savedHistory().google.optimizationStatus, "not_optimized");
+    assert.equal(editor.savedHistory().basic.optimizationStatus, "not_optimized");
+    assert.deepEqual(editor.savedHistory().google.routeIds, editor.originalHistory.google.routeIds);
+    assert.deepEqual(editor.savedHistory().basic.routeIds, editor.originalHistory.basic.routeIds);
+    assert.deepEqual(editor.savedHistory().activePlan.workItems, editor.originalHistory.activePlan.workItems);
     assert.ok(!editor.calls.some(call => call.startsWith("alert:")));
     assert.deepEqual(editor.reviews(), ["stop-1"]);
     assert.deepEqual(editor.rawReviews(), [["stop-1", "111 first st"]]);

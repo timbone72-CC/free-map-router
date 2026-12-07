@@ -104,7 +104,6 @@ test("journal quota failure prevents data replacement; malformed legacy data not
     set(stops.STOPS_STORAGE_KEY, "not-json");
     assert.throws(() => exportFile(dest), /invalid/);
 });
-
 test("recovery preserves multi-day completion, exact pending workbook identities and date", () => {
     const s = source();
     const saved = stops.readStops(s).stops;
@@ -149,4 +148,26 @@ test("managed device rejects old full recovery and only restores reviewed matchi
     await recovery.restoreReviewedShared(s,parsed,null,async()=>true,now);
     for(const k of [stops.STOPS_STORAGE_KEY,stops.HOME_STORAGE_KEY,library.MANUAL_WORK_STORAGE_KEY,"fmr_home_by_enabled",recovery.SHARED_MANAGED_KEY])
         assert.equal(s.getItem(k),new Map(before).get(k));
+});
+
+test("legacy shared route recovery stops before writes when generation provenance is absent", async () => {
+    const destination = source();
+    recovery.markSharedManaged(destination);
+    const file = recovery.inspect(exportFile(source())).data;
+    const parsed = { stops: file[stops.STOPS_STORAGE_KEY], home: file[stops.HOME_STORAGE_KEY],
+        gigs: file[gigs.GIGS_STORAGE_KEY], planning: file[require("../work-item-planning.js").PLANNING_STORAGE_KEY],
+        routes: file[routes.STORAGE_KEY] };
+    const before = recovery.restoreBasis(destination);
+    let verifierCalls = 0;
+    await assert.rejects(
+        recovery.restoreReviewedShared(destination, parsed, null, async (_stops, _home, referenced, provenance) => {
+            verifierCalls++;
+            assert.deepEqual(referenced, ["a"]);
+            assert.equal(provenance, null);
+            throw Object.assign(new Error("generation proof required"), { code: "SYNC_RESTORE_DELETED" });
+        }),
+        /generation proof required/
+    );
+    assert.equal(verifierCalls, 1);
+    assert.equal(recovery.restoreBasis(destination), before);
 });

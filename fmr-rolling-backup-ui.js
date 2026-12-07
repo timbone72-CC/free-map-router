@@ -92,11 +92,12 @@
     function emptyInitialBackup(snapshot) {
         if(snapshot.revision!==1)return false;
         const raw=JSON.parse(snapshot.contents);
-        return keysValid(raw,["app","backupVersion","createdAt","home","stops","gigs","planning","routeIds","routes"]) &&
+        const legacy=["app","backupVersion","createdAt","home","stops","gigs","planning","routeIds","routes"];
+        return (keysValid(raw,legacy)||keysValid(raw,[...legacy,"routeIdentity"])) &&
             raw.app==="free-map-router" && raw.backupVersion===backup.BACKUP_VERSION && raw.home===null &&
             ["stops","gigs","planning","routeIds"].every(key=>Array.isArray(raw[key])&&raw[key].length===0) &&
             keysValid(raw.routes,["version","activePlan","pending"]) &&
-            raw.routes.version===routes.normalizeRouteHistory(null).version &&
+            raw.routes.version===routes.normalizeRouteHistory(null).version && (raw.routeIdentity===undefined||raw.routeIdentity===null) &&
             raw.routes.activePlan===null && raw.routes.pending===null;
     }
     async function inspectSnapshot(snapshot,crypto,{allowInitialSave=false}={}) {
@@ -115,7 +116,7 @@
             throw Error("The shared backup has no Home address. Local work was kept.");
         return parsed;
     }
-    function createController({storage,sessionStorage,connection,capture,clearLocal,confirm,prompt,crypto,online,
+    function createController({storage,sessionStorage,connection,capture,captureRouteIdentity=null,clearLocal,confirm,prompt,crypto,online,
         stageReload,status,routeStatus=status}={}) {
         let busy=false;
         const get=()=>readState(storage);
@@ -188,8 +189,13 @@
                     ?"Create the first shared backup from this device? The existing backup is empty. Your current local work will become the shared backup."
                     :"Replace the shared backup from "+describe(current)+"?\n"+parsed.stops.length+" saved addresses. "+warning+"\nYour current local work will become the shared backup.";
                 if(!confirm(question))return false;
-                const record=capture();
+                let record=capture();
                 if(initial&&!record.home)throw Error("Set a Home address on this device before creating the first shared backup. Local work was kept.");
+                if(captureRouteIdentity){
+                    const identity=await captureRouteIdentity(record);
+                    if(!identity)throw Error("Route identity provenance could not be captured. Local work was kept.");
+                    record={...record,routeIdentity:identity};
+                }
                 const input={expectedRevision:current.revision,operationId:crypto.randomUUID(),deviceLabel:s.deviceLabel,backup:record};
                 const result=await api().save(input);
                 if(!metadataValid(result)||result.operationId!==input.operationId||result.revision!==input.expectedRevision+1||
@@ -277,7 +283,17 @@
                 if(Object.hasOwn(remap,parts[1]))parts[1]=remap[parts[1]];
                 return JSON.stringify(parts);
             }).sort()}))}});
-        const result=await recovery.restoreReviewedShared(storage,parsed,stateForRestore,verifyPermanent);
+        const verified=typeof verifyPermanent==="function"?async (...args)=>{
+            const result=await verifyPermanent(...args);
+            if(result?.reviewedLegacy===true){
+                const latest=await read();
+                await inspectSnapshot(latest,crypto);
+                if(!same(meta(latest),meta(review))||recovery.restoreBasis(storage)!==before)
+                    throw Error("Shared backup or local work changed during recovery review. No data was replaced.");
+            }
+            return result;
+        }:verifyPermanent;
+        const result=await recovery.restoreReviewedShared(storage,parsed,stateForRestore,verified);
         sessionStorage.removeItem(STAGE);
         return result;
     }
