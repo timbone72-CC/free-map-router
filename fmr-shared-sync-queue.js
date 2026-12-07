@@ -82,6 +82,8 @@
             (o.changes.some(c=>c.kind==="readd")&&o.changes.length!==1) ||
             bytes(o) > 65536 || bytes(e) > 131072) throw fail("SYNC_OPERATION_INVALID");
     }
+    const independentEligible=e=>e.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
+        (e.operation.changes.length===1&&e.operation.changes[0].kind==="readd"&&workbookProof(e.proof.workbook));
     async function digest(crypto, op) {
         const value = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(op))));
         return Array.from(new Uint8Array(value),b=>b.toString(16).padStart(2,"0")).join("");
@@ -146,7 +148,7 @@
                     ...(Object.hasOwn(e,"independentWorkbook")?["independentWorkbook"]:[])];
                 if(!exact(e,entryKeys) || (Object.hasOwn(e,"independentWorkbook")&&e.independentWorkbook!==true) || typeof e.digest!=="string" || !HASH.test(e.digest) || typeof e.intentApplied!=="boolean" || (e.receipt!==null && !e.intentApplied)) throw fail("SYNC_STORAGE_INVALID");
                 validateEnvelope(e.envelope);
-                if(e.independentWorkbook&&(!e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
+                if(e.independentWorkbook&&(!independentEligible(e.envelope)||
                     Object.hasOwn(e,"resolution")))throw fail("SYNC_STORAGE_INVALID");
                 if(Object.hasOwn(e,"resolution")&&(!e.resolution||!e.intentApplied||e.receipt!==null||
                     q.entries.length!==1||!applyResolution))throw fail("SYNC_STORAGE_INVALID");
@@ -171,7 +173,7 @@
         async function enqueue(envelope,{independentWorkbook=false}={}) {
             local(); const input=clone(envelope);validateEnvelope(input);
             if(typeof independentWorkbook!=="boolean"||independentWorkbook&&
-                !input.operation.changes.every(c=>c.kind==="create"||c.kind==="edit"))throw fail("SYNC_OPERATION_INVALID");
+                !independentEligible(input))throw fail("SYNC_OPERATION_INVALID");
             const hash=await digest(crypto,input.operation);
             const count=await locked(async()=>{
                 local();const q=await read();
@@ -252,7 +254,7 @@
                 if(!isConnected()||q.entries.length!==2||!head.intentApplied||head.receipt||head.resolution||
                     !head.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")||
                     entry.envelope.operation.operationId!==operationId||entry.resolution||entry.independentWorkbook!==true||
-                    !entry.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
+                    !independentEligible(entry.envelope)||
                     await verifyIndependent(clone(head),clone(entry))!==true)throw fail("SYNC_PENDING_REVIEW");
                 // Exact retry distinguishes a lost success from a definite
                 // field rejection. Never discard a successful head receipt.
@@ -272,7 +274,19 @@
                 local();
                 if(!entry.receipt){
                     if(!isConnected()||await beforeDispatch(clone(entry.envelope))!==true)throw fail("SYNC_PROTECTED_REFERENCE");
-                    const result=await request("sharedSync",clone(entry.envelope));
+                    let result;
+                    try{result=await request("sharedSync",clone(entry.envelope));}
+                    catch(error){
+                        // Definitive pre-dispatch freshness refusal of an
+                        // automatic readd has no local mutation to discard.
+                        // Exact receipt replay wins at the server if saved.
+                        if(entry.envelope.proof.workbook&&error?.statusCode===409&&error.code==="WORKBOOK_FRESHNESS_REQUIRED"){
+                            q.entries.splice(1,1);await persist(q);
+                            emit("paused",1,"FIELD_CONFLICT");
+                            return {pending:1,paused:true,code:"FIELD_CONFLICT",independentRejected:true};
+                        }
+                        throw error;
+                    }
                     if(!exact(result,["receipt","replay"])||typeof result.replay!=="boolean"||
                         !validReceipt(result.receipt,entry))throw fail("SYNC_RECEIPT_INVALID");
                     entry.receipt=clone(result.receipt);await persist(q);

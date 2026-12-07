@@ -356,3 +356,78 @@ candidate pr293-3a46817 unchanged. Rollback through protected prior
 candidate and prior workbook source; settle marked queue entries first.
 
 Companion workbook draft head: ce25e2f696a16b96bed7d24e6f0fc50001689255. Synthetic artifact SHA-256: f64855880f163f717dceb94cb795df6b4c5e9c61b26fac27b22de2cafa4dbd3a.
+
+## Final development scope — automatic re-add conflict isolation
+
+Authorized Level 3 change, baseline draft 85443314661ba0492904d8fd2d6618a06c80e88d.
+Companion workbook PR #59 exact head ce25e2f696a16b96bed7d24e6f0fc50001689255
+unchanged. No further workbook runtime, server storage, schema, permission,
+dependency or infrastructure change. Existing server freshness/receipt
+proof remains mandatory. Prior audit CI and focused results are historical
+for changed runtime; reuse companion producer evidence.
+
+Problem: a proven fresh returning assignment could not be restored while
+one unrelated rejected field operation was pending, because the existing
+readd receipt path projected the entire shared record. Implementation:
+- Existing queue marker now also allows an exact single server-proof-bearing
+  readd. Ordinary manual readds/deletes cannot use this exception. Retain
+  the head bytes; exact retry must demonstrate definitive FIELD_CONFLICT
+  before independent dispatch. The server still checks exact proof,
+  current governed inbox, acceptance times, protected references,
+  revision/epoch/generation, reservation, authorization and receipt.
+  Definite WORKBOOK_FRESHNESS_REQUIRED removes only the non-local-mutating
+  rejected tail. Unknown outcomes retain the original intent.
+- Controller rechecks exact tombstone, absence or exact acknowledged next
+  generation, unique full alias keys, no overlap with head identity or
+  server ID, current scope, durable queue and busy projection guard.
+  The receipt applies only its exact new generation, requires every field
+  revision/value to match the receipt, uses a stable local ID derived from
+  the durable operation UUID, and leaves all other local rows and pending
+  head values untouched. Verify mapping before append; verify local
+  readback before baseline persistence. Retry recovers exact same ID
+  after loss of response or failed baseline persistence. No old generation
+  pin/notes/work restoration, no new queue/journal or additional writer.
+  Ordinary Sync can replay that exact tail independent of the current
+  export; no route is staged by recovery. A genuine target-generation
+  change, conflicting later edit, unknown write or ambiguity retains review.
+- Existing app explicit Check Workbook Route re-reads the governed inbox,
+  restores proven returning stops one at a time through the existing
+  controller, then recomputes exact order/pay mappings from acknowledged
+  local IDs. Verified current mapped live generations with complete
+  exact-ID timing metadata on that reference may be included read-only
+  alongside ordinary create/edit operations. This is not a generation
+  migration or authorization to change a readded row; exact mapped
+  generation, canonical identity, pin, source, latest tombstone lineage
+  and uniqueness remain required. Legacy references keep the conservative
+  existing restriction. Evidence-bearing background refresh cannot
+  resurrect anything. Only a newer, still-current exact export may stage
+  the complete pending route. No partial route staging; confirmed
+  independent permanent saves remain saved even if later route staging
+  must wait. Existing correction/busy checks and Start New Route
+  confirmation retained. Active plan, both slots, work IDs, completion,
+  Home and unrelated permanent data are not replaced.
+- One definitively rejected edit/private head plus one independent tail
+  at a time; genuine overlapping, multiple unresolved, uncertain,
+  protected-reference or unproven cases still require existing review.
+  No assertion of universal conflict isolation. Rollback requires
+  settling marked durable queue entries or retaining the local recovery
+  copy, then prior protected source/candidate pr293-3a46817.
+
+Tests: initial affected suite 109/109; new targeted 5/5 includes actual
+explicit app check containing returning/new/existing addresses during
+a rejected note edit, exact pending Order IDs, unchanged active plan,
+background/freshness refusal, lost response with later changed export,
+failed local baseline persistence, overlapping identity/busy refusal.
+Additional negative test confirms no substitution of a later deleted
+generation for exact receipt. Final grouped focused evidence below.
+Actual unchanged companion Send/collector/writer fixture produces
+the exact artifact consumed by the real FRN parser/mapper, pending
+writer and server validator; stale per-assignment evidence rejected.
+This is fixture evidence only; no live writes, no deployment. Remaining
+gates are final complete suites on both exact runtime heads, independent
+preservation check, current target prerequisites and Cross-System
+Reality Gate, explicit Level 3 approval, ordered receiver-first rollout
+and affected real-device acceptance. No new development scope required
+for the bounded approved independent re-add path.
+
+Final grouped FRN focused tests: 175 passed, zero failures; root syntax/diff checks passed. Actual synthetic artifact SHA-256: 988915030452f65629c744b59a46cc66757aa463bb4579097656b8b6bb0463e2.

@@ -3793,6 +3793,42 @@ async function syncWorkbookInboxFrom(
                     JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
                     return review();
                 const controller=sharedAddressController;
+                const rawRows=JSON.parse(rawInbox).addresses;
+                const evidenceIds=new Set();
+                if(allowDeletedReaddConfirmation){
+                    const stamp=v=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+                    for(const raw of rawRows){
+                        if(!Array.isArray(raw.orderIds)||!Array.isArray(raw.assignmentEvidence)||
+                            raw.assignmentEvidence.length!==raw.orderIds.length)continue;
+                        if(raw.assignmentEvidence.every((e,i)=>e&&e.orderId===raw.orderIds[i]&&
+                            stamp(e.importedAt)&&stamp(e.acceptedAt)&&Date.parse(e.importedAt)<=Date.parse(e.acceptedAt)&&
+                            Date.parse(e.acceptedAt)<=Date.parse(inbox.updatedAt)))
+                            for(const id of raw.orderIds)evidenceIds.add(id);
+                    }
+                }
+                const allowCurrentReadd=evidenceIds.size>0;
+                if(allowCurrentReadd&&typeof controller.readdWorkbookStop==="function"&&
+                    expectedJobs.every(s=>imported.stops.some(n=>n.id===s.id))){
+                    const originalIds=new Set(expectedJobs.map(s=>s.id));
+                    const returning=[];
+                    for(const stop of imported.stops){
+                        if(!originalIds.has(stop.id)&&await controller.wasDeleted(stop))returning.push(stop);
+                    }
+                    for(const stop of returning){
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox))||
+                            jobs!==expectedJobs||routeProjectionBusyReason()||
+                            (typeof pendingAddressDeletion!=="undefined"&&pendingAddressDeletion)||
+                            (typeof sharedCorrectionQueue!=="undefined"&&sharedCorrectionQueue?.count()))return review();
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,
+                            imported.orderIdsByStopId[stop.id],{independent:true}))return review();
+                        expectedJobs=jobs;
+                    }
+                    if(returning.length)imported=applyAddressInbox(expectedJobs,inbox);
+                }
+                const currentReaddIds=allowCurrentReadd?imported.routeIds.filter(id=>{
+                    const ids=imported.orderIdsByStopId[id]||[];
+                    return ids.length>0&&ids.every(orderId=>evidenceIds.has(orderId));
+                }):[];
                 const changed=JSON.stringify(imported.stops)!==JSON.stringify(expectedJobs);
                 const pending=typeof controller.inspect==="function"?await controller.inspect():[];
                 const needsWrite=changed||pending.length>1;
@@ -3823,9 +3859,9 @@ async function syncWorkbookInboxFrom(
                     };
                 if(needsWrite){
                     if(typeof controller.withVerifiedWorkbookWrites!=="function")return review();
-                    return await controller.withVerifiedWorkbookWrites(expectedJobs,imported.stops,imported.routeIds,commit);
+                    return await controller.withVerifiedWorkbookWrites(expectedJobs,imported.stops,imported.routeIds,commit,{currentReaddIds});
                 }
-                return await controller.withVerifiedWorkbookReferences(expectedJobs,imported.routeIds,commit);
+                return await controller.withVerifiedWorkbookReferences(expectedJobs,imported.routeIds,commit,{currentReaddIds});
             } catch { return review(); }
         }
         if (sharedAddressController) {

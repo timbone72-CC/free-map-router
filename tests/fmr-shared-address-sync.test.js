@@ -14,7 +14,7 @@ const stop=(id,address,extra={})=>contract.normalizeStop({id,address,...extra});
 function fixture(){
     const rows=new Map(),calls=[],references={routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]};
     const tails=new Map();
-    let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false,snapshotTransform=null,workbookEligible=false;
+    let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false,snapshotTransform=null,workbookEligible=false,rejectWorkbook=false;
     const projections=[];
     let stops=[],home=null,preference=true,record=createRecord(scope);
     const clone=v=>structuredClone(v);
@@ -32,10 +32,11 @@ function fixture(){
         if(e===undefined)return snapshotTransform?snapshotTransform(snapshot()):snapshot();
         if(e.workbookCheck)return {eligible:workbookEligible};
         calls.push(clone(e));const {workbook,...baselineProof}=e.proof;proof.verify(e.operation,baselineProof,scope.deviceId);
-        if(workbook&&!workbookEligible)throw Object.assign(Error("stale workbook"),{code:"WORKBOOK_FRESHNESS_REQUIRED",statusCode:409});
         let result;
         try{result=applyOperation(record,e.operation,{...scope,authorize:()=>true,canDelete:()=>true});}
         catch(e){e.statusCode=409;throw e;}
+        if(workbook&&!result.replay&&(!workbookEligible||rejectWorkbook))
+            throw Object.assign(Error("stale workbook"),{code:"WORKBOOK_FRESHNESS_REQUIRED",statusCode:409});
         record=result.record;if(lose)throw Error("network lost");
         return {receipt:result.receipt,replay:result.replay};
     };
@@ -88,7 +89,7 @@ function fixture(){
         record=result.record;return result.receipt;
     }
     return {controller,snapshot,seed,seedMany,otherDevice,local,calls,references,remote,projections,record:()=>record,rows,storage,locks,request,online:v=>{online=v;},
-        snapshotTransform:v=>{snapshotTransform=v;},workbookEligible:v=>{workbookEligible=v;},
+        snapshotTransform:v=>{snapshotTransform=v;},workbookEligible:v=>{workbookEligible=v;},rejectWorkbook:v=>{rejectWorkbook=v;},
         protect:v=>{protect=v;},failHome:v=>{failHome=v;},failCommit:v=>{failCommit=v;},
         allowed:v=>{allowed=v;},lose:v=>{lose=v;},failLocal:v=>{failLocal=v;}};
 }
@@ -2171,4 +2172,153 @@ test("actual Check Workbook Route automatically restores a server-verified new a
     const after=f.calls.length;
     assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"pending");
     assert.equal(prompts,0);assert.equal(f.calls.length,after);
+});
+
+async function independentReturningFixture(){
+    const f=fixture(),a=stop("blocked","1 Example St",{source:"DCFS"}),
+        retired=stop("retired","100 Example St",{source:"GIS",latitude:35,longitude:-99,pinStatus:"manual",notes:"old"}),
+        mapping=f.seedMany([a,retired]),c=f.controller();
+    await c.initialize(f.snapshot(),mapping);
+    await c.deleteStop(retired);assert.equal((await c.resume()).pending,0);
+    f.online(false);await c.saveStop(stop(a.id,a.address,{...a,notes:"pending"}),a);
+    f.remote([remoteEdit(f.record(),mapping.blocked,"notes","competing")]);f.online(true);
+    const head=(await c.inspect())[0];
+    assert.equal((await c.resume()).code,"FIELD_CONFLICT");
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:"2026-12-06T13:00:00.000Z",addresses:[{address:retired.address,source:"GIS",orderIds:["WO-1"],
+            assignmentEvidence:[{orderId:"WO-1",importedAt:"2026-12-06T12:30:00.000Z",acceptedAt:"2026-12-06T12:40:00.000Z"}]}]};
+    f.workbookEligible(true);
+    const next=stop("import-id",retired.address,{source:"GIS"});
+    const invoke=()=>c.readdWorkbookStop(next,JSON.stringify(payload),payload.updatedAt,["WO-1"],{independent:true});
+    return {f,c,a,retired,mapping,head,payload,next,invoke};
+}
+test("independent verified readd recovers exact lost response even if the workbook later changes",async()=>{
+    const {f,c,a,retired,mapping,head,invoke}=await independentReturningFixture();
+    f.lose(true);
+    await assert.rejects(invoke());
+    const queue=await c.inspect();assert.equal(queue.length,2);
+    assert.equal(queue[1].independentWorkbook,true);assert.equal(queue[1].receipt,null);
+    assert.deepEqual(queue[0],head);
+    assert.equal(f.record().stops[mapping.retired].generation,2);
+    assert.equal(f.local.readStops().some(s=>s.address===retired.address),false);
+    f.lose(false);f.workbookEligible(false);
+    assert.deepEqual(await f.controller().resume(),{pending:1,paused:true,code:"FIELD_CONFLICT"});
+    const restored=f.local.readStops().find(s=>s.address===retired.address);
+    assert.equal(restored.id,"job_"+queue[1].envelope.operation.operationId);
+    assert.equal(restored.latitude,null);assert.equal(restored.notes,"");
+    assert.equal(f.local.readStops().find(s=>s.id===a.id).notes,"pending");
+    assert.deepEqual(await c.inspect(),[head]);
+    assert.equal(f.calls.filter(e=>e.operation.operationId===queue[1].envelope.operation.operationId).length,2);
+    const review=await c.reviewPending();assert.equal(review.resolvable,true);
+    await c.acceptSharedReview(review.entries[0].operationId);
+    assert.equal((await c.resume()).pending,0);
+    assert.equal(f.local.readStops().find(s=>s.id===a.id).notes,"competing");
+    assert.equal(f.local.readStops().find(s=>s.address===retired.address).id,restored.id);
+});
+test("independent readd receipt recovers after local write but before durable baseline commit",async()=>{
+    const {f,c,retired,mapping,head,invoke}=await independentReturningFixture();
+    f.failCommit(true);
+    await assert.rejects(invoke());
+    const queue=await c.inspect();assert.equal(queue.length,2);assert.ok(queue[1].receipt);
+    const row=f.local.readStops().find(s=>s.address===retired.address);
+    assert.equal(row.id,"job_"+queue[1].envelope.operation.operationId);
+    f.failCommit(false);
+    assert.deepEqual(await f.controller().resume(),{pending:1,paused:true,code:"FIELD_CONFLICT"});
+    assert.deepEqual(await c.inspect(),[head]);
+    assert.deepEqual(f.local.readStops().filter(s=>s.address===retired.address),[row]);
+    assert.equal(f.record().stops[mapping.retired].generation,2);
+    assert.equal(f.calls.filter(e=>e.operation.operationId===queue[1].envelope.operation.operationId).length,1);
+});
+test("definitive freshness rejection retires only the independent non-mutating readd intent",async()=>{
+    const {f,c,retired,mapping,head,invoke}=await independentReturningFixture();
+    const before=f.local.readStops();
+    f.rejectWorkbook(true);
+    assert.equal(await invoke(),false);
+    assert.deepEqual(f.local.readStops(),before);
+    assert.equal(f.record().stops[mapping.retired],undefined);
+    assert.deepEqual(await c.inspect(),[head]);
+    assert.equal((await c.reviewPending()).resolvable,true);
+    assert.ok(!f.local.readStops().some(s=>s.address===retired.address));
+});
+test("independent readd refuses overlapping pending identity and unknown local projection",async()=>{
+    const {f,c,a,retired,head,invoke}=await independentReturningFixture();
+    // A pending local identity may claim the same exact alias; do not
+    // restore merely because the original queued head is a field edit.
+    f.local.writeStops([stop(a.id,a.address,{...a,notes:"pending",addressAliases:[retired.address]})]);
+    const before=f.calls.length;
+    await assert.rejects(invoke());
+    assert.equal(f.calls.length,before);
+    assert.deepEqual(await c.inspect(),[head]);
+    f.local.writeStops([stop(a.id,a.address,{...a,notes:"pending"})]);
+    f.protect(true);
+    await assert.rejects(invoke());
+    assert.deepEqual(await c.inspect(),[head]);
+    assert.equal(f.calls.length,before);
+});
+test("actual explicit workbook check stages a verified returning address and new address during a disjoint conflict",async()=>{
+    const {f,c,a,retired,mapping,head,payload}=await independentReturningFixture();
+    const keep=stop("keep","200 Example St",{source:"GIS",latitude:35.4,longitude:-99.4,pinStatus:"manual"});
+    // Add a canonical live reference through the normal independent create
+    // path first, with the rejected note still awaiting review.
+    const before=f.local.readStops();
+    await c.withVerifiedWorkbookWrites(before,[...before,keep],[keep.id],()=>true);
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8"),
+        history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    const ids=new Set([a.id,keep.id]),oldTime="2026-12-01T12:00:00.000Z";
+    const active=history.startPendingRoute(history.stageWorkbookRoute(history.normalizeRouteHistory(null),
+        [keep.id],oldTime,ids,{[keep.id]:["OLD-1"]},null,"2026-12-01").history,ids,
+        {routeDate:"2026-12-01",departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"}).history;
+    const saved=history.writeRouteHistory(localStorage,active,ids),rawBefore=localStorage.getItem(history.STORAGE_KEY);
+    let authoritativeInbox={...payload,planningDate:"2026-12-06",addresses:[...payload.addresses,
+        {address:keep.address,source:"GIS",orderIds:["WO-2"]},{address:"300 New St",source:"DCFS",orderIds:["WO-3"]}]};
+    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,
+        workbookInboxApplying:false,FMRRouteConnection:{isConnected:()=>true,request:async kind=>{
+            assert.equal(kind,"workbookInbox");return authoritativeInbox;
+        }},jobs:f.local.readStops(),routeHistory:saved,routeIds:saved.google?.routeIds.slice()||[],activeRouteSlot:"google",
+        els:{googleDriveInboxStatus:{}},routeProjectionBusyReason:()=>null,FMRRouteHistory:history,renderNewRouteAvailable(){},
+        loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
+        confirm:msg=>{assert.ok(!msg.includes("previously deleted"));return true;},renderAll(){},
+        savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const write=f.local.writeStops;
+    f.local.writeStops=next=>{const ok=write(next);if(ok)context.jobs=f.local.readStops();return ok;};
+    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    vm.runInNewContext(slice("async function saveSharedStopList(","\nfunction blockSharedAddressDeletion")+"\n"+
+        slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
+    const load=async()=>JSON.stringify(authoritativeInbox);
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowStaleConfirmation:false}),"sync-review");
+    assert.equal(localStorage.getItem(history.STORAGE_KEY),rawBefore);
+    assert.equal(f.record().stops[mapping.retired],undefined);
+    f.workbookEligible(false);
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"sync-review");
+    assert.equal(localStorage.getItem(history.STORAGE_KEY),rawBefore);
+    f.workbookEligible(true);
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"newer");
+    const restored=context.jobs.find(s=>s.address===retired.address),added=context.jobs.find(s=>s.address==="300 New St");
+    assert.notEqual(restored.id,retired.id);assert.equal(restored.notes,"");assert.equal(restored.latitude,null);
+    assert.equal(f.record().stops[mapping.retired].generation,2);
+    assert.deepEqual(context.jobs.find(s=>s.id===keep.id),keep);
+    assert.deepEqual(await c.inspect(),[head]);
+    const after=history.readRouteHistory(localStorage);
+    assert.deepEqual(after.activePlan,saved.activePlan);
+    assert.deepEqual(after.pending.routeIds,[restored.id,keep.id,added.id]);
+    assert.deepEqual(after.pending.orderIdsByStopId,{[restored.id]:["WO-1"],[keep.id]:["WO-2"],[added.id]:["WO-3"]});
+    assert.equal(after.pending.planningDate,"2026-12-06");
+    assert.equal(f.local.readStops().find(s=>s.id===a.id).notes,"pending");
+});
+
+test("independent proof-bearing readd refuses unverified receipt generation and preserves both durable operations",async()=>{
+    const {f,c,retired,mapping,head,invoke}=await independentReturningFixture();
+    f.lose(true);await assert.rejects(invoke());f.lose(false);
+    const pending=await c.inspect(),before=f.local.readStops();
+    // Target changed after canonical readd. A later generation may not
+    // be silently substituted for the exact receipt.
+    f.remote([{kind:"delete",id:mapping.retired,generation:2,
+        baseRecordRevision:f.record().revision}]);
+    const result=await f.controller().resume();
+    assert.equal(result.paused,true);
+    assert.deepEqual(f.local.readStops(),before);
+    assert.deepEqual(await c.inspect(),pending);
+    assert.deepEqual(pending[0],head);
+    assert.ok(!f.local.readStops().some(s=>s.address===retired.address));
 });
