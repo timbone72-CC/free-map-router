@@ -61,6 +61,12 @@
         }
         return false;
     }
+    function workbookProof(w) {
+        return exact(w,["digest","updatedAt","orderIds"])&&proofToken(w.digest)&&
+            typeof w.updatedAt==="string"&&Number.isFinite(Date.parse(w.updatedAt))&&new Date(w.updatedAt).toISOString()===w.updatedAt&&
+            Array.isArray(w.orderIds)&&w.orderIds.length>0&&w.orderIds.length<=1000&&
+            w.orderIds.every(x=>typeof x==="string"&&x.length>0&&x.length<=256&&x===x.trim())&&new Set(w.orderIds).size===w.orderIds.length;
+    }
     function validateEnvelope(e) {
         const o = e?.operation, p = e?.proof;
         if (!exact(e,["operation","proof"]) || !exact(o,["schemaVersion","epoch","operationId","baseRevision","changes"]) ||
@@ -68,7 +74,8 @@
             typeof o.operationId !== "string" || !UUID.test(o.operationId) || !revision(o.baseRevision) ||
             !Array.isArray(o.changes) || !o.changes.length || o.changes.length > 100 ||
             o.changes.some(c => !["create","edit","private","delete","readd"].includes(c?.kind)) ||
-            !exact(p,["root","changes"]) || typeof p.root !== "string" || !HASH.test(p.root) ||
+            !(exact(p,["root","changes"])||exact(p,["root","changes","workbook"])&&
+                o.changes.length===1&&o.changes[0].kind==="readd"&&workbookProof(p.workbook)) || typeof p.root !== "string" || !HASH.test(p.root) ||
             !Array.isArray(p.changes) || p.changes.length !== o.changes.length ||
             !o.changes.every((c,i)=>validChange(c,p.changes[i])) ||
             (o.changes.some(c=>c.kind==="delete")&&(!o.changes.every(c=>c.kind==="delete")||new Set(o.changes.map(c=>c.id)).size!==o.changes.length)) ||
@@ -221,9 +228,16 @@
                         if(await applyReceipt(clone(e.envelope),clone(e.receipt))!==true)
                             throw fail("SYNC_LOCAL_APPLY_REQUIRED");
                         q.entries.shift(); await persist(q);
-                    } catch(e) {
-                        emit("paused",q.entries.length,e?.code||"SYNC_UNCONFIRMED");
-                        return {pending:q.entries.length,paused:true,code:e?.code||"SYNC_UNCONFIRMED"};
+                    } catch(error) {
+                        // A definite server rejection before dispatch (or an
+                        // exact receipt replay if already committed) is safe
+                        // to retire for this non-local-mutating intent only.
+                        if(!e.receipt&&e.envelope.proof.workbook&&error?.statusCode===409&&
+                            error.code==="WORKBOOK_FRESHNESS_REQUIRED"){
+                            q.entries.shift();await persist(q);
+                        }
+                        emit("paused",q.entries.length,error?.code||"SYNC_UNCONFIRMED");
+                        return {pending:q.entries.length,paused:true,code:error?.code||"SYNC_UNCONFIRMED"};
                     }
                 }
                 emit(q.entries.length?"pending":"idle",q.entries.length);

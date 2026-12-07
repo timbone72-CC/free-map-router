@@ -876,6 +876,28 @@
                 return {change,proof:{removal:state.snapshot.proofs.removals.readds[tomb.id+":"+tomb.generation]}};
             });
         }
+        async function readdWorkbookStop(stop,rawInbox,updatedAt,orderIds){
+            stop=clone(stop);orderIds=clone(orderIds);
+            return serial(async()=>{
+                const state=await recoverProjection(),pending=await queue.inspect();
+                requireOk(isConnected()&&pending.length===0,"SYNC_PENDING_REVIEW");
+                const tomb=deletedMatch(state,stop);
+                requireOk(tomb,"SYNC_DELETION_REVIEW");
+                const change={kind:"readd",id:tomb.id,generation:tomb.generation,deletedRevision:tomb.deletedRevision,...groups(stop)};
+                checkRemoval(state,change);
+                const {record:r,proofs:p}=state.snapshot;
+                const digestBytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(JSON.parse(rawInbox)))));
+                const digest=Array.from(new Uint8Array(digestBytes),b=>b.toString(16).padStart(2,"0")).join("");
+                const envelope={operation:{schemaVersion:1,epoch:r.epoch,operationId:crypto.randomUUID(),baseRevision:r.revision,changes:[change]},
+                    proof:{root:p.root,changes:[{removal:p.removals.readds[tomb.id+":"+tomb.generation]}],
+                        workbook:{digest,updatedAt,orderIds}}};
+                const check=await request("sharedSync",{workbookCheck:envelope});
+                requireOk(exact(check,["eligible"])&&typeof check.eligible==="boolean","SYNC_WORKBOOK_REVIEW");
+                if(!check.eligible)return false;
+                authorized();requireOk(isConnected(),"SYNC_WORKBOOK_REVIEW");
+                await queue.enqueue(envelope);return true;
+            });
+        }
         function checkProgress(before,after,allowRetirement=false){
             const a=before.record,b=after.record;
             requireOk(a.epoch===b.epoch&&b.revision>=a.revision,"SYNC_EPOCH_REVIEW");
@@ -1190,7 +1212,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

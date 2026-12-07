@@ -14,7 +14,7 @@ const stop=(id,address,extra={})=>contract.normalizeStop({id,address,...extra});
 function fixture(){
     const rows=new Map(),calls=[],references={routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]};
     const tails=new Map();
-    let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false,snapshotTransform=null;
+    let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false,snapshotTransform=null,workbookEligible=false;
     const projections=[];
     let stops=[],home=null,preference=true,record=createRecord(scope);
     const clone=v=>structuredClone(v);
@@ -30,7 +30,9 @@ function fixture(){
         assert.equal(kind,"sharedSync");
         if(!online)throw Error("offline");
         if(e===undefined)return snapshotTransform?snapshotTransform(snapshot()):snapshot();
-        calls.push(clone(e));proof.verify(e.operation,e.proof,scope.deviceId);
+        if(e.workbookCheck)return {eligible:workbookEligible};
+        calls.push(clone(e));const {workbook,...baselineProof}=e.proof;proof.verify(e.operation,baselineProof,scope.deviceId);
+        if(workbook&&!workbookEligible)throw Object.assign(Error("stale workbook"),{code:"WORKBOOK_FRESHNESS_REQUIRED",statusCode:409});
         let result;
         try{result=applyOperation(record,e.operation,{...scope,authorize:()=>true,canDelete:()=>true});}
         catch(e){e.statusCode=409;throw e;}
@@ -86,7 +88,7 @@ function fixture(){
         record=result.record;return result.receipt;
     }
     return {controller,snapshot,seed,seedMany,otherDevice,local,calls,references,remote,projections,record:()=>record,rows,storage,locks,request,online:v=>{online=v;},
-        snapshotTransform:v=>{snapshotTransform=v;},
+        snapshotTransform:v=>{snapshotTransform=v;},workbookEligible:v=>{workbookEligible=v;},
         protect:v=>{protect=v;},failHome:v=>{failHome=v;},failCommit:v=>{failCommit=v;},
         allowed:v=>{allowed=v;},lose:v=>{lose=v;},failLocal:v=>{failLocal=v;}};
 }
@@ -2091,4 +2093,82 @@ test("ordinary Sync recovers independent pre-intent failure without a current ex
     assert.deepEqual(await c.inspect(),[head]);
     assert.equal(f.local.readStops().find(s=>s.address===added.address).id,added.id);
     assert.equal((await c.reviewPending()).resolvable,true);
+});
+
+test("explicit workbook readd carries exact server proof and does not create a local row before acknowledgement",async()=>{
+    const f=fixture(),a=stop("local-a","100 Example St",{source:"GIS"}),sid=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid});await c.deleteStop(a);await c.resume();
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:"2026-12-06T13:00:00.000Z",addresses:[{address:a.address,source:"GIS",orderIds:["WO-1"]}]};
+    const next=stop("new-a",a.address,{source:"GIS"}),raw=JSON.stringify(payload);
+    assert.equal(await c.readdWorkbookStop(next,raw,payload.updatedAt,["WO-1"]),false);
+    assert.equal((await c.inspect()).length,0);
+    f.workbookEligible(true);
+    assert.equal(await c.readdWorkbookStop(next,raw,payload.updatedAt,["WO-1"]),true);
+    assert.equal(f.local.readStops().length,0);
+    const [entry]=await c.inspect();
+    assert.equal(entry.envelope.proof.workbook.digest,require("../fmr-workbook-readd-proof.js").digest(payload));
+    assert.deepEqual(entry.envelope.proof.workbook.orderIds,["WO-1"]);
+    assert.equal((await c.resume()).pending,0);
+    assert.equal(f.record().stops[sid].generation,2);
+    assert.notEqual(f.local.readStops()[0].id,a.id);
+});
+
+test("actual Check Workbook Route automatically restores a server-verified new assignment without an extra confirmation",async()=>{
+    const f=fixture(),retired=stop("retired","100 Example St, Elk City, OK 73644"),
+        kept=stop("kept","200 Example St, Elk City, OK 73644",{source:"GIS",latitude:35.4,longitude:-99.4,pinStatus:"manual"}),
+        retiredServer=f.seed(retired),keptServer=f.seed(kept),c=f.controller();
+    await c.initialize(f.snapshot(),{retired:retiredServer,kept:keptServer});
+    await c.deleteStop(retired);assert.equal((await c.resume()).pending,0);
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
+    const history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    let approve=false,prompts=0,authoritativeInbox;
+    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,workbookInboxApplying:false,
+        FMRRouteConnection:{isConnected:()=>true,request:async kind=>{
+            assert.equal(kind,"workbookInbox");return authoritativeInbox;
+        }},jobs:f.local.readStops(),routeHistory:history.normalizeRouteHistory(null),
+        routeIds:[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
+        loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
+        confirm:message=>{if(message.includes("previously deleted")){prompts++;assert.match(message,/100 Example St/);return approve;}return true;},
+        renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const original=f.local.writeStops;
+    f.local.writeStops=next=>{const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
+    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    vm.runInNewContext(slice("async function saveSharedStopList(","\nfunction blockSharedAddressDeletion")+"\n"+
+        slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:new Date().toISOString(),planningDate:"2026-12-06",addresses:[
+            {address:retired.address,source:"GIS",orderIds:["100001","100002"],expectedPay:10,expectedPayComplete:true},
+            {address:kept.address,source:"GIS",orderIds:["100003"]},
+            {address:"300 Example St, Elk City, OK 73644",source:"DCFS",orderIds:["100004"]}]};
+    payload.addresses[0].assignmentEvidence=payload.addresses[0].orderIds.map(orderId=>({
+        orderId,importedAt:new Date(Date.parse(payload.updatedAt)-60000).toISOString(),
+        acceptedAt:new Date(Date.parse(payload.updatedAt)-30000).toISOString()
+    }));
+    authoritativeInbox=payload;f.workbookEligible(true);
+    const load=async()=>JSON.stringify(payload),before=f.calls.length;
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowStaleConfirmation:false}),"sync-review");
+    assert.equal(prompts,0);assert.equal(f.calls.length,before);assert.equal(context.routeHistory.pending,null);
+    // Background refresh still cannot re-add. The explicit check needs
+    // no additional confirmation after exact server proof.
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"newer");
+    assert.equal(prompts,0);
+    assert.equal((await c.resume()).pending,0);
+    assert.equal(f.record().stops[retiredServer].generation,2);
+    assert.equal(f.calls[before].operation.changes[0].kind,"readd");
+    assert.deepEqual(f.calls[before].proof.workbook.orderIds,["100001","100002"]);
+    assert.equal(context.jobs.length,3);
+    const restored=context.jobs.find(s=>s.address===retired.address);
+    assert.notEqual(restored.id,retired.id);
+    assert.deepEqual(context.jobs.find(s=>s.id===kept.id),kept);
+    const stored=history.readRouteHistory(localStorage,new Set(context.jobs.map(s=>s.id)));
+    assert.equal(stored.pending.planningDate,payload.planningDate);
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[restored.id]),["100001","100002"]);
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[kept.id]),["100003"]);
+    const added=context.jobs.find(s=>s.address.startsWith("300 "));
+    assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[added.id]),["100004"]);
+    const after=f.calls.length;
+    assert.equal(await context.syncWorkbookInboxFrom(load,{allowDeletedReaddConfirmation:true}),"pending");
+    assert.equal(prompts,0);assert.equal(f.calls.length,after);
 });

@@ -293,3 +293,66 @@ live environment prerequisites and reality gate, explicit Level 3
 approval and operator acceptance remain outstanding.
 
 Audit-correction focused tests: 150 passed, zero failures. Producer/receiver artifact SHA-256: 4c80a9e785030e1f4e6a4cc20456f383a667d6c4fc1ed2098ffb182fe510ea39.
+
+## Authorized companion: original assignment timing evidence
+
+Supersedes the prior withdrawal of the incomplete version-only proof.
+Owner explicitly authorized the companion workbook export and this
+integration. No producer import/commit changes or new workbook columns.
+Workbook source inspection at 346034e6 confirmed Step 2 Imported_At
+and new Job_Log commit Import_Date, with normal same-ID updates only
+using the existing approved mutable-field list (neither date nor ID).
+The optional v1 row assignmentEvidence contains exact orderId,
+importedAt and acceptedAt; both are canonical original stored dates.
+Missing, ambiguous, duplicate or invalid evidence is omitted at export;
+oversize optional metadata is dropped rather than dropping any jobs.
+
+Reintroduce only the previously reviewed same-reservation fence owner:
+after an acknowledged canonical deletion, observe the pinned inbox
+provider version and server time, storing one bounded optional
+workbookFence in the existing reservation document. Reuse existing
+owner/device authorization, pinned reads, revision, generation,
+reference checks and exact receipt/replay. No new service, database,
+credentials, permissions or permanent address schema. Require current
+artifact digest, exact unique raw IDs and normalized/corrected identity,
+later provider version, send after observation, and ALL IDs on the
+returning stop to have original import and acceptance times strictly
+after the conservative deletion observation, import <= acceptance <= send
+<= server now. Server independently reads the exact governed artifact
+and current correction record before dispatch while holding the
+reservation; a browser claim alone is not authority. Old assignment
+resend and mixed old/new stop, legacy, clock ambiguity, missing or
+invalid evidence, absent deletion fence and changed artifact retain
+review. Existing explicit confirmation remains for such cases. No
+local address before confirmed removal-owner receipt; no prior
+generation work/pin/notes restoration without approved correction
+evidence. Re-read current inbox before re-add and after receipt before
+staging; keep final isolated staging check and independent queue
+recovery from eb47977. No automatic re-add while an unrelated queue
+head remains: that combination still needs the targeted receipt
+projection/recovery implementation. Do not claim the full batch closed.
+
+Assumptions to verify in reality gate: actual workbook exporter is
+authorized writer of exact pinned inbox, no alternate mutable writer,
+healthy stored Date values and coherent server clocks, exact current
+epoch and workspace, current reservation and protected reference
+owner. New global observation is deliberately conservative (earlier
+deletions/assignments may require review); no retroactive evidence
+invented. Legacy automatic proof cannot be forged from a later send.
+Extra provider reads only through existing owner on confirmed deletion
+and explicit returning-address preflight/dispatch. No polling.
+
+Prior 150/150 audit tests and full CI are historical, not final after
+this change. Producer/reconciliation 43/43 and additional size test
+1/1, FRN grouped focused 168/168 and actual Check Workbook Route
+focused 1/1, actual cross-system fixture with real Send action and
+exact two synthetic IDs through verifier passes; old per-assignment
+timestamp rejected. No live writes or deployment. Final complete suites
+on both runtime heads, independent preservation, real target
+prerequisites and cross-system reality gate, remaining unrelated
+conflict re-add acceptance, explicit Level 3 pre-merge authorization
+and ordered receiver-first rollout outstanding. Prior deployed
+candidate pr293-3a46817 unchanged. Rollback through protected prior
+candidate and prior workbook source; settle marked queue entries first.
+
+Companion workbook draft head: ce25e2f696a16b96bed7d24e6f0fc50001689255. Synthetic artifact SHA-256: f64855880f163f717dceb94cb795df6b4c5e9c61b26fac27b22de2cafa4dbd3a.
