@@ -313,3 +313,32 @@ test("an empty route cannot retain a stale optimizer label", () => {
 
     assert.equal(cleared.google, null);
 });
+
+test("pin timing invalidation targets affected slots and days, preserving exact completion and pending work",()=>{
+    const api=require("../route-history.js"),storage=memoryStorage();
+    const time="2026-12-06T14:00:00Z";
+    const schedule=ids=>({basisKey:"saved-basis",vehicleStartTime:time,vehicleEndTime:"2026-12-06T20:00:00Z",
+        travelDurationSeconds:60,totalServiceDurationSeconds:120,waitDurationSeconds:0,visits:ids.map(stopId=>({stopId,startTime:time}))});
+    const g=ids=>({routeIds:ids,optimizationStatus:"google_optimized",schedule:schedule(ids)});
+    const b=ids=>({routeIds:ids,optimizationStatus:"basic_optimized"});
+    const day=(dayId,ids,date)=>({dayId,revision:1,updatedAt:time,dayContext:{routeDate:date,departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"},google:g(ids),basic:b(ids)});
+    const before=api.writeRouteHistory(storage,api.normalizeRouteHistory({version:7,
+        activePlan:{planId:"pin-plan",revision:1,updatedAt:time,activeDayId:"d1",workItems:[],
+            standaloneStops:[{stopId:"a",assignedDate:"2026-12-06"},{stopId:"done",assignedDate:"2026-12-06"},{stopId:"b",assignedDate:"2026-12-07"}],
+            days:[{...day("d1",["a"],"2026-12-06"),completedStandaloneStops:[{stopId:"done",completedAt:time}]},day("d2",["b"],"2026-12-07")]},
+        pending:{routeIds:["pending"],sourceUpdatedAt:time}}));
+    assert.ok(before.google.schedule);
+    const after=api.invalidateStopPinTiming(storage,["a"]);
+    assert.equal(after.google.schedule,null);
+    assert.equal(after.google.optimizationStatus,"not_optimized");
+    assert.equal(after.basic.optimizationStatus,"not_optimized");
+    assert.deepEqual(after.google.routeIds,before.google.routeIds);
+    assert.deepEqual(after.basic.routeIds,before.basic.routeIds);
+    assert.deepEqual(after.activePlan.days[0].completedStandaloneStops,before.activePlan.days[0].completedStandaloneStops);
+    assert.deepEqual(after.activePlan.days[1],before.activePlan.days[1]);
+    assert.deepEqual(after.activePlan.standaloneStops,before.activePlan.standaloneStops);
+    assert.deepEqual(after.pending,before.pending);
+    const saved=storage.getItem(api.STORAGE_KEY);
+    api.invalidateStopPinTiming(storage,["a","unrelated"]);
+    assert.equal(storage.getItem(api.STORAGE_KEY),saved);
+});

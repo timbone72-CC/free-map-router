@@ -1,7 +1,8 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** IN PROGRESS — ROUTE PLANNER AND ROUTE-FOCUSED PHASE 6 ACTIVE / PHASES 3–5 PREPARE ONLY, IMPLEMENTATION DEFERRED  
-**Updated:** 2026-12-06  
+**Status:** IN PROGRESS — ROUTE PLANNER AND ROUTE-FOCUSED PHASE 6 ACTIVE / PHASES 3–5 PREPARE ONLY, IMPLEMENTATION DEFERRED
+
+**Updated:** 2026-12-06
 
 **Primary repo:** `timbone72-CC/free-map-router`
 
@@ -373,7 +374,7 @@ This phase is cross-application work and must use the Integration Contract / Cro
 
 ### Phase 2K — Replanning, Persistence, Road Avoidance, and Real-World Soak
 
-**Status — 2026-12-06:** IN PROGRESS. Historical December 3 checkpoint: candidate `fmr-route-optimizer-00138-vxj`, runtime `0b5b11ff19149278592575b8109987ea8de9eb73`, exact CI 1,188/1,188. Latest confirmed candidate deployment in current development record: `fmr-route-optimizer-pr290-9685d2a`, runtime merge `9685d2aa60c539d977902e6ca1b39f1db61c0774`, PR #290 exact CI 1,242/1,242; operator accepted label sync. At that deployment production remained on `00098-ln5`; refresh actual deployment state before release. PR #291 is open, not deployed/accepted. PR #284 is open and inactive. Do not equate historical or candidate acceptance with production cutover.
+**Status — 2026-12-06:** IN PROGRESS. Historical December 3 checkpoint: candidate `fmr-route-optimizer-00138-vxj`, runtime `0b5b11ff19149278592575b8109987ea8de9eb73`, exact CI 1,188/1,188. PR #290 exact CI 1,242/1,242; operator accepted label sync on `fmr-route-optimizer-pr290-9685d2a`. Latest confirmed candidate deployment: `fmr-route-optimizer-pr291-41f9519`, runtime merge `41f9519fc40f4a4929a9276998ec312cf1fd4e13`, exact PR #291 CI 1,250/1,250, independent preservation passed, Cloud Build `7d42f93f-158e-4d83-a5be-8b4e6862c824` SUCCESS, exact live runtime assets matched. At that deployment production remained on `00098-ln5`; refresh actual deployment state before release. PR #291 merged and candidate-deployed; operator device acceptance remains outstanding. PR #284 is open and inactive. Do not equate historical or candidate acceptance with production cutover.
 
 #### Implemented and candidate-deployed
 
@@ -396,7 +397,7 @@ Read with [SINGLE_OWNER_MULTI_DEVICE_CONTRACT.md](../SINGLE_OWNER_MULTI_DEVICE_C
 
 | Batch | Remaining scope | Current evidence / completion gate |
 | --- | --- | --- |
-| 1. Targeted shared address sync | Finish verified pin acceptance, then reconcile Home, workday preferences and address corrections with affected-only timing invalidation and existing busy/conflict protections. | Contract adopted #288–289; notes/labels #290 deployed and operator accepted. Open #291 has 87/87 final focused tests; full exact-head CI, independent preservation, explicit merge approval, candidate deploy and device acceptance remain. |
+| 1. Targeted shared address sync | Finish verified pin acceptance, then reconcile Home, workday preferences and address corrections with affected-only timing invalidation and existing busy/conflict protections. | Contract adopted #288–289; notes/labels #290 deployed and operator accepted. #291 merged after 87/87 focused tests, 1,250/1,250 complete CI, independent preservation and explicit approval; exact candidate deployment verified. Device acceptance remains. |
 | 2. Workbook reception and targeted conflicts | Automatically resolve/re-add verified legitimate fresh work at deleted addresses; reconcile devices that missed generation changes; isolate unrelated review from valid imports/restores. Preserve new-route confirmation, exact Order IDs, approved corrections and stale-replay protection. | Remaining. Investigate known 16-job inbox versus 21-job backup discrepancy separately on producer side; never fabricate omitted jobs. Actual producer/consumer acceptance required for affected handoffs. |
 | 3. Live active-plan and gig sync | One logical current plan across approved devices: both route versions, Days, exact assignments and completion. Complete on one device and continue on another. Evaluate manual-gig occurrence sync as a separate governed slice. | #284 open, inactive storage foundation; reconcile latest main/contract before reuse. Resource claim, authorized session, observed-base/intent verification, deletion guards, recovery and client integration remain. No second plan owner or historical archive. |
 | 4. Field execution and changing work | Design genuine driving-route pause/resume; operator-controlled staging/placement of new work mid-plan; protect locked/started/completed work when replanning or moving unfinished work between Days. Review clear/rolling-backup semantics separately. | Remaining design/acceptance. Preserve existing replan, chosen start, Google insertion, navigation, completion and recovery. Verify live preview/Cancel, Apply, navigation, completion, reopen and recovery where evidence remains missing. One verified rolling backup independent of active-plan sync. |

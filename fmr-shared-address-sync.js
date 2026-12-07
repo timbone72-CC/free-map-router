@@ -678,6 +678,20 @@
                 return equal(oldRest,newRest)&&(oldLabel!==newLabel||oldNotes!==newNotes);
             });
         }
+        // Same-generation canonical pins may change after a verified owner
+        // edit. Never treat an identity/source change or a missing/downgraded
+        // pin as a harmless location update. Existing conflict checks precede this.
+        function verifiedPinOnlyIds(before,after,ids){
+            return ids.filter(k=>{
+                if(!Object.hasOwn(before,k)||!Object.hasOwn(after,k))return false;
+                const old=groups(before[k]),next=groups(after[k]),pin=next.pin;
+                return equal(old.identity,next.identity)&&old.source===next.source&&
+                    !equal(old.pin,pin)&&["manual","geocoded"].includes(pin.pinStatus)&&
+                    Number.isFinite(pin.latitude)&&Number.isFinite(pin.longitude)&&
+                    Math.abs(pin.latitude)<=90&&Math.abs(pin.longitude)<=180&&
+                    (old.pin.pinStatus!=="manual"||pin.pinStatus==="manual");
+            });
+        }
         const hasRemovalOwner=typeof local.applyConfirmedRemovals==="function";
         function confirmedRemovedIds(state,snapshot){
             // Progress and mapped-generation checks precede this helper.
@@ -735,12 +749,14 @@
             requireOk(preference===before.homeByEnabled||preference===target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
             const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
+            const pinOnly=verifiedPinOnlyIds(before.stops,target.stops,ids);
             const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
             const needsStops=!equal(current,target.stops),needsHome=!equal(h,target.home),needsPreference=preference!==target.homeByEnabled;
             if(needsStops||needsHome||needsPreference){
                 authorized();
                 const projection={changedLocalIds:ids,homeChanged,preferenceChanged,
                     ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
+                    ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {}),
                     ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})};
                 requireOk(local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
                 if(!hasRemovalOwner){
@@ -762,6 +778,7 @@
             await persist(next);
             if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged,preferenceChanged,
                 ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
+                ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {}),
                 ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})});
             return next;
         }
@@ -819,13 +836,15 @@
             validateMappings(mapping,snapshot);
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
             const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
+            const pinOnly=verifiedPinOnlyIds(before.stops,target.stops,ids);
             const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
             if(!ids.length&&!homeChanged&&!preferenceChanged){
                 if(!equal(state.snapshot,snapshot))await persist({...state,snapshot});
                 return {projected:false};
             }
             requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged,
-                ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {})})===true,"SYNC_ROUTE_REVIEW");
+                ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
+                ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {})})===true,"SYNC_ROUTE_REVIEW");
             await persist({...state,journal:{snapshot,mapping,target}});
             await recoverProjection();
             return {projected:true,changed:ids.length,homeChanged,preferenceChanged};
