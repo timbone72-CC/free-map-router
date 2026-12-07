@@ -78,7 +78,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     async function validateState(state, workspaceId) {
         if (!exact(state, ["workspace", "memberships", "resources",
-            ...["permissions", "devices", "deviceAllowance", "entitlements", "ownerDelivery", "adminFactorGeneration", "sharedSyncFileId"].filter(key => state && Object.hasOwn(state, key))]) ||
+            ...["permissions", "devices", "deviceAllowance", "entitlements", "ownerDelivery", "adminFactorGeneration", "sharedSyncFileId", "activeRouteFileId"].filter(key => state && Object.hasOwn(state, key))]) ||
             !exact(state.workspace, ["schemaVersion", "environment", "workspaceId", "ownerSubject", "status"]) ||
             state.workspace.schemaVersion !== 1 || state.workspace.environment !== environment ||
             state.workspace.workspaceId !== workspaceId || !subject(state.workspace.ownerSubject) ||
@@ -134,6 +134,12 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
              !/^[A-Za-z0-9_-]{1,256}$/.test(state.sharedSyncFileId) ||
              state.sharedSyncFileId === state.resources?.folderId ||
              Object.values(state.resources?.fileIds ?? {}).includes(state.sharedSyncFileId))) throw unavailable();
+        if (Object.hasOwn(state, "activeRouteFileId") &&
+            (environment !== "candidate" || !state.sharedSyncFileId ||
+             typeof state.activeRouteFileId !== "string" ||
+             !/^[A-Za-z0-9_-]{1,256}$/.test(state.activeRouteFileId) ||
+             [state.sharedSyncFileId, state.resources?.folderId,
+                ...Object.values(state.resources?.fileIds ?? {})].includes(state.activeRouteFileId))) throw unavailable();
         // Use the same strict resource validator as the access resolver.
         // Normalize status only for structural validation, never for a real access decision.
         const validator = createWorkspaceAccess({ environment, readAccessSnapshot: async () => ({
@@ -884,6 +890,89 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         return Object.freeze({ ...decision, sharedSyncFileId: fileId });
     }
 
+    // Inactive current-route claim: reuse the same global claim namespace and
+    // workspace CAS. Only a private, verified create/readback workflow may register.
+    async function routeClaim(workspaceId, fileId) {
+        const documentPath = claimPath(fileId);
+        const claim = await call({method:"GET",url:BASE+"/"+documentPath},["NOT_FOUND"]);
+        if (!claim) throw denied();
+        const data=claim.data;
+        let v;
+        try {
+            if(data.name!==ROOT+"/"+documentPath || !stamp(data.updateTime) ||
+                !exact(data.fields,["claim"]) || !exact(data.fields.claim,["stringValue"]) ||
+                typeof data.fields.claim.stringValue!=="string" ||
+                Buffer.byteLength(data.fields.claim.stringValue)>4096) throw Error();
+            v=JSON.parse(data.fields.claim.stringValue);
+        } catch { throw unavailable(); }
+        if(!exact(v,["schemaVersion","environment","workspaceId","resourceId"]) ||
+            v.schemaVersion!==1 || v.environment!==environment || v.workspaceId!==workspaceId ||
+            v.resourceId!==fileId) throw denied();
+    }
+    function activeRouteScope(state, input) {
+        if(state.workspace.status!=="active" || state.workspace.ownerSubject!==input.ownerSubject ||
+            state.resources.grantSubject!==input.ownerSubject || state.resources.folderId!==input.folderId ||
+            FILE_KINDS.some(k=>state.resources.fileIds[k]!==input.fileIds[k]) ||
+            state.sharedSyncFileId!==input.sharedFileId ||
+            !state.memberships.some(m=>m.subject===input.ownerSubject&&m.role==="owner"&&m.status==="active") ||
+            state.memberships.some(m=>m.subject!==input.ownerSubject&&m.status==="active")) throw denied();
+        requireFeature(state,now(),"route.build");
+        requireFeature(state,now(),"shared.read");
+    }
+    async function inspectActiveRouteProvisioning(input) {
+        if(!allowProvisioning || environment!=="candidate" ||
+            !exact(input,["workspaceId","ownerSubject","folderId","fileIds","sharedFileId"]) ||
+            !id(input.workspaceId)||!subject(input.ownerSubject)||!exact(input.fileIds,FILE_KINDS) ||
+            typeof input.sharedFileId!=="string"||!input.sharedFileId) throw denied();
+        const row=await readState(input.workspaceId);
+        if(!row || Object.hasOwn(row.state,"activeRouteFileId")) throw denied();
+        activeRouteScope(row.state,input);
+        await routeClaim(input.workspaceId,input.sharedFileId);
+        const latest=await readState(input.workspaceId);
+        if(!latest||latest.version!==row.version)throw stale();
+        activeRouteScope(latest.state,input);
+        return {version:row.version};
+    }
+    async function registerActiveRouteResource(input) {
+        if(!exact(input,["workspaceId","ownerSubject","folderId","fileIds","sharedFileId","fileId","expectedVersion"]) ||
+            !stamp(input.expectedVersion)||typeof input.fileId!=="string"||
+            !/^[A-Za-z0-9_-]{1,256}$/.test(input.fileId))throw denied();
+        const {fileId,expectedVersion,...scope}=input;
+        if((await inspectActiveRouteProvisioning(scope)).version!==expectedVersion)throw stale();
+        const row=await readState(scope.workspaceId);
+        if(!row||row.version!==expectedVersion)throw stale();
+        activeRouteScope(row.state,scope);
+        if(Object.hasOwn(row.state,"activeRouteFileId"))throw denied();
+        const next={...row.state,activeRouteFileId:fileId};
+        await validateState(next,scope.workspaceId);
+        const write=createWrite(path(scope.workspaceId),"state",next);
+        write.currentDocument={updateTime:row.version};
+        const claim=createWrite(claimPath(fileId),"claim",{schemaVersion:1,environment,workspaceId:scope.workspaceId,resourceId:fileId});
+        const result=await call({method:"POST",url:BASE+":commit",data:{writes:[write,claim]}},
+            ["ALREADY_EXISTS","FAILED_PRECONDITION","ABORTED","NOT_FOUND"]);
+        if(!result)throw stale();
+        if(!stamp(result.data?.commitTime)||result.data.writeResults?.length!==2||
+            !result.data.writeResults.every(r=>stamp(r.updateTime)))throw unavailable();
+        return {version:result.data.writeResults[0].updateTime};
+    }
+    async function authorizeActiveRoute(identity, credential, action) {
+        if(environment!=="candidate"||!validIdentity(identity)||!["read","write"].includes(action))throw denied();
+        const row=await readState(identity.workspaceId);
+        if(!row?.state.activeRouteFileId||!row.state.sharedSyncFileId ||
+            row.state.memberships.some(m=>m.subject!==identity.subject&&m.status==="active"))throw denied();
+        const intents=[{action:"route.build"},{action:"shared.read",category:"addresses"},
+            {action:"shared.read",category:"pins"},
+            ...(action==="write"?[{action:"shared.write",category:"addresses"}]:[])];
+        const decision=await businessDecision(identity,credential,intents,true,row);
+        if(decision.grantSubject!==identity.subject)throw denied();
+        await routeClaim(identity.workspaceId,row.state.sharedSyncFileId);
+        await routeClaim(identity.workspaceId,row.state.activeRouteFileId);
+        const latest=await readState(identity.workspaceId);
+        if(!latest||latest.version!==row.version)throw stale();
+        for(const intent of intents)requireFeature(latest.state,now(),intent.action);
+        return Object.freeze({...decision,sharedSyncFileId:row.state.sharedSyncFileId,activeRouteFileId:row.state.activeRouteFileId});
+    }
+
     // Capacity planning only, not an invitation or reservation. Future
     // membership activation must check the prospective count inside its own
     // CAS operation on this same workspace document.
@@ -1235,7 +1324,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     return Object.freeze({ readAccessSnapshot, createInitialOwnerWorkspace, inspectCandidateProvisioning, readPolicySnapshot,
         readPermissionSettings, updatePermissionSettings, registerPendingDevice, authenticateDevice, listDevices, updateDevice,
-        authorizeLicensedAction, authorizeBusiness, authorizeSharedSync, inspectSharedSyncProvisioning, registerSharedSyncResource, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
+        authorizeLicensedAction, authorizeBusiness, authorizeSharedSync, inspectSharedSyncProvisioning, registerSharedSyncResource, authorizeActiveRoute, inspectActiveRouteProvisioning, registerActiveRouteResource, readUserCapacity, updateEntitlements, listMembers, updateMembership, bootstrapOwnerDevice, recoverOwnerDevice, beginOwnerDelivery, finishOwnerDelivery,
         beginAdminEnrollment, finishAdminEnrollment, ownerPendingContext, inspectInstallation, prepareMemberInvitation });
 }
 

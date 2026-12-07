@@ -133,3 +133,52 @@ Rollback: abandon this branch or revert its inactive four-path diff;
 the prior candidate and live workspace remain unchanged. Stage 2B
 authorization, resource claim, deletion guard, timing and recovery
 remain outstanding. Explicit Level 3 pre-merge approval not granted.
+
+## Stage 2B — inactive trusted authorization, claims, intent and reference guard
+
+Owner authorized a bulk development batch, not activation. Reconciled branch
+baseline d174dad56401ef5db244842e1780d47fb7deeced; current main eec4c755.
+Reuse workspace state, global resource claims, existing route.build and
+permanentSync entitlements, approved devices, grant generation and HMAC
+key ownership. Optional candidate-only activeRouteFileId may be registered
+by the private provisioning store using a CAS workspace revision plus
+create-only globally unique claim. Check exact six existing pins, shared
+pin/claim, candidate scope, active licensed sole owner and no collisions.
+No live claim, file, secret, scope or permission is created by this batch.
+
+The inactive internal service binds current session and device, licensed
+owner decisions, route/shared resource claims and current grant at every
+storage gate. Read returns a scoped HMAC proof of the exact observed route
+epoch/revision/digest. A separately prepared exact-operation proof binds
+that observed base and exact proposed JSON bytes to the same device. It
+does not establish human confirmation; the eventual UI must preserve the
+existing explicit replace/clear confirmation before invoking this path.
+Normal saves recheck the observed digest under the existing storage gate;
+exact engine-verified replay is the only exception. No new public endpoint,
+client code, or recovery command. No trust in caller-provided approval flags.
+
+Inactive shared deletion reference check composes with the existing guard,
+under its existing reservation and rechecks the pinned current route. It
+permits unrelated deletes and rejects overlapping/stale references before
+dispatch. It is an interim fail-closed boundary, NOT the final deletion
+workflow: a coordinated recoverable exact-reference retirement must precede
+activation so a confirmed delete never requires clearing the whole route.
+No change to current live deletion or fresh-work re-add behavior.
+
+Read surfaces: current workspace/claims, grant binding, route and shared
+record. Write surfaces (fixtures only): candidate workspace optional pin
+and global claim, single route record through existing reservation; no
+backup, shared address or workbook writes from the route service. Existing
+1 MiB record/operation bound, 128 KiB workspace bound and exact route
+generation validation remain. HMAC proof contains no route history.
+Uncertain dispatch remains existing reservation recovery; no new retry or
+automatic lock release. Private Drive create/readback workflow, coordinated
+deletion retirement, private recovery binding, device mapping, planning/
+timing/gig support and UI intent/activation remain separately gated.
+No workbook/router integration impact in this inactive slice. Focused
+tests exercise real workspace store with simulated Firestore, trusted
+service with actual storage/provider fixture, exact replay, tampered proof,
+revocation, stale digest, and actual shared deletion guard. Main prior CI
+1279; exact full suite required at final runtime head, not repeated now.
+Rollback: discard this branch or revert this isolated change; no live
+migration. Explicit Level 3 pre-merge approval remains pending.

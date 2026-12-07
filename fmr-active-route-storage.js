@@ -51,10 +51,10 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
             g.role!=="owner"||g.fullOwnerScope!==true||g.folderId!==folderId||g.fileId!==fileId||
             g.sharedFileId!==sharedFileId||g.grantSubject!==subject||typeof g.deviceId!=="string"||!UUID.test(g.deviceId)||
             !text(g.policyVersion)||!text(g.grantGeneration)||!text(g.accessToken)||/[\r\n]/.test(g.accessToken)||
-            (action==="write"&&(g.observedBaseVerified!==true||g.replacementIntentVerified!==true))||
+            (action==="write"&&(g.observedBaseVerified!==true||g.replacementIntentVerified!==true||typeof g.observedDigest!=="string"||!HASH.test(g.observedDigest)))||
             (action==="reconcile"&&g.recoveryAuthorized!==true))throw denied();
-        if(previous&&["deviceId","policyVersion","grantGeneration"].some(k=>g[k]!==previous[k]))throw denied();
-        return {deviceId:g.deviceId,policyVersion:g.policyVersion,grantGeneration:g.grantGeneration,accessToken:g.accessToken};
+        if(previous&&["deviceId","policyVersion","grantGeneration","observedDigest"].some(k=>g[k]!==previous[k]))throw denied();
+        return {deviceId:g.deviceId,policyVersion:g.policyVersion,grantGeneration:g.grantGeneration,accessToken:g.accessToken,observedDigest:g.observedDigest};
     }
     async function current() {
         const row=await reservations.read(KIND);
@@ -112,6 +112,10 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const base=await route(first.accessToken), a=await addresses(first.accessToken);
         const prepared=engine.prepareRouteUpdate(base.record,operation,{environment,workspaceId,subject,
             deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true});
+        // Replay is authenticated by the engine's exact last operation ID,
+        // device and request digest. All other writes/no-ops must match the
+        // actual observed bytes, not only a numeric revision.
+        if(prepared.receipt.outcome!=="replay"&&first.observedDigest!==base.digest)throw stale();
         verifyRefs(prepared.record,a.record);
         if(!prepared.writeRequired) {
             await gate(authorize,"write",operation,first);

@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { randomUUID, createHash } = require("node:crypto");
 const { createActiveRouteStorage } = require("../fmr-active-route-storage.js");
 const { createSharedSyncStorage } = require("../fmr-shared-sync-storage.js");
 const { createSharedLibraryGuard } = require("../fmr-shared-library-guard.js");
@@ -18,10 +18,9 @@ const config = {...scope,environment:"candidate",folderId,fileId,sharedFileId,
 const decision = {...scope,environment:"candidate",role:"owner",folderId,fileId,sharedFileId,
     fullOwnerScope:true,grantSubject:scope.subject,deviceId,policyVersion:"v1",grantGeneration:"g1",
     accessToken:"fixture-only",observedBaseVerified:true,replacementIntentVerified:true,recoveryAuthorized:true};
-const auth = async () => ({...decision});
 const addressFields = {identity:{address:"1 Example St",addressAliases:[]},
     pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},label:"",source:"GIS",notes:""};
-function fixture() {
+function fixture({routeGuard=false}={}) {
     const initial = shared.createRecord(scope);
     const sharedOp = (record,changes) => ({schemaVersion:1,epoch:record.epoch,baseRevision:record.revision,
         operationId:randomUUID(),changes});
@@ -41,6 +40,12 @@ function fixture() {
         [pins.backup]:{name:"Free Map Router Backup.json",raw:"independent backup",version:1}
     };
     const backup = structuredClone(files[pins.backup]);
+    const observed=new Map();
+    const auth=async ({action,operation}={})=>{
+        if(action!=="write")return {...decision};
+        if(!observed.has(operation.operationId))observed.set(operation.operationId,createHash("sha256").update(files[fileId].raw).digest("hex"));
+        return {...decision,observedDigest:observed.get(operation.operationId)};
+    };
     let row=null, version=0, writes=[], afterReserve=null, duringPatch=null, failure="", listMode="";
     const store = {
         async read(kind){assert.equal(kind,"manualWork");return structuredClone(row);},
@@ -82,13 +87,15 @@ function fixture() {
         return url.searchParams.get("alt")==="media"?new Response(files[id].raw):Response.json(meta(id));
     };
     const storage = (extra={})=>createActiveRouteStorage({...config,store,fetchImpl,...extra});
-    const guard=createSharedLibraryGuard({...scope,folderId,fileId:sharedFileId,existingFileIds:pins,fetchImpl,reservations:store});
+    const guard=createSharedLibraryGuard({...scope,folderId,fileId:sharedFileId,existingFileIds:pins,fetchImpl,reservations:store,
+        activeRouteProtectedCheck:routeGuard?require("../fmr-active-route-deletion-guard.js").createActiveRouteDeletionGuard({...config,fetchImpl}):null});
     const addressStorage=createSharedSyncStorage({...scope,environment:"candidate",folderId,fileId:sharedFileId,
         existingFileIds:Object.values(pins),exclusiveWriter:true,fetchImpl,store:guard.store,protectedCheck:guard.protectedCheck});
     const addressAuth=async()=>({...decision,fileId:sharedFileId,observedBasesVerified:true,protectedReferencesClear:true});
     const addressOp=()=>sharedOp(addresses,[{kind:"create",localId:"local-b",...addressFields,
         identity:{address:"2 Example St",addressAliases:[]}}]);
-    return {record,addresses,stopId,valid,active,op,storage,addressStorage,addressAuth,addressOp,
+    return {record,addresses,stopId,valid,active,op,storage,addressStorage,addressAuth,addressOp,auth,fetchImpl,
+        alterRoute:fn=>{const r=JSON.parse(files[fileId].raw);fn(r);files[fileId].raw=JSON.stringify(r);files[fileId].version++;},
         row:()=>structuredClone(row),writes:()=>[...writes],
         backupUnchanged:()=>assert.deepEqual(files[pins.backup],backup),
         drift:id=>{files[id].version++;},
@@ -98,16 +105,16 @@ function fixture() {
 
 test("verified save/read, exact retry and no-op preserve independent backup",async()=>{
     const f=fixture(),s=f.storage(),op=f.op();
-    const saved=await s.save(auth,op);
+    const saved=await s.save(f.auth,op);
     assert.equal(saved.receipt.outcome,"committed");
     assert.equal(saved.receipt.revision,1);
-    const read=await s.read(auth);
+    const read=await s.read(f.auth);
     assert.equal(read.digest,saved.digest);
     assert.deepEqual(read.record.payload,op.payload);
     assert.equal(read.addressRevision,1);
     assert.equal(Object.hasOwn(read.record,"lastOperation"),false);
-    assert.equal((await f.storage().save(auth,op)).receipt.outcome,"replay");
-    assert.equal((await s.save(auth,f.op(1))).receipt.outcome,"unchanged");
+    assert.equal((await f.storage().save(f.auth,op)).receipt.outcome,"replay");
+    assert.equal((await s.save(f.auth,f.op(1))).receipt.outcome,"unchanged");
     assert.deepEqual(f.writes(),[fileId]);
     assert.equal(f.row().pending,null);
     f.backupUnchanged();
@@ -118,15 +125,15 @@ test("route and actual shared-address writer cannot dispatch concurrently",async
         let entered,unblock;
         const started=new Promise(r=>{entered=r;});
         f.pause(()=>{entered();return new Promise(r=>{unblock=r;});});
-        const routeWrite=()=>f.storage().save(auth,f.op());
+        const routeWrite=()=>f.storage().save(f.auth,f.op());
         const addressWrite=()=>f.addressStorage.save(f.addressAuth,f.addressOp());
         const first=firstKind==="route"?routeWrite():addressWrite();
         await started;
         try {
-            await assert.rejects(f.storage().read(auth),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
+            await assert.rejects(f.storage().read(f.auth),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
             await assert.rejects(routeWrite(),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
             if(firstKind==="route")await assert.rejects(addressWrite(),{code:"SHARED_RECOVERY_REQUIRED"});
-            else await assert.rejects(f.storage().reconcile(auth,{operationId:f.row().pending.id,
+            else await assert.rejects(f.storage().reconcile(f.auth,{operationId:f.row().pending.id,
                 confirmedQuiescent:true}),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
         } finally {unblock();}
         await first;
@@ -138,7 +145,7 @@ test("route and actual shared-address writer cannot dispatch concurrently",async
 test("stale route or address provider version prevents dispatch",async()=>{
     for(const id of [fileId,sharedFileId]){
         const f=fixture();f.reserve(()=>f.drift(id));
-        await assert.rejects(f.storage().save(auth,f.op()),{code:"ROUTE_SYNC_STORAGE_CHANGED"});
+        await assert.rejects(f.storage().save(f.auth,f.op()),{code:"ROUTE_SYNC_STORAGE_CHANGED"});
         assert.deepEqual(f.writes(),[]);
         assert.equal(f.row().pending,null);
     }
@@ -147,14 +154,14 @@ test("unapproved resource and changed authorization are rejected",async()=>{
     const f=fixture();
     for(const override of [{subject:"other"},{role:"admin"},{fileId:pins.backup},
         {sharedFileId:"other"},{observedBaseVerified:false},{replacementIntentVerified:false}]){
-        await assert.rejects(f.storage().save(async()=>({...decision,...override}),f.op()),
+        await assert.rejects(f.storage().save(async x=>({...await f.auth(x),...override}),f.op()),
             {code:"ROUTE_SYNC_ACCESS_DENIED"});
     }
     for(const override of [{fileId:pins.backup},{fileId:sharedFileId},{environment:"production"},{exclusiveWriter:false}]){
         assert.throws(()=>f.storage(override));
     }
     let calls=0;
-    await assert.rejects(f.storage().save(async()=>({...decision,policyVersion:++calls===1?"v1":"v2"}),f.op()),
+    await assert.rejects(f.storage().save(async x=>({...await f.auth(x),policyVersion:++calls===1?"v1":"v2"}),f.op()),
         {code:"ROUTE_SYNC_ACCESS_DENIED"});
     assert.deepEqual(f.writes(),[]);
     assert.equal(f.row().pending,null);
@@ -163,16 +170,16 @@ test("lost response verified once; ambiguous write holds lock until reviewed rec
     for(const failure of ["lost","unconfirmed","before"]){
         const f=fixture(),s=f.storage(),op=f.op();f.fail(failure);
         if(failure==="lost"){
-            assert.equal((await s.save(auth,op)).receipt.outcome,"committed");
+            assert.equal((await s.save(f.auth,op)).receipt.outcome,"committed");
         }else{
-            await assert.rejects(s.save(auth,op),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
+            await assert.rejects(s.save(f.auth,op),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
             const lock=f.row().pending;
-            await assert.rejects(s.reconcile(auth,{operationId:lock.id}),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
+            await assert.rejects(s.reconcile(f.auth,{operationId:lock.id}),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
             await assert.rejects(s.reconcile(async()=>({...decision,recoveryAuthorized:false}),
                 {operationId:lock.id,confirmedQuiescent:true}),{code:"ROUTE_SYNC_ACCESS_DENIED"});
             await assert.rejects(f.addressStorage.save(f.addressAuth,f.addressOp()),{code:"SHARED_RECOVERY_REQUIRED"});
             f.fail("");
-            assert.deepEqual(await s.reconcile(auth,{operationId:lock.id,confirmedQuiescent:true}),
+            assert.deepEqual(await s.reconcile(f.auth,{operationId:lock.id,confirmedQuiescent:true}),
                 {saved:failure!=="before"});
         }
         assert.deepEqual(f.writes(),[fileId]);
@@ -182,19 +189,19 @@ test("lost response verified once; ambiguous write holds lock until reviewed rec
 });
 test("address drift after dispatch retains reservation",async()=>{
     const f=fixture();f.pause(()=>f.drift(sharedFileId));
-    await assert.rejects(f.storage().save(auth,f.op()),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
+    await assert.rejects(f.storage().save(f.auth,f.op()),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
     assert.equal(f.row().pending.fileId,fileId);
     assert.deepEqual(f.writes(),[fileId]);
 });
 test("stale route and clear rejected, duplicate file never selected",async()=>{
     const f=fixture(),s=f.storage();
-    await s.save(auth,f.op());
+    await s.save(f.auth,f.op());
     const completed=routes.completeActivePlanStop(f.active,f.stopId,f.valid,"2026-12-06T13:00:00Z");
-    await s.save(auth,f.op(1,completed));
-    await assert.rejects(s.save(auth,f.op(1)),{code:"ROUTE_SYNC_STALE"});
-    await assert.rejects(s.save(auth,f.op(1,routes.normalizeRouteHistory(null),{})),{code:"ROUTE_SYNC_STALE"});
+    await s.save(f.auth,f.op(1,completed));
+    await assert.rejects(s.save(f.auth,f.op(1)),{code:"ROUTE_SYNC_STALE"});
+    await assert.rejects(s.save(f.auth,f.op(1,routes.normalizeRouteHistory(null),{})),{code:"ROUTE_SYNC_STALE"});
     f.list("duplicate");
-    await assert.rejects(s.read(auth),{code:"DRIVE_RECORD_DUPLICATE"});
+    await assert.rejects(s.read(f.auth),{code:"DRIVE_RECORD_DUPLICATE"});
     assert.deepEqual(f.writes(),[fileId,fileId]);
 });
 
@@ -219,12 +226,12 @@ test("Firestore adapter reserves the same workspace manualWork document using co
     assert.deepEqual(JSON.parse(calls[1].data.fields.pending.stringValue),pending);
 });
 test("read refuses a route whose referenced address was deleted by the existing writer",async()=>{
-    const f=fixture(),s=f.storage();await s.save(auth,f.op());
+    const f=fixture(),s=f.storage();await s.save(f.auth,f.op());
     const a=f.addresses;
     await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:a.epoch,baseRevision:a.revision,
         operationId:randomUUID(),changes:[{kind:"delete",id:f.stopId,generation:1,baseRecordRevision:a.revision}]});
-    await assert.rejects(s.read(auth),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
-    await assert.rejects(s.save(auth,f.op(1)),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+    await assert.rejects(s.read(f.auth),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+    await assert.rejects(s.save(f.auth,f.op(1)),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
     assert.deepEqual(f.writes(),[fileId,sharedFileId]);
     f.backupUnchanged();
 });
@@ -249,10 +256,73 @@ test("route reservation acquire and release preserve the post-deletion workbook 
     const store=createFirestoreDriveSaveStore({environment:"candidate",workspaceId:scope.workspaceId,request});
     const f=fixture(),s=f.storage({store});
     assert.deepEqual((await store.read("manualWork")).workbookFence,fence);
-    await s.save(auth,f.op());
+    await s.save(f.auth,f.op());
     const after=await store.read("manualWork");
     assert.equal(after.pending,null);
     assert.deepEqual(after.workbookFence,fence);
     assert.equal(writes.length,2);
+    f.backupUnchanged();
+});
+
+test("inactive route service binds real storage read and exact operation proof; stale or changed bytes are rejected",async()=>{
+    const {createActiveRouteProof,createActiveRouteAccess,createActiveRouteService}=require("../fmr-active-route-access.js");
+    const f=fixture(),storage=f.storage();
+    const proofs=createActiveRouteProof({...config,key:"a".repeat(64)});
+    let revoked=false,grantGeneration="g1",policyVersion="v1",now=100;
+    const ws={authorizeActiveRoute:async (actor,credential,action)=>{
+        assert.equal(actor.subject,scope.subject);assert.equal(credential.deviceId,deviceId);
+        if(revoked)throw Error("revoked");
+        return {...scope,environment:"candidate",role:"owner",deviceId,grantSubject:scope.subject,
+            version:policyVersion,folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins};
+    }};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:grantGeneration}),
+        access:async b=>({...b,accessToken:"fixture-only"})};
+    const access=createActiveRouteAccess({...config,existingFileIds:pins,workspaceStore:ws,grant,proofs,clock:()=>now});
+    const svc=createActiveRouteService({storage,access,proofs});
+    const context={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture-secret"},
+        sessionExpiresAt:1000,revalidateSession:async()=>!revoked};
+    const read=await svc.read(context),op=f.op();
+    const proof=await svc.prepareIntent(context,op,read.base);
+    const changed=f.op();
+    await assert.rejects(svc.save(context,changed,proof),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    await assert.rejects(svc.save(context,op,{...proof,intent:"0".repeat(64)}),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    assert.throws(()=>proofs.verify(op,proof,randomUUID()),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    assert.equal(f.writes().length,0);
+    const receipt=await svc.save(context,op,proof);
+    assert.equal(receipt.receipt.outcome,"committed");
+    assert.equal((await svc.save(context,op,proof)).receipt.outcome,"replay");
+    await assert.rejects(svc.prepareIntent(context,op,read.base),{code:"ROUTE_SYNC_STORAGE_CHANGED"});
+    const read2=await svc.read(context),op2=f.op(1,routes.completeActivePlanStop(f.active,f.stopId,f.valid,"2026-12-06T13:00:00Z"));
+    const proof2=await svc.prepareIntent(context,op2,read2.base);
+    // Same revision and semantic value, different exact JSON bytes.
+    f.alterRoute(r=>{r.lastOperation={...r.lastOperation,digest:"b".repeat(64)};});
+    await assert.rejects(svc.save(context,op2,proof2),{code:"ROUTE_SYNC_STORAGE_CHANGED"});
+    revoked=true;
+    await assert.rejects(svc.read(context));
+    revoked=false;now=1001;
+    await assert.rejects(svc.read(context),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    assert.deepEqual(f.writes(),[fileId]);
+    f.backupUnchanged();
+});
+
+test("inactive composed deletion guard rejects exact active reference but permits unrelated canonical deletion",async()=>{
+    const f=fixture({routeGuard:true}),s=f.storage();
+    await s.save(f.auth,f.op());
+    const a=f.addresses;
+    const remove={schemaVersion:1,epoch:a.epoch,baseRevision:a.revision,operationId:randomUUID(),
+        changes:[{kind:"delete",id:f.stopId,generation:1,baseRecordRevision:a.revision}]};
+    await assert.rejects(f.addressStorage.save(f.addressAuth,remove),{code:"PROTECTED_REFERENCE"});
+    assert.deepEqual(f.writes(),[fileId]);
+    // Create an independent canonical address, then remove it through the
+    // actual shared writer and optional reference guard.
+    const added=await f.addressStorage.save(f.addressAuth,f.addressOp());
+    const other=added.receipt.idRemap["local-b"];
+    const next=await f.addressStorage.read(f.addressAuth);
+    const rev=next.record.revision;
+    const removeOther={schemaVersion:1,epoch:a.epoch,baseRevision:rev,operationId:randomUUID(),
+        changes:[{kind:"delete",id:other,generation:1,baseRecordRevision:rev}]};
+    await f.addressStorage.save(f.addressAuth,removeOther);
+    assert.deepEqual(f.writes(),[fileId,sharedFileId,sharedFileId]);
+    assert.equal((await s.read(f.auth)).record.payload.generations[f.stopId],1);
     f.backupUnchanged();
 });

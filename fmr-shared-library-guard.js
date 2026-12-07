@@ -2,9 +2,10 @@
 const { validateRecord } = require("./fmr-shared-sync.js");
 const { createSharedSyncTransport, DriveRecordError } = require("./fmr-drive-records.js");
 const blocked = () => new DriveRecordError(409,"PROTECTED_REFERENCE","Shared address scope does not match the workspace.");
-function createSharedLibraryGuard({workspaceId,subject,folderId,fileId,existingFileIds,fetchImpl,reservations}={}) {
+function createSharedLibraryGuard({workspaceId,subject,folderId,fileId,existingFileIds,fetchImpl,reservations,activeRouteProtectedCheck=null}={}) {
     if (!reservations || typeof reservations.read!=="function" || typeof reservations.compareAndSet!=="function")
         throw Error("Existing durable workspace reservation store required.");
+    if(activeRouteProtectedCheck!==null&&typeof activeRouteProtectedCheck!=="function")throw Error("Invalid route reference guard.");
     const parse=raw=>{
         const r=validateRecord(JSON.parse(raw));
         if(r.workspaceId!==workspaceId||r.ownerPrivate.subject!==subject)throw blocked();
@@ -20,9 +21,10 @@ function createSharedLibraryGuard({workspaceId,subject,folderId,fileId,existingF
         // The permanent library is independent of saved address membership.
         // The caller already verifies the owner, per-row removal proof and
         // exact record generation/revision. Retain the governed reservation.
-        return operation.changes.length>0 &&
+        const allowed = operation.changes.length>0 &&
             (operation.changes.every(c=>c.kind==="delete") ||
                 (operation.changes.length===1&&operation.changes[0].kind==="readd"));
+        return allowed && (!activeRouteProtectedCheck || await activeRouteProtectedCheck(token,record,operation)===true);
     }
     async function validateTarget(kind,token,target){
         // Library entries may remain active even when the saved address was

@@ -202,3 +202,50 @@ test("private migration preflight verifies registered shared pin and exclusive c
     await assert.rejects(f.store.inspectSharedSyncProvisioning(input,fileId));
     assert.equal(f.commits.length,count);
 });
+
+test("inactive route resource claims are create-only, licensed and globally unique",async()=>{
+    const f=fixture();
+    f.mutate(s=>{s.memberships[1].status="revoked";s.entitlements.features.push("routing");});
+    await f.register();
+    const scope={workspaceId:"first",ownerSubject:"owner",folderId,fileIds:existingFileIds,sharedFileId:fileId};
+    const pin="active-route";
+    const before=await f.store.inspectActiveRouteProvisioning(scope);
+    const reg={...scope,fileId:pin,expectedVersion:before.version};
+    await assert.rejects(f.store.registerActiveRouteResource({...reg,fileId:existingFileIds.backup}));
+    await assert.rejects(f.store.registerActiveRouteResource({...reg,fileId:fileId}));
+    await f.store.registerActiveRouteResource(reg);
+    const d=await f.store.authorizeActiveRoute(actor,credential,"write");
+    assert.equal(d.activeRouteFileId,pin);assert.equal(d.sharedSyncFileId,fileId);
+    assert.deepEqual(d.fileIds,existingFileIds);
+    const routeClaim=ROOT+"/fmr_workspace_resource_claims/"+hash(pin);
+    assert.deepEqual(f.commits.at(-1).map(w=>w.update.name),[stateName,routeClaim]);
+    await assert.rejects(f.store.registerActiveRouteResource(reg));
+    await assert.rejects(f.store.authorizeActiveRoute(actor,userCredential,"read"));
+    f.documents.delete(routeClaim);
+    await assert.rejects(f.store.authorizeActiveRoute(actor,credential,"read"));
+    f.set(routeClaim,"claim",{schemaVersion:1,environment:"candidate",workspaceId:"other",resourceId:pin});
+    await assert.rejects(f.store.authorizeActiveRoute(actor,credential,"read"));
+    f.set(routeClaim,"claim",{schemaVersion:1,environment:"candidate",workspaceId:"first",resourceId:pin});
+    f.documents.delete(claimName);
+    await assert.rejects(f.store.authorizeActiveRoute(actor,credential,"read"));
+});
+
+test("inactive route claim rejects stale, collision, multi-user and revoked device conditions",async()=>{
+    const f=fixture();await f.register();
+    const scope={workspaceId:"first",ownerSubject:"owner",folderId,fileIds:existingFileIds,sharedFileId:fileId};
+    await assert.rejects(f.store.inspectActiveRouteProvisioning(scope));
+    f.mutate(s=>{s.memberships[1].status="revoked";s.entitlements.features.push("routing");});
+    const before=await f.store.inspectActiveRouteProvisioning(scope);
+    const reg={...scope,fileId:"active-route",expectedVersion:before.version};
+    await assert.rejects(f.store.registerActiveRouteResource({...reg,expectedVersion:new Date(start).toISOString()}));
+    const collision=ROOT+"/fmr_workspace_resource_claims/"+hash(reg.fileId);
+    f.set(collision,"claim",{schemaVersion:1,environment:"production",workspaceId:"other",resourceId:reg.fileId});
+    await assert.rejects(f.store.registerActiveRouteResource(reg));
+    assert.equal(Object.hasOwn(JSON.parse(f.documents.get(stateName).fields.state.stringValue),"activeRouteFileId"),false);
+    f.documents.delete(collision);
+    await f.store.registerActiveRouteResource(reg);
+    f.mutate(s=>{s.devices[0].status="revoked";});
+    await assert.rejects(f.store.authorizeActiveRoute(actor,credential,"read"));
+    f.mutate(s=>{s.devices[0].status="approved";s.entitlements.features=["permanentSync"];});
+    await assert.rejects(f.store.authorizeActiveRoute(actor,credential,"read"));
+});
