@@ -293,3 +293,60 @@ cross-system acceptance before activation. No live resource changes.
 Exact final full suite and independent preservation required before merge.
 Rollback: abandon inactive branch or revert this slice. No live migration.
 Level 3 pre-merge approval remains pending.
+
+## Stage 3B — current-plan work dependencies and portable timing foundation
+
+Owner authorized the next related development batch. Branch baseline
+d11db5a22b774eec6d4c7d37d5a10251e9c1514b; main eec4c755. Use the
+existing gig-contract, work-item-planning, route-work-planning,
+route-history and Google route basis owners. The inactive route engine
+accepts an optional exact work bundle under its existing bounded record,
+operation, receipt and revision protocol. The bundle contains only gigs
+and planning for exact current-plan, pending or completed work references.
+Require all referenced gig occurrences with matching stop IDs; reject
+duplicate records, malformed or normalized-away values and unrelated
+work. Existing route-only payloads remain readable; once work is present
+a route-only update cannot silently discard the bundle. Canonical
+reference retirement retains only surviving dependencies in the shared
+current plan. It does not delete independent local gig/planning records,
+permanent properties, templates, recurrence or job history.
+
+Pure work adapter captures, validates, maps and previews exact current-plan
+dependency differences. Explicit reviewed adoption compares the exact
+difference list again; no automatic timestamp or revision winner. Preserve
+unrelated local gig and planning rows, including when their work leaves
+the current plan. A conflicting immutable gig creation identity is refused.
+No actual local gig/planning writer is wired. A future device controller
+must journal the coordinated route/gig/planning projection, respect
+existing local owners and protect concurrent edits; this is still a
+blocking activation gate.
+
+Pure timing adapter reuses actual Google basis builder, local route
+instant resolver and route planning projection. It binds exact canonical
+stop order, verified saved Home and pin inputs, service durations, Home By,
+preferred finish, time zone and toll policy to a SHA-256 compatibility
+digest. The optimization owner must capture the digest at accepted
+optimization time after its existing input recheck; recomputing only at
+upload does not establish original input integrity. Capture checks that
+digest and the existing exact local schedule basis, visits, service
+duration and time bounds. Transfer result contains canonical visit IDs,
+schedule metrics/times and digest, not the raw basis or location fields.
+Destination reconstructs the basis only with matching trusted current
+inputs. The digest is a compatibility check, not authorization or proof
+of provider provenance. Field-start schedule transfer remains blocked.
+No schedule clearing, reoptimization, live tracking or GPS origin
+serialization. The existing engine still rejects embedded local schedule
+basis, and the device adapter still refuses unsupported work/timing until
+the complete portable record, actual authenticated transport and
+journaled projection are connected. Independent manual-gig sync beyond
+the current route remains outstanding, not replaced by this bundle.
+
+Read/write surfaces: pure modules, inactive engine/retirement and fixtures
+only. Existing 1 MiB route record/operation and reference bounds remain;
+work list limit 10000, constrained further by the current-plan and payload
+bounds. No new provider scopes, files, jobs, endpoints, assets, local
+storage writes, backup changes or live data. No workbook/router runtime
+integration change. Verify exact full suite, independent preservation and
+real cross-device integration before activation. Rollback: revert this
+inactive slice or discard draft branch. Explicit pre-merge approval
+remains pending.

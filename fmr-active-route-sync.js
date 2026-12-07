@@ -7,6 +7,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { isDeepStrictEqual: equal } = require("node:util");
 const routes = require("./route-history.js");
 const shared = require("./fmr-shared-sync.js");
+const work = require("./fmr-route-work-sync.js");
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_REFS = shared.LIMITS.stops;
@@ -55,7 +56,7 @@ const operationId = (v, base) => typeof v === "string" &&
 
 function validatePayload(payload) {
     jsonData(payload);
-    exact(payload, ["history", "generations"]);
+    exact(payload, ["history", "generations", ...(Object.hasOwn(payload,"work")?["work"]:[])]);
     exact(payload.history, ["version", "activePlan", "pending"]);
     requireOk(payload.history.version === routes.ROUTE_HISTORY_VERSION);
     let normalized;
@@ -82,6 +83,7 @@ function validatePayload(payload) {
     requireOk(plain(payload.generations) && Object.keys(payload.generations).length === ids.size);
     for (const ref of ids) requireOk(id(ref) && Object.hasOwn(payload.generations, ref) &&
         positive(payload.generations[ref]), "ROUTE_SYNC_REFERENCE_INVALID");
+    if(Object.hasOwn(payload,"work"))work.validate(payload.history,payload.work);
     return payload;
 }
 function validateRecord(record) {
@@ -134,6 +136,9 @@ function prepareRouteUpdate(record, operation, context) {
             expectedRevision:record.revision,addressRevision:sharedRecord.revision,writeRequired:false};
     }
     requireOk(operation.baseRevision === record.revision, "ROUTE_SYNC_STALE");
+    // An older route-only client must not silently erase acknowledged
+    // work metadata. Explicit clear in the new shape uses an empty bundle.
+    requireOk(!Object.hasOwn(record.payload,"work")||Object.hasOwn(payload,"work"),"ROUTE_SYNC_WORK_REVIEW");
     for (const [ref, generation] of Object.entries(payload.generations)) {
         requireOk(Object.hasOwn(sharedRecord.stops, ref) && sharedRecord.stops[ref].generation === generation,
             "ROUTE_SYNC_REFERENCE_CONFLICT");

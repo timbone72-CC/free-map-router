@@ -1,0 +1,71 @@
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict");
+const {randomUUID}=require("node:crypto");
+const work=require("../fmr-route-work-sync.js"),routes=require("../route-history.js"),gigs=require("../gig-contract.js");
+const planning=require("../work-item-planning.js"),engine=require("../fmr-active-route-sync.js"),shared=require("../fmr-shared-sync.js");
+const {planRetirement}=require("../fmr-active-route-retirement.js");
+const clone=v=>JSON.parse(JSON.stringify(v));
+const now="2026-12-06T12:00:00.000Z";
+const scope={workspaceId:"fixture",subject:"owner"},ctx={...scope,environment:"candidate",role:"owner",deviceId:randomUUID(),authorize:()=>true,canDelete:()=>true};
+function fixture(){
+    const initial=shared.createRecord(scope);
+    const added=shared.applyOperation(initial,{schemaVersion:1,epoch:initial.epoch,baseRevision:0,operationId:randomUUID(),
+        changes:["a","b"].map((localId,i)=>({kind:"create",localId,identity:{address:(i+1)+" Example St",addressAliases:[]},
+            pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},label:"",source:"GIS",notes:""}))},ctx);
+    const address=added.record,a=added.receipt.idRemap.a,b=added.receipt.idRemap.b,valid=new Set([a,b]);
+    const pending=routes.stageWorkbookRoute(routes.normalizeRouteHistory(null),[a],now,valid,{[a]:["WO-1"]}).history;
+    let history=routes.startPendingRoute(pending,valid).history;
+    const gig=gigs.createGig({id:"gig-1",stopId:b,source:"Manual",workOrderId:"manual-1",expectedPay:45,notes:"keep notes",routeIncluded:true,dueDate:"2026-12-07"},{now});
+    const unrelated=gigs.createGig({id:"unrelated",stopId:a,source:"Manual",notes:"independent",routeIncluded:false},{now});
+    history=clone(routes.setGigRouteMembership(history,gig,true,valid));
+    const records=[planning.createPlanningRecord({kind:"workbook",workItemId:"WO-1",serviceMinutes:15,assignedDate:"2026-12-07",lockedDay:true},{now}),
+        planning.createPlanningRecord({kind:"gig",workItemId:"gig-1",serviceMinutes:30},{now}),
+        planning.createPlanningRecord({kind:"gig",workItemId:"unrelated",serviceMinutes:5},{now})];
+    const bundle=work.capture(history,[gig,unrelated],records);
+    return {a,b,address,history,gig,unrelated,records,bundle};
+}
+test("current plan work retains exact gig and workbook planning, excludes unrelated saved work",()=>{
+    const f=fixture();
+    assert.deepEqual(f.bundle.gigs,[f.gig]);
+    assert.deepEqual(f.bundle.planning,f.records.slice(0,2));
+    assert.throws(()=>work.capture(f.history,[f.unrelated],f.records),{code:"ROUTE_WORK_GIG_REQUIRED"});
+    assert.throws(()=>work.validate(f.history,{...f.bundle,gigs:[f.gig,f.unrelated]}),{code:"ROUTE_WORK_GIG_REQUIRED"});
+    assert.throws(()=>work.validate(f.history,{...f.bundle,planning:f.records}),{code:"ROUTE_WORK_SCOPE"});
+    assert.throws(()=>work.capture(f.history,[f.gig,f.gig],f.records),{code:"ROUTE_WORK_INVALID"});
+});
+test("exact reviewed work adoption preserves independent records and rejects changed review",()=>{
+    const f=fixture(),localGig={...f.gig,notes:"local edit"},localPlanning=[...f.records];
+    localPlanning[1]={...localPlanning[1],serviceMinutes:90};
+    const review=work.review(f.history,f.bundle,[localGig,f.unrelated],localPlanning);
+    assert.equal(review.length,2);
+    assert.throws(()=>work.adopt(f.history,f.bundle,[{...localGig,notes:"newer"},f.unrelated],localPlanning,review),{code:"ROUTE_WORK_REVIEW_CHANGED"});
+    const next=work.adopt(f.history,f.bundle,[localGig,f.unrelated],localPlanning,review);
+    assert.deepEqual(next.gigs,[f.gig,f.unrelated]);
+    assert.deepEqual(next.planning,f.records);
+    assert.throws(()=>work.review(f.history,f.bundle,[{...localGig,createdAt:"2026-12-07T12:00:00.000Z"}],localPlanning),{code:"ROUTE_WORK_IDENTITY"});
+});
+test("work identity remap preserves exact gig data, completion and planning",()=>{
+    const f=fixture(),map={ [f.a]:"local-a",[f.b]:"local-b" };
+    const local=clone(routes.remapRouteStopIds(f.history,map,new Set(Object.values(map))));
+    const mapped=work.remap(f.history,local,f.bundle,k=>map[k]);
+    assert.deepEqual(mapped.gigs,[{...f.gig,stopId:"local-b"}]);
+    assert.deepEqual(mapped.planning,f.bundle.planning);
+    const done=clone(routes.completeActivePlanStop(local,"local-b",new Set(Object.values(map)),now));
+    assert.deepEqual(work.capture(done,mapped.gigs,mapped.planning),mapped);
+});
+test("engine binds work to revision and retirement removes only obsolete route dependencies",()=>{
+    const f=fixture(),base=engine.createRecord({...scope,addressEpoch:f.address.epoch});
+    const payload={history:f.history,generations:{[f.a]:1,[f.b]:1},work:f.bundle};
+    const op={schemaVersion:1,epoch:base.epoch,baseRevision:0,operationId:"0:"+randomUUID(),payload};
+    const result=engine.prepareRouteUpdate(base,op,{...ctx,sharedRecord:f.address}).record;
+    assert.deepEqual(result.payload,payload);
+    const {work:_work,...oldShape}=payload;
+    assert.throws(()=>engine.prepareRouteUpdate(result,{...op,baseRevision:1,operationId:"1:"+randomUUID(),payload:oldShape},
+        {...ctx,sharedRecord:f.address}),{code:"ROUTE_SYNC_WORK_REVIEW"});
+    const removed=shared.applyOperation(f.address,{schemaVersion:1,epoch:f.address.epoch,baseRevision:f.address.revision,
+        operationId:randomUUID(),changes:[{kind:"delete",id:f.b,generation:1,baseRecordRevision:f.address.revision}]},ctx).record;
+    const next=planRetirement(result,removed,Date.parse(now));
+    assert.deepEqual(next.payload.work,{gigs:[],planning:[f.records[0]]});
+    assert.deepEqual(next.payload.generations,{[f.a]:1});
+    assert.deepEqual(result.payload.work,f.bundle);
+});
