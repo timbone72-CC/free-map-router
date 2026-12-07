@@ -139,3 +139,91 @@ isolation for imports requiring permanent writes; integration reality
 gate on final scope; exact final CI and independent preservation,
 explicit operator merge authorization, candidate deployment and
 real-device acceptance.
+
+## Follow-up implementation — existing server owner
+
+This section supersedes the initial draft's missing implementation status
+for the following bounded paths. Still draft; not a merge approval.
+
+**Fresh-assignment witness:** use the existing candidate workspace
+reservation shared by the canonical address and Manual Work Library
+writers. Only after the canonical deletion PATCH and exact readback are
+confirmed, while holding the same reservation, read the exact governed
+workbook inbox through its pinned existing read-only transport. Retain
+one bounded optional workbookFence in the existing reservation document:
+epoch, covered record revision, exact inbox file ID, provider version,
+export time, and trusted server observation time. No address, Order ID,
+route history or new file/service. Failure to obtain evidence does not
+undo or block an already verified deletion; a prior fence cannot cover
+a newer deletion revision. Ordinary writes preserve the fence through
+the existing CAS/update mask. Older server writers can erase this
+optional evidence on rollback, safely returning automatic re-add to
+the existing explicit review, without modifying shared address schema.
+
+Only the explicit Check Workbook Route path can submit an automatic
+re-add intent. The existing owner/device/epoch/revision proof, exact
+single-readd operation, protected-reference checks, durable receipt,
+and shared reservation remain mandatory. Server preflight and the
+held-reservation write independently read the pinned current inbox
+and existing permanent corrections. Require its version to advance
+beyond the post-deletion observation, its producer-generated send
+timestamp to be strictly after the observation and previous export,
+not future, exact canonical JSON digest, nonempty distinct exact
+Order IDs, exact unambiguous identity and matching corrected normalized
+stop fields, no invented pins/notes/labels. Retain exact original address
+aliases supplied by the governed producer/correction owner. Do not
+restore old work or pin/notes from a deleted generation. A current
+canonical receipt replay cannot write again; a definitively rejected
+automatic readd has no local mutation and can retire its own rejected
+intent. Unknown outcomes retain the original queue and receipt path.
+
+This proves a later governed send relative to the observed deletion,
+assuming the existing governed workbook producer is the authorized
+inbox writer and its server clock is coherent with the observation
+clock. It is not proof of when an individual inspection first arrived.
+Legacy or unavailable fences, timestamp/clock ambiguity, changed file,
+unknown fields, missing identities, ambiguous corrections and future
+timestamps retain the previous explicit confirmation/review. A newer
+deletion advances the global fence conservatively; earlier exports may
+then require review. No workbook producer change.
+
+**Independent permanent writes:** extend the existing controller/queue
+only for the explicit verified current inbox when a known unrelated
+field conflict or route projection review blocks ordinary reception.
+Verify all referenced local and current canonical identities/pins/source,
+distinct exact Order IDs, current owner scope, no overlapping head
+intent, no tombstone claim, no pending projection journal or nonreference
+edits. The new operation is an ordinary bounded create/edit envelope;
+the original queue, baseline proof, local write owner and server receipt
+owner are reused. One pending rejected edit/private head plus one
+disjoint create/edit tail is supported. Retry the exact head to establish
+definite 409 FIELD_CONFLICT; if it instead returns a receipt, preserve it
+and use normal recovery. The independent tail must retain its original
+operation and receipt; remove only that tail after verified application.
+The original conflict remains intact. No new queue/alternate writer.
+Interrupted pre-intent creation retains its durable local ID; a lost
+response replays the original operation. New route staging recomputes
+the exact Order IDs against acknowledged identities and uses the
+pending-only writer, not active-plan replacement. A genuine overlapping
+or unknown conflict, tombstone, ambiguous change, unresolved journal,
+or multiple blocked heads remains review; the exceptional path does
+not yet support re-add while an unrelated pending head exists. Such
+combined cases retain the normal verified re-add/review path. Do not
+claim universal conflict isolation or complete batch acceptance.
+
+**Verification:** prior server/browser focused regression 124/124,
+expanded grouped 188/188, final recovery/fence grouped 191/191 with zero
+failures/skips; root JavaScript syntax and diff checks passed. Actual
+producer-to-receiver synthetic artifact rerun used the same real
+collector/export/write code and exact two synthetic Order IDs; no live
+writes. Earlier exporter 17/17 reused (unchanged source).
+No live Firestore metadata has been written, no new service, credentials,
+permission or workbook modification. Full exact-head CI, independent
+preservation, target prerequisite/reality gate and explicit Level 3
+approval remain required. Test the server fence on a disposable
+approved address and an authorized fresh workbook send; do not overwrite
+the shared live inbox with synthetic data. Candidate device acceptance
+and safe rollback remain outstanding. Prior working candidate
+pr293-3a46817 remains unchanged.
+
+Latest synthetic artifact SHA-256: 339878056b23b26d4584faf1772330cf0b705a0ea93fb52dfbea20a91079892a.

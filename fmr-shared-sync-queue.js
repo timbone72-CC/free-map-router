@@ -61,6 +61,12 @@
         }
         return false;
     }
+    function workbookProof(w) {
+        return exact(w,["digest","updatedAt","orderIds"])&&proofToken(w.digest)&&
+            typeof w.updatedAt==="string"&&Number.isFinite(Date.parse(w.updatedAt))&&new Date(w.updatedAt).toISOString()===w.updatedAt&&
+            Array.isArray(w.orderIds)&&w.orderIds.length>0&&w.orderIds.length<=1000&&
+            w.orderIds.every(x=>typeof x==="string"&&x.length>0&&x.length<=256&&x===x.trim())&&new Set(w.orderIds).size===w.orderIds.length;
+    }
     function validateEnvelope(e) {
         const o = e?.operation, p = e?.proof;
         if (!exact(e,["operation","proof"]) || !exact(o,["schemaVersion","epoch","operationId","baseRevision","changes"]) ||
@@ -68,7 +74,8 @@
             typeof o.operationId !== "string" || !UUID.test(o.operationId) || !revision(o.baseRevision) ||
             !Array.isArray(o.changes) || !o.changes.length || o.changes.length > 100 ||
             o.changes.some(c => !["create","edit","private","delete","readd"].includes(c?.kind)) ||
-            !exact(p,["root","changes"]) || typeof p.root !== "string" || !HASH.test(p.root) ||
+            !(exact(p,["root","changes"])||exact(p,["root","changes","workbook"])&&
+                o.changes.length===1&&o.changes[0].kind==="readd"&&workbookProof(p.workbook)) || typeof p.root !== "string" || !HASH.test(p.root) ||
             !Array.isArray(p.changes) || p.changes.length !== o.changes.length ||
             !o.changes.every((c,i)=>validChange(c,p.changes[i])) ||
             (o.changes.some(c=>c.kind==="delete")&&(!o.changes.every(c=>c.kind==="delete")||new Set(o.changes.map(c=>c.id)).size!==o.changes.length)) ||
@@ -207,15 +214,61 @@
                         if(await applyReceipt(clone(e.envelope),clone(e.receipt))!==true)
                             throw fail("SYNC_LOCAL_APPLY_REQUIRED");
                         q.entries.shift(); await persist(q);
-                    } catch(e) {
-                        emit("paused",q.entries.length,e?.code||"SYNC_UNCONFIRMED");
-                        return {pending:q.entries.length,paused:true,code:e?.code||"SYNC_UNCONFIRMED"};
+                    } catch(error) {
+                        // A definite server rejection before dispatch (or an
+                        // exact receipt replay if already committed) is safe
+                        // to retire for this non-local-mutating intent only.
+                        if(!e.receipt&&e.envelope.proof.workbook&&error?.statusCode===409&&
+                            error.code==="WORKBOOK_FRESHNESS_REQUIRED"){
+                            q.entries.shift();await persist(q);
+                        }
+                        emit("paused",q.entries.length,error?.code||"SYNC_UNCONFIRMED");
+                        return {pending:q.entries.length,paused:true,code:error?.code||"SYNC_UNCONFIRMED"};
                     }
                 }
                 emit(q.entries.length?"pending":"idle",q.entries.length);
                 return {pending:q.entries.length,paused:false};
             }).finally(()=>{running=null;});
             return running;
+        }
+        async function resumeIndependent(operationId,verifyIndependent){
+            if(typeof verifyIndependent!=="function")throw fail("SYNC_CONFIGURATION_INVALID");
+            return locked(async()=>{
+                local();const q=await read(),head=q.entries[0],entry=q.entries[1];
+                if(!isConnected()||q.entries.length!==2||!head.intentApplied||head.receipt||head.resolution||
+                    !head.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")||
+                    entry.envelope.operation.operationId!==operationId||entry.resolution||
+                    !entry.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
+                    await verifyIndependent(clone(head),clone(entry))!==true)throw fail("SYNC_PENDING_REVIEW");
+                // Exact retry distinguishes a lost success from a definite
+                // field rejection. Never discard a successful head receipt.
+                try{
+                    const result=await request("sharedSync",clone(head.envelope));
+                    if(!exact(result,["receipt","replay"])||typeof result.replay!=="boolean"||
+                        !validReceipt(result.receipt,head))throw fail("SYNC_RECEIPT_INVALID");
+                    head.receipt=clone(result.receipt);await persist(q);
+                    return {pending:2,paused:true,code:"SYNC_PENDING_REVIEW"};
+                }catch(e){
+                    if(e?.statusCode!==409||e.code!=="FIELD_CONFLICT")throw e;
+                }
+                local();
+                if(!isConnected()||await verifyIndependent(clone(head),clone(entry))!==true)
+                    throw fail("SYNC_PENDING_REVIEW");
+                await ensureIntent(q,entry);
+                local();
+                if(!entry.receipt){
+                    if(!isConnected()||await beforeDispatch(clone(entry.envelope))!==true)throw fail("SYNC_PROTECTED_REFERENCE");
+                    const result=await request("sharedSync",clone(entry.envelope));
+                    if(!exact(result,["receipt","replay"])||typeof result.replay!=="boolean"||
+                        !validReceipt(result.receipt,entry))throw fail("SYNC_RECEIPT_INVALID");
+                    entry.receipt=clone(result.receipt);await persist(q);
+                }
+                local();if(!isConnected()||await applyReceipt(clone(entry.envelope),clone(entry.receipt))!==true)
+                    throw fail("SYNC_LOCAL_APPLY_REQUIRED");
+                q.entries.splice(1,1);await persist(q);
+                emit("paused",1,"FIELD_CONFLICT");
+                return {pending:1,paused:true,code:"FIELD_CONFLICT",independentApplied:true};
+            });
         }
         // Resolve only a single, definitively rejected field operation.
         // Retry the exact request first: a lost successful response must
@@ -256,7 +309,7 @@
             });
         }
         const inspect=()=>locked(async()=>{local();return clone((await read()).entries);});
-        return Object.freeze({enqueue,resume,inspect,resolveRejected,dispose(){disposed=true;}});
+        return Object.freeze({enqueue,resume,resumeIndependent,inspect,resolveRejected,dispose(){disposed=true;}});
     }
     // Reuse authorized startup, connection and foreground events, including
     // focus, page navigation and one bounded visible-document refresh timer.

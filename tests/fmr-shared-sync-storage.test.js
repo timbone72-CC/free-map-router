@@ -26,10 +26,12 @@ function fixture() {
     let failure = "", list = "normal", duringPatch = null, afterReserve = null;
     const store = {
         async read(k) { assert.equal(k, "sharedSync"); return structuredClone(row); },
-        async compareAndSet(k, expected, pending) {
+        async compareAndSet(k, expected, pending, fence=undefined) {
             assert.equal(k, "sharedSync");
             if ((row?.version ?? null) !== expected) return false;
-            row = { version: String(++rowVersion), pending: structuredClone(pending) };
+            row = { version: String(++rowVersion), pending: structuredClone(pending),
+                ...(fence===undefined?(row?.workbookFence?{workbookFence:structuredClone(row.workbookFence)}:{}):
+                    {workbookFence:structuredClone(fence)}) };
             if (pending && afterReserve) await afterReserve();
             return true;
         }
@@ -314,4 +316,78 @@ test("shared sync HTTP denies deletion before reference checks and retains recei
     const del={kind:"delete",id,generation:1,baseRecordRevision:1};
     assert.equal((await f.send("POST",envelope(b,[del],[{}]))).body.code,"SHARED_REFERENCE_CHECK_REQUIRED");
     assert.equal(f.writes(),1);
+});
+
+test("confirmed deletion captures a bounded post-deletion inbox fence; only a fresh exact export may automatically re-add",async()=>{
+    const f=fixture(),{digest}=require("../fmr-workbook-readd-proof.js");
+    let now=Date.parse("2026-12-06T12:00:00Z"),version="7";
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
+        updatedAt:"2026-12-06T11:00:00.000Z",addresses:[{address:create.identity.address,source:"GIS",orderIds:["ORDER-1","ORDER-2"]}]};
+    let inbox=structuredClone(payload);
+    const corrections=JSON.stringify(require("../address-corrections.js").createCorrectionRecord([],new Date(0)));
+    const service=f.storage({protectedCheck:async()=>true,clock:()=>now,
+        workbookRead:async()=>({file:{id:"inbox",version},contents:JSON.stringify(inbox)}),
+        workbookCorrections:async()=>({contents:corrections})});
+    const first=await service.save(auth,op(f.initial)),id=first.receipt.idRemap["local-a"];
+    await service.save(auth,op(f.record(),[{kind:"delete",id,generation:1,baseRecordRevision:1}]));
+    const fence=f.row().workbookFence;
+    assert.equal(fence.revision,2);assert.equal(fence.inboxVersion,"7");assert.equal(fence.observedAt,now);
+    assert.deepEqual(Object.keys(fence).sort(),["epoch","exportTime","fileId","inboxVersion","observedAt","revision"]);
+    const change={kind:"readd",id,generation:1,deletedRevision:2,
+        ...Object.fromEntries(["identity","pin","label","notes","source"].map(k=>[k,create[k]])),source:"GIS"};
+    const request=op(f.record(),[change]),intent=()=>({digest:digest(inbox),updatedAt:inbox.updatedAt,orderIds:["ORDER-1","ORDER-2"]});
+    assert.deepEqual(await service.checkWorkbook(auth,request,intent()),{eligible:false});
+    version="8"; // metadata/content replay alone is not a new send
+    assert.deepEqual(await service.checkWorkbook(auth,request,intent()),{eligible:false});
+    now+=60000;inbox.updatedAt=new Date(now-1).toISOString();
+    assert.deepEqual(await service.checkWorkbook(auth,request,{...intent(),orderIds:["WRONG"]}),{eligible:false});
+    assert.deepEqual(await service.checkWorkbook(auth,request,{...intent(),digest:"a".repeat(64)}),{eligible:false});
+    assert.deepEqual(await service.checkWorkbook(auth,request,intent()),{eligible:true});
+    const prior=intent();version="9";inbox={...inbox,updatedAt:new Date(now).toISOString()};
+    await assert.rejects(service.save(auth,request,prior),{code:"WORKBOOK_FRESHNESS_REQUIRED"});
+    assert.equal(f.record().stops[id],undefined);assert.equal(f.row().pending,null);
+    const accepted=await service.save(auth,request,intent());
+    assert.equal(f.record().stops[id].generation,2);
+    assert.equal(f.record().stops[id].source.value,"GIS");
+    assert.deepEqual(f.row().workbookFence,fence);
+    // Exact receipt replay is safe after a later export; no second write.
+    const writes=f.writes();version="10";inbox={...payload};
+    assert.deepEqual((await service.save(auth,request,prior)).receipt,accepted.receipt);
+    assert.equal(f.writes(),writes);
+    await service.save(auth,op(f.record(),[{kind:"delete",id,generation:2,baseRecordRevision:3}]));
+    assert.equal(f.row().workbookFence.revision,4);
+    assert.equal(f.record().stops[id],undefined);
+    const next=op(f.record(),[{...change,generation:2,deletedRevision:4}]);
+    assert.deepEqual(await service.checkWorkbook(auth,next,prior),{eligible:false});
+});
+
+test("existing candidate reservation persists only a bounded fence and preserves it during library writes",async()=>{
+    let doc=null,rev=0;
+    const store=createFirestoreDriveSaveStore({environment:"candidate",workspaceId:"scope",request:async options=>{
+        const url=new URL(options.url);
+        assert.ok(url.pathname.endsWith("-manualWork"));
+        if(options.method==="GET"){
+            if(!doc)throw {response:{data:{error:{status:"NOT_FOUND"}}}};
+            return structuredClone(doc);
+        }
+        const condition=doc?url.searchParams.get("currentDocument.updateTime"):url.searchParams.get("currentDocument.exists");
+        assert.equal(condition,doc?doc.updateTime:"false");
+        const mask=url.searchParams.getAll("updateMask.fieldPaths");
+        assert.ok(mask.includes("pending"));
+        const fields={...(doc?.fields||{})};
+        for(const key of mask)fields[key]=structuredClone(options.data.fields[key]);
+        doc={fields,updateTime:String(++rev)};return structuredClone(doc);
+    }});
+    const pending={id:randomUUID(),fileId:"shared-record",baseVersion:"1",baseDigest:"a".repeat(64),
+        targetDigest:"b".repeat(64),startedAt:1};
+    const fence={epoch:randomUUID(),revision:2,fileId:"inbox",inboxVersion:"7",
+        exportTime:"2026-12-06T11:00:00.000Z",observedAt:Date.parse("2026-12-06T12:00:00Z")};
+    assert.equal(await store.compareAndSet("manualWork",null,pending),true);
+    await assert.rejects(store.compareAndSet("manualWork","1",pending,fence));
+    assert.equal(await store.compareAndSet("manualWork","1",null,fence),true);
+    assert.deepEqual((await store.read("manualWork")).workbookFence,fence);
+    assert.equal(await store.compareAndSet("manualWork","2",{...pending,id:randomUUID(),fileId:"manual"}),true);
+    assert.equal(await store.compareAndSet("manualWork","3",null),true);
+    assert.deepEqual(await store.read("manualWork"),{version:"4",pending:null,workbookFence:fence});
+    assert.deepEqual(Object.keys(doc.fields).sort(),["pending","workbookFence"]);
 });

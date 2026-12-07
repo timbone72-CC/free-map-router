@@ -518,6 +518,136 @@
                 return commit();
             });
         }
+        function withVerifiedWorkbookWrites(expectedStops,proposedStops,referencedIds,commit){
+            const expected=clone(expectedStops),proposed=clone(proposedStops),ids=clone(referencedIds);
+            return serial(async()=>{
+                const state=await baseline(),pending=await queue.inspect(),current=byId(local.readStops());
+                // A prior durable create owns its local ID, including if
+                // interruption preceded the first local write. Match only
+                // its complete exact intent, never merely the address.
+                const retry=pending.length===2?pending[1]:null;
+                for(const c of retry?.envelope.operation.changes||[]){
+                    if(c.kind!=="create"||current[c.localId]||proposed.some(s=>s.id===c.localId))continue;
+                    const candidates=proposed.filter(s=>!current[s.id]&&ids.includes(s.id)&&
+                        equal(groups(s),Object.fromEntries(FIELDS.map(f=>[f,c[f]]))));
+                    requireOk(candidates.length===1,"SYNC_PENDING_REVIEW");
+                    const stop=candidates[0],index=ids.indexOf(stop.id);
+                    stop.id=c.localId;ids[index]=c.localId;
+                }
+                const target=byId(proposed);
+                requireOk(isConnected()&&state.journal===null&&typeof commit==="function"&&
+                    equal(current,byId(expected))&&Array.isArray(ids)&&ids.length>0&&ids.every(id)&&
+                    new Set(ids).size===ids.length&&ids.every(k=>Object.hasOwn(target,k))&&
+                    Object.keys(current).every(k=>Object.hasOwn(target,k))&&
+                    Object.keys(target).every(k=>ids.includes(k)||equal(target[k],current[k]))&&
+                    pending.length<=2,"SYNC_WORKBOOK_REVIEW");
+                const head=pending[0],tail=pending[1];
+                requireOk(!head||(head.intentApplied&&!head.receipt&&!head.resolution&&
+                    head.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")),"SYNC_PENDING_REVIEW");
+                requireOk(!tail||(!tail.resolution&&tail.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")),
+                    "SYNC_PENDING_REVIEW");
+                const fresh=validateSnapshot(await request("sharedSync"),scope);
+                checkProgress(state.snapshot,fresh);checkMappedGenerations(state,fresh);
+                const claimed=new Set(),built=[],matchedTail=new Set();
+                for(const stop of proposed){
+                    requireOk(equal(contract.normalizeStop(stop),stop),"SYNC_OPERATION_INVALID");
+                    for(const key of keys(stop)){requireOk(!claimed.has(key),"SYNC_DUPLICATE_REVIEW");claimed.add(key);}
+                }
+                function overlapsHead(localId,stop){
+                    const sid=state.mapping[localId],stopKeys=new Set(keys(stop));
+                    return Boolean(head?.envelope.operation.changes.some(c=>
+                        (c.kind==="edit"&&(c.id===sid||
+                            (c.fields.identity&&keys(c.fields.identity.value).some(k=>stopKeys.has(k)))||
+                            (fresh.record.stops[c.id]&&keys(fresh.record.stops[c.id].identity.value).some(k=>stopKeys.has(k)))))));
+                }
+                for(const localId of ids){
+                    const stop=target[localId],old=current[localId],sid=state.mapping[localId],prior=state.snapshot.record.stops[sid],
+                        remote=fresh.record.stops[sid],applied=state.applied.stops[localId],stopKeys=keys(stop);
+                    requireOk(!overlapsHead(localId,stop)&&!Object.values(fresh.record.tombstones).some(t=>t.id===sid||
+                        t.addressKeys.some(k=>stopKeys.includes(k))),"SYNC_WORKBOOK_REVIEW");
+                    const matches=Object.values(fresh.record.stops).filter(s=>keys(s.identity.value).some(k=>stopKeys.includes(k)));
+                    const queued=tail?.envelope.operation.changes.find(c=>c.kind==="create"?c.localId===localId:c.id===sid);
+                    if(queued){
+                        matchedTail.add(queued);
+                        // Recover the exact durable tail, never manufacture a
+                        // replacement request or discard an uncertain receipt.
+                        if(queued.kind==="create"){
+                            requireOk(equal(groups(stop),Object.fromEntries(FIELDS.map(f=>[f,queued[f]])))&&
+                                (!old||equal(old,stop))&&matches.length<=1&&
+                                (!matches.length||matches[0].generation===1&&equal(remoteGroups(matches[0]),groups(stop)))&&
+                                (!sid||matches[0]?.id===sid),"SYNC_WORKBOOK_REVIEW");
+                        }else{
+                            requireOk(old&&prior&&remote&&prior.generation===1&&remote.generation===1&&
+                                queued.generation===1&&matches.length===1&&matches[0].id===sid&&
+                                Object.entries(queued.fields).every(([f,d])=>equal(groups(stop)[f],d.value)&&
+                                    (remote[f].revision===d.baseFieldRevision||equal(remote[f].value,d.value)))&&
+                                FIELDS.filter(f=>!Object.hasOwn(queued.fields,f)).every(f=>
+                                    equal(groups(stop)[f],groups(old)[f])&&equal(groups(stop)[f],remote[f].value)),
+                                "SYNC_WORKBOOK_REVIEW");
+                        }
+                        continue;
+                    }
+                    if(old){
+                        requireOk(applied&&prior&&remote&&prior.generation===1&&remote.generation===1&&
+                            matches.length===1&&matches[0].id===sid&&
+                            ["identity","pin","source"].every(f=>equal(groups(old)[f],groups(applied)[f])&&
+                                equal(groups(old)[f],prior[f].value)&&equal(groups(old)[f],remote[f].value)),
+                            "SYNC_WORKBOOK_REVIEW");
+                    }else requireOk(!sid&&!matches.length,"SYNC_WORKBOOK_REVIEW");
+                    if(!equal(old??null,stop)){
+                        requireOk(!tail,"SYNC_PENDING_REVIEW");
+                        const change=buildStop(stop,old??null,state,pending,Object.values(current));
+                        requireOk(change&&(change.change.kind==="create"||
+                            Object.keys(change.change.fields).every(f=>prior[f].revision===remote[f].revision&&
+                                equal(prior[f].value,remote[f].value))),"SYNC_WORKBOOK_REVIEW");
+                        built.push(change);
+                    }
+                }
+                requireOk(!tail||matchedTail.size===tail.envelope.operation.changes.length,"SYNC_PENDING_REVIEW");
+                requireOk(equal(byId(local.readStops()),current)&&equal(await queue.inspect(),pending)&&isConnected(),"SYNC_WORKBOOK_REVIEW");
+                authorized();
+                let operationId=tail?.envelope.operation.operationId;
+                if(built.length){
+                    requireOk(built.length<=100,"SYNC_IMPORT_LIMIT");
+                    const changed=ids.filter(k=>!equal(current[k]??null,target[k]));
+                    requireOk(local.canProject({changedLocalIds:changed,homeChanged:false,preferenceChanged:false})===true,
+                        "SYNC_ROUTE_REVIEW");
+                    const {record:r,proofs:p}=state.snapshot;
+                    operationId=crypto.randomUUID();
+                    await queue.enqueue({operation:{schemaVersion:1,epoch:r.epoch,operationId,baseRevision:r.revision,
+                        changes:built.map(x=>x.change)},proof:{root:p.root,changes:built.map(x=>x.proof)}});
+                }
+                if(operationId){
+                    if(head){
+                        const result=await queue.resumeIndependent(operationId,async(h,e)=>
+                            equal(h,head)&&e.envelope.operation.operationId===operationId&&
+                            e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")&&
+                            isConnected()&&canUseLocal()===true);
+                        requireOk(result.independentApplied===true,"SYNC_PENDING_REVIEW");
+                    }else{
+                        const result=await queue.resume();
+                        requireOk(!result.pending&&!result.paused,"SYNC_PENDING_REVIEW");
+                    }
+                }
+                // A confirmed receipt updates the existing baseline without
+                // pulling over the rejected head. Re-read exact references
+                // and all other pending entries before staging.
+                const after=await baseline(),remaining=await queue.inspect(),actual=byId(local.readStops());
+                const verified=validateSnapshot(await request("sharedSync"),scope);
+                checkProgress(after.snapshot,verified);checkMappedGenerations(after,verified);
+                requireOk(equal(remaining,head?[head]:[])&&equal(actual,target)&&isConnected()&&
+                    ids.every(k=>{
+                        const sid=after.mapping[k],remote=verified.record.stops[sid],base=after.snapshot.record.stops[sid];
+                        return remote&&base&&remote.generation===1&&base.generation===1&&
+                            ["identity","pin","source"].every(f=>equal(groups(actual[k])[f],remote[f].value)&&
+                                equal(groups(actual[k])[f],base[f].value))&&
+                            !Object.values(verified.record.tombstones).some(t=>t.id===sid||
+                                t.addressKeys.some(key=>keys(actual[k]).includes(key)));
+                    })&&equal(byId(local.readStops()),actual),"SYNC_WORKBOOK_REVIEW");
+                authorized();
+                return commit(Object.values(actual));
+            });
+        }
         async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id),provenance=null,reviewLegacy=null){
             return serial(async()=>{
                 const state=await baseline(),pending=await queue.inspect();
@@ -712,6 +842,28 @@
                 const change={kind:"readd",id:tomb.id,generation:tomb.generation,deletedRevision:tomb.deletedRevision,...groups(stop)};
                 checkRemoval(state,change);
                 return {change,proof:{removal:state.snapshot.proofs.removals.readds[tomb.id+":"+tomb.generation]}};
+            });
+        }
+        async function readdWorkbookStop(stop,rawInbox,updatedAt,orderIds){
+            stop=clone(stop);orderIds=clone(orderIds);
+            return serial(async()=>{
+                const state=await recoverProjection(),pending=await queue.inspect();
+                requireOk(isConnected()&&pending.length===0,"SYNC_PENDING_REVIEW");
+                const tomb=deletedMatch(state,stop);
+                requireOk(tomb,"SYNC_DELETION_REVIEW");
+                const change={kind:"readd",id:tomb.id,generation:tomb.generation,deletedRevision:tomb.deletedRevision,...groups(stop)};
+                checkRemoval(state,change);
+                const {record:r,proofs:p}=state.snapshot;
+                const digestBytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(JSON.parse(rawInbox)))));
+                const digest=Array.from(new Uint8Array(digestBytes),b=>b.toString(16).padStart(2,"0")).join("");
+                const envelope={operation:{schemaVersion:1,epoch:r.epoch,operationId:crypto.randomUUID(),baseRevision:r.revision,changes:[change]},
+                    proof:{root:p.root,changes:[{removal:p.removals.readds[tomb.id+":"+tomb.generation]}],
+                        workbook:{digest,updatedAt,orderIds}}};
+                const check=await request("sharedSync",{workbookCheck:envelope});
+                requireOk(exact(check,["eligible"])&&typeof check.eligible==="boolean","SYNC_WORKBOOK_REVIEW");
+                if(!check.eligible)return false;
+                authorized();requireOk(isConnected(),"SYNC_WORKBOOK_REVIEW");
+                await queue.enqueue(envelope);return true;
             });
         }
         function checkProgress(before,after,allowRetirement=false){
@@ -1020,7 +1172,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

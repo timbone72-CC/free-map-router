@@ -119,7 +119,10 @@
             const indexByAddress = new Map();
 
             for (const raw of Array.isArray(entries) ? entries : []) {
-                const normalizedStop = normalizeStop(raw);
+                const aliases = originalAliases(raw);
+                const normalizedStop = normalizeStop({...raw,addressAliases:[
+                    ...(raw?.addressAliases||[]),...aliases.addresses,
+                ]});
                 if (!normalizedStop) continue;
                 const pay = normalizedExpectedPay(raw);
                 const stop = {
@@ -128,7 +131,6 @@
                     ...(pay || {}),
                 };
 
-                const aliases = originalAliases(raw);
                 const index = indexByAddress.get(stop.addressKey);
 
                 if (index === undefined) {
