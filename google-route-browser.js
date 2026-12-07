@@ -322,6 +322,13 @@
                 timing: prepared?.snapshot?.timing,
                 avoidTolls: prepared?.snapshot?.avoidTolls,
             }),
+            // The order/ETA basis alone omits destination coordinates.
+            // Compare exact saved location inputs, not display-only metadata.
+            locations: (prepared?.snapshot?.stops || []).map(stop => [
+                String(stop?.id ?? ""), String(stop?.address ?? ""),
+                stop?.latitude ?? null, stop?.longitude ?? null,
+                stop?.pinStatus ?? null, stop?.placeId ?? null,
+            ]),
             origin: prepared?.snapshot?.origin || null,
             preferredFinishTime: prepared?.context?.preferredFinishTime || null,
         });
@@ -334,7 +341,7 @@
         ) {
             throw new GoogleRouteBrowserError(
                 "STALE_ROUTE",
-                "The route, Home, service time, Departure, Home By, or toll choice changed while Google was calculating. No route was changed. Run Google Optimize again.",
+                "The route, stop location, Home, service time, Departure, Home By, or toll choice changed while Google was calculating. No route was changed. Run Google Optimize again.",
             );
         }
         return true;

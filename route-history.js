@@ -1334,6 +1334,44 @@
             return normalized;
         }
 
+        // Pin changes affect derived route facts, not work or route identity.
+        // Save the invalidation before publishing the changed coordinates.
+        // Replaying the same journal is harmless once those facts are cleared.
+        function invalidateStopPinTiming(storage, stopIds) {
+            const ids = new Set(stopIds);
+            const raw = storage.getItem(STORAGE_KEY);
+            const current = normalizeRouteHistory(raw ? JSON.parse(raw) : null);
+            if (!current.activePlan || !ids.size) return current;
+            const plan = current.activePlan;
+            const now = nextTimestamp();
+            const invalidate = snapshot => {
+                if (!snapshot?.routeIds.some(id => ids.has(id)) ||
+                    (snapshot.optimizationStatus === "not_optimized" && !snapshot.schedule)) return snapshot;
+                return { ...snapshot, optimizationStatus: "not_optimized", schedule: null };
+            };
+            let changed = false;
+            const days = plan.days.map(day => {
+                const google = invalidate(day.google), basic = invalidate(day.basic);
+                if (google === day.google && basic === day.basic) return day;
+                changed = true;
+                return { ...day, google, basic, revision: day.revision + 1, updatedAt: now };
+            });
+            if (!changed) return current;
+            const next = attachCompatibility({
+                activePlan: normalizeRoutePlan({
+                    ...plan, days, revision: plan.revision + 1, updatedAt: now,
+                }),
+                pending: current.pending,
+            });
+            Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
+            Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: JSON.stringify(plan) });
+            const saved = writeRouteHistory(storage, next);
+            if (JSON.stringify(saved.activePlan) !== JSON.stringify(next.activePlan) ||
+                JSON.stringify(readRouteHistory(storage)) !== JSON.stringify(saved))
+                throw new Error("Route timing invalidation could not be verified. Pin not saved.");
+            return saved;
+        }
+
         function writeDayContext(storage, dayContext, validIds = null) {
             const current = readRouteHistory(storage, validIds);
             return writeRouteHistory(
@@ -2358,6 +2396,7 @@
             commitGoogleInsertion,
             commitRemainingReplan,
             initializeEmptyRouteVersion,
+            invalidateStopPinTiming,
             prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,
