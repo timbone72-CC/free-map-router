@@ -3127,6 +3127,16 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         readStops: () => readStops(localStorage).stops,
         readHome: () => readHome(localStorage),
         writeStops(next) {
+            // Shared local intents and incoming journal projection use this
+            // same owner. Clear only stale derived facts before the pin write.
+            const previous = new Map(readStops(localStorage).stops.map(s => [s.id,s]));
+            const changedPins = next.filter(s => {
+                const old = previous.get(s.id);
+                return old && ["latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
+            }).map(s => s.id);
+            if (changedPins.length) {
+                routeHistory = globalThis.FMRRouteHistory.invalidateStopPinTiming(localStorage, changedPins);
+            }
             jobs = writeStops(localStorage, next);
             return true;
         },
@@ -3141,7 +3151,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             globalThis.FMRWorkdayContext.writeHomeByPreference(localStorage, value);
             return true;
         },
-        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[] }) {
+        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[] }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
@@ -3164,7 +3174,8 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             // Verified display-only edits do not change route targets or timing.
             // Missing classification retains the existing conservative guard.
             const displayOnly=new Set(metadataOnlyIds);
-            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id));
+            const pinOnly=new Set(verifiedPinOnlyIds);
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id)&&!pinOnly.has(id));
             const routeBlocked=affected.length || ((homeChanged || preferenceChanged) && protectedIds.size);
             if (routeBlocked) {
                 const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
@@ -3191,7 +3202,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             const gigs = readGigs(localStorage);
             return !gigs.some(gig => gig.stopId === stop.id);
         },
-        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[] }) {
+        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], verifiedPinOnlyIds=[] }) {
             if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);
             // Also refresh in-memory state after recovery of an already
             // committed local write; no route/history writes here.
@@ -3203,7 +3214,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                 jobs = readStops(localStorage).stops;
                 globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
                 renderJobsList();
-                if(confirmedRemovedIds.length){
+                if(confirmedRemovedIds.length||verifiedPinOnlyIds.length){
                     renderRouteList();renderRouteChoice();renderNewRouteAvailable();
                 }
                 refreshAddressSuggestions();

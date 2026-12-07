@@ -69,3 +69,14 @@ test("Google result is stale when route, Home, service, Departure, or Home By ch
     changedHomeBy.snapshot.timing.homeByTime = "2026-09-10T21:30:00Z";
     assertStale(initial, changedHomeBy);
 });
+
+test("Google rejects changed destination pins, address or pin status, but not display metadata",()=>{
+    const initial=preparedContext();
+    Object.assign(initial.snapshot.stops[0],{address:"1 Example St",latitude:35,longitude:-99,pinStatus:"manual",placeId:""});
+    for(const [key,value] of [["latitude",35.1],["longitude",-99.1],["address","2 Example St"],["pinStatus","geocoded"],["placeId","different"]]){
+        const changed=copy(initial);changed.snapshot.stops[0][key]=value;
+        assertStale(initial,changed);
+    }
+    const display=copy(initial);display.snapshot.stops[0].notes="new note";display.snapshot.stops[0].label="new label";
+    assert.equal(browser.assertPreparedContextCurrent(initial,display),true);
+});
