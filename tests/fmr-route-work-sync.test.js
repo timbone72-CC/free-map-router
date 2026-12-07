@@ -69,3 +69,18 @@ test("engine binds work to revision and retirement removes only obsolete route d
     assert.deepEqual(next.payload.generations,{[f.a]:1});
     assert.deepEqual(result.payload.work,f.bundle);
 });
+
+test("device mapping handles current-plan gig details without changing gig or planning identities",()=>{
+    const {toLocalWork,toCanonicalWork,toLocal}=require("../fmr-device-route-sync.js");
+    const f=fixture(),payload={history:f.history,generations:{[f.a]:1,[f.b]:1},work:f.bundle};
+    const map={workspaceEpoch:f.address.epoch,references:[
+        {localId:"phone-a",serverId:f.a,generation:1},{localId:"phone-b",serverId:f.b,generation:1}]};
+    const local=toLocalWork(payload,map);
+    assert.equal(local.work.gigs[0].stopId,"phone-b");
+    assert.equal(local.work.gigs[0].id,f.gig.id);
+    assert.deepEqual(local.work.planning,payload.work.planning);
+    assert.deepEqual(toCanonicalWork(local.history,local.work,map),payload);
+    assert.throws(()=>toLocal(payload,map),{code:"ROUTE_DEVICE_MAPPING"});
+    assert.throws(()=>toLocalWork(payload,{...map,references:[map.references[0],{...map.references[1],generation:2}]}),
+        {code:"ROUTE_DEVICE_GENERATION"});
+});

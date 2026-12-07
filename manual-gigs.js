@@ -1281,7 +1281,30 @@
         return ids.size;
     }
 
+    // Exact local owner adapter for the inactive synchronization journal.
+    // No property/template capture or route membership side effects here.
+    function readSyncGigs() {
+        const raw=localStorage.getItem(gigContract.GIGS_STORAGE_KEY);
+        const rows=raw===null?[]:JSON.parse(raw);
+        if(!Array.isArray(rows)||JSON.stringify(gigContract.normalizeGigList(rows))!==JSON.stringify(rows))
+            throw Error("Invalid saved gig records; keep local work.");
+        return rows;
+    }
+    function canProjectSyncGigs() {
+        return !gigMutationBusy&&editingGigId===null&&editingSchedulePropertyId===null&&!manualWorkSyncPromise;
+    }
+    function applySyncGigs(expected,next) {
+        const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        if(!canProjectSyncGigs()||!equal(readSyncGigs(),expected)||
+            !equal(gigContract.normalizeGigList(next,{validStopIds:currentStopIds()}),next))
+            throw Error("Saved gigs changed or need review.");
+        manualGigs=writeGigs(localStorage,next);
+        if(!equal(readSyncGigs(),next))throw Error("Gig projection unconfirmed.");
+        renderManualGigsList();renderHomeDueSummary();
+    }
+
     root.FMRManualGigs = Object.freeze({
+        readSyncGigs,canProjectSyncGigs,applySyncGigs,
         verifyAddressDeletionGigs,
         verifyIncomingAddressDeletionGigs,
         removeReviewedAddressGigs,

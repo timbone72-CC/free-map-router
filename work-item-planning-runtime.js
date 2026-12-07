@@ -158,7 +158,24 @@
         installBackupRestoreHook();
     }
 
+    function readSyncPlanning() {
+        const raw=localStorage.getItem(planningContract.PLANNING_STORAGE_KEY);
+        const rows=raw===null?[]:JSON.parse(raw);
+        if(!Array.isArray(rows)||JSON.stringify(planningContract.normalizePlanningList(rows))!==JSON.stringify(rows))
+            throw Error("Invalid saved planning; keep local work.");
+        return rows;
+    }
+    function applySyncPlanning(expected,next) {
+        const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        if(!equal(readSyncPlanning(),expected)||!Array.isArray(next)||
+            !equal(planningContract.normalizePlanningList(next),next))
+            throw stalePlanningError();
+        persistPlanningRecords(next);
+        if(!equal(readSyncPlanning(),next))throw Error("Planning projection unconfirmed.");
+    }
+
     root.FMRWorkItemPlanningRuntime = Object.freeze({
+        readSyncPlanning,applySyncPlanning,
         list() {
             refreshPlanningRecords();
             return planningRecords.map((record) => ({ ...record }));

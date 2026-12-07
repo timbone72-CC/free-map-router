@@ -402,3 +402,62 @@ including offline capture, reconnect, canonical ID projection and no
 extra retirement request or backup write. 76/76 passed. Not a live
 HTTP or phone test. Exact full-suite and independent preservation
 verification remain required at final head. No pre-merge approval.
+
+## Stage 3D — protected local work projection and independent gig CAS preparation
+
+Owner authorized the next bulk development batch. Starting branch
+318d9cd355fc9fb2b7b63bf6879325ce92f70b4d, main eec4c755.
+
+Extend existing manual-gigs.js and work-item-planning-runtime.js owners
+with strict storage reads and exact before/after application methods.
+Refuse invalid or normalized-away saved data; gig owner refuses pending
+gig mutation, draft editing or permanent library synchronization and
+requires all target addresses already exist. Projection does not call
+property capture, recurrence, route inclusion, backup restore or remote
+library writes. Actual owner cache and persisted bytes are checked.
+New inactive local work journal uses existing store/locks interfaces.
+Preview exact changes and bind review to the full local before digest
+and trusted fresh route target; persist a single bounded before/after
+journal before the first write. Recovery revalidates the exact remote
+target and every owner value, then applies only before values through
+existing gig, planning and route writers. Unknown edits pause; no
+blind rollback, duplicate gig or implicit data discard. No atomic
+multi-key localStorage transaction is claimed. Journal is cleared
+after exact readback; it is temporary recovery data, not route history.
+One 3 MiB journal maximum, 1 MiB current target maximum.
+
+Extend existing route mapper with separate explicit work-aware mapping
+methods, reversible exact canonical generation and occurrence identity.
+The old route-only method/controller still fails closed on work payloads.
+No device mode is enabled by this change. Before activation the single
+device controller must own the work projection lifecycle and acknowledged
+base, ensure existing local writers respect a pending journal across tabs
+and restarts, refresh cached route/UI safely, reconcile excluded gig
+membership flags, and coordinate actual address deletion and portable
+timing dependencies. The trusted verifyTarget callback is an integration
+contract, not itself a fresh authenticated transport implementation.
+
+Independent gig preparation is an inactive pure per-occurrence compare-
+and-set validator, separate from route order. It compares exact reviewed
+before row with authoritative current row, preserves unrelated changes,
+requires exact live address generation, refuses active/referenced gigs
+and route membership changes, requires explicit deletion approval, and
+requires exact collection revision for creates to prevent delayed create
+replay after deletion. It does not interpret equal target as a receipt.
+No tombstone/archive or new cloud storage. No existing permanent property
+or template schema change. Remaining: determine trusted canonical
+occurrence persistence using existing governed writer ownership, bind
+current scope/route refs and exact receipt/retry to it, connect independent
+gig offline intent and planning lifecycle. Do not assume this validator
+alone implements independent sync.
+
+Verification: actual browser gig/planning owners in VM, existing route
+model, exact review, interrupted planning write, changed remote target,
+changed local record, corrupt local storage, unrelated record/backup and
+library preservation, canonical work roundtrip, independent mutation
+conflict, stale creation and generation guards. No real browser/device
+acceptance or new live writes. Runtime activation remains hard-disabled,
+no new file provisioning, endpoints, cloud permissions or polling.
+Rollback: revert inactive slice; no live migration. Exact complete suite
+and independent preservation verification remain required at final head.
+No pre-merge approval.

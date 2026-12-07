@@ -1,8 +1,10 @@
 (function attach(root,factory){
     "use strict";
-    const api=factory(typeof module==="object"&&module.exports?require("./route-history.js"):root.FMRRouteHistory);
+    const node=typeof module==="object"&&module.exports;
+    const api=factory(node?require("./route-history.js"):root.FMRRouteHistory,
+        node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync);
     if(typeof module==="object"&&module.exports)module.exports=api;else root.FMRDeviceRouteSync=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(routes){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(routes,work){
     "use strict";
     // Inactive browser-compatible adapter. No endpoint, listener, timer,
     // cache asset, DOM or live storage registration is installed here.
@@ -26,18 +28,18 @@
         check(bytes(next)<=MAX,"ROUTE_DEVICE_LIMIT");
         return next;
     }
-    function references(history){
+    function references(history,allowWork=false){
         const ids=new Set();
         const add=s=>{
             if(!s)return;
             // These facts have additional device-local owners. Until their
             // projection is implemented, refuse, never strip them.
-            check(s.schedule===null&&!s.fieldStart&&Object.keys(s.gigIdsByStopId).length===0&&
-                s.gigManagedStopIds.length===0,"ROUTE_DEVICE_FEATURE_REVIEW");
+            check(s.schedule===null&&!s.fieldStart&&(allowWork||
+                Object.keys(s.gigIdsByStopId).length===0&&s.gigManagedStopIds.length===0),"ROUTE_DEVICE_FEATURE_REVIEW");
             for(const k of s.routeIds)ids.add(k);
         };
         const items=list=>{for(const item of list||[]){
-            check(item.kind!=="gig","ROUTE_DEVICE_FEATURE_REVIEW");ids.add(item.stopId);
+            check(allowWork||item.kind!=="gig","ROUTE_DEVICE_FEATURE_REVIEW");ids.add(item.stopId);
         }};
         add(history.pending);
         if(history.activePlan){
@@ -60,8 +62,8 @@
         }
         return {epoch:value.workspaceEpoch,from,to};
     }
-    function transform(history,lookup){
-        const h=canonical(history),ids=references(h);
+    function transform(history,lookup,allowWork=false){
+        const h=canonical(history),ids=references(h,allowWork);
         const mapped=new Map(ids.map(k=>[k,lookup(k)]));
         check([...mapped.values()].every(id)&&new Set(mapped.values()).size===mapped.size,"ROUTE_DEVICE_MAPPING");
         const get=k=>{check(mapped.has(k),"ROUTE_DEVICE_MAPPING");return mapped.get(k);};
@@ -107,6 +109,33 @@
         // supported route metadata, not merely the list of physical stops.
         const again=toCanonical(result,proof);
         check(equal(again.history,payload.history)&&Object.entries(payload.generations).every(([k,v])=>again.generations[k]===v),"ROUTE_DEVICE_MAPPING");
+        return result;
+    }
+    // Exact full current-plan work mapping. The old route-only API still
+    // refuses gig dependencies, so older controllers cannot discard them.
+    function toCanonicalWork(history,bundle,proof){
+        const m=mapping(proof),generations={};
+        const lookup=k=>{const ref=m.from.get(k);check(ref,"ROUTE_DEVICE_MAPPING");return ref.serverId;};
+        const mapped=transform(history,k=>{
+            const ref=m.from.get(k);check(ref,"ROUTE_DEVICE_MAPPING");
+            generations[ref.serverId]=ref.generation;return ref.serverId;
+        },true);
+        const payload={history:mapped,generations,work:work.remap(history,mapped,bundle,lookup)};
+        check(bytes(payload)<=MAX,"ROUTE_DEVICE_LIMIT");
+        return payload;
+    }
+    function toLocalWork(payload,proof){
+        const m=mapping(proof);
+        check(exact(payload,["history","generations","work"]),"ROUTE_DEVICE_MAPPING");
+        const ids=references(canonical(payload.history),true);
+        check(exact(payload.generations,ids),"ROUTE_DEVICE_MAPPING");
+        const lookup=k=>{const ref=m.to.get(k);check(ref&&ref.generation===payload.generations[k],"ROUTE_DEVICE_GENERATION");return ref.localId;};
+        const history=transform(payload.history,lookup,true);
+        const bundle=work.remap(payload.history,history,payload.work,lookup);
+        const result={history,work:bundle};
+        const again=toCanonicalWork(history,bundle,proof);
+        check(equal(again.history,payload.history)&&equal(again.work,payload.work)&&
+            Object.entries(payload.generations).every(([k,v])=>again.generations[k]===v),"ROUTE_DEVICE_MAPPING");
         return result;
     }
     function createDeviceRouteController({scope,store,locks,crypto,addressController,routeStorage,transport,canUseLocal,isConnected,canProject}={}){
@@ -332,5 +361,5 @@
         });}
         return Object.freeze({inspectJoin,join,captureLocal,resume,inspectConflict,acceptRemote,inspect});
     }
-    return Object.freeze({toCanonical,toLocal,createDeviceRouteController});
+    return Object.freeze({toCanonical,toLocal,toCanonicalWork,toLocalWork,createDeviceRouteController});
 });
