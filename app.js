@@ -3796,7 +3796,9 @@ async function syncWorkbookInboxFrom(
                 const changed=JSON.stringify(imported.stops)!==JSON.stringify(expectedJobs);
                 const pending=typeof controller.inspect==="function"?await controller.inspect():[];
                 const needsWrite=changed||pending.length>1;
-                const commit=verifiedStops=>{
+                const commit=async verifiedStops=>{
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                            return review();
                         if ((verifiedStops?JSON.stringify(jobs)!==JSON.stringify(verifiedStops):jobs!==expectedJobs) || routeProjectionBusyReason() ||
                             (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) ||
                             (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count()) ||
@@ -3849,34 +3851,31 @@ async function syncWorkbookInboxFrom(
                         return review("Previously deleted addresses require a new workbook export. Saved work kept.");
                     if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
                         return review("Returning deleted addresses need review. Connect and tap Check Workbook Route. Saved work kept.");
-                    // Every automatic restore is authorized by the exact
-                    // current server-read workbook export and deletion fence.
-                    // Legacy/unproven cases retain explicit review.
-                    const controller = sharedAddressController;
-                    const fallback=[];
-                    for(const stop of returning){
-                        if(typeof controller.readdWorkbookStop!=="function"||
-                            !(imported.orderIdsByStopId[stop.id]||[]).length||
-                            !await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,imported.orderIdsByStopId[stop.id])){
-                            fallback.push(stop);continue;
-                        }
-                        const result=await (controller.resumeAddresses?.()??controller.resume());
-                        if(!result||result.paused||result.pending||result.count||!jobs.some(saved=>saved.addressKey===stop.addressKey))
-                            return review("Returning address save needs shared data review. Saved work kept.");
-                        expectedJobs=jobs;
-                    }
-                    if(fallback.length&&!confirm("This new workbook route includes "+fallback.length+
-                        " previously deleted address(es):\n\n"+fallback.map(stop=>stop.address).join("\n")+
+                    if (!confirm("This new workbook route includes " + returning.length +
+                        " previously deleted address(es):\n\n" +
+                        returning.map(stop => stop.address).join("\n") +
                         "\n\nRestore these addresses to shared data and load the workbook route?"))
                         return review("Returning addresses were not restored. Saved work kept.");
-                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check Workbook Route again.");
-                    for (const stop of fallback) {
+                    if (jobs !== expectedJobs)
+                        return review("Saved addresses changed during review. Check Workbook Route again.");
+                    // Re-add through the existing generation/receipt owner.
+                    // Keep the projection guard released until each receipt is applied.
+                    const controller = sharedAddressController;
+                    const connection=globalThis.FMRRouteConnection;
+                    const sameInbox=async()=>typeof connection?.request==="function"&&
+                        JSON.stringify(await connection.request("workbookInbox"))===JSON.stringify(JSON.parse(rawInbox));
+                    for (const stop of returning) {
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed during review. Check Workbook Route again.");
                         await controller.readdStop(stop);
                         const result = await (controller.resumeAddresses?.() ?? controller.resume());
                         if (!result || result.paused || result.status === "paused" || result.pending || result.count ||
                             !jobs.some(saved => saved.addressKey === stop.addressKey))
                             return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
                     }
+                    if(!await sameInbox()||jobs!==expectedJobs)
+                        return review("Workbook export changed during import. Saved addresses kept; check Workbook Route again.");
                     // The receipt assigns a new local ID. Rebuild all exact
                     // workbook order/pay mappings against the acknowledged IDs.
                     expectedJobs = jobs;

@@ -279,17 +279,6 @@ function createGovernedDriveWriter({ fetchImpl, store, fileIds, folderId = WORKB
     });
 }
 
-// One bounded, server-owned post-deletion observation in the existing
-// workspace reservation. It contains no address, order or route history.
-function validWorkbookFence(f) {
-    return f && typeof f==="object" && !Array.isArray(f) &&
-        Object.keys(f).length===6 && ["epoch","revision","fileId","inboxVersion","exportTime","observedAt"].every(k=>Object.hasOwn(f,k)) &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(f.epoch) &&
-        Number.isSafeInteger(f.revision)&&f.revision>0&&typeof f.fileId==="string"&&ID.test(f.fileId)&&
-        typeof f.inboxVersion==="string"&&/^[1-9]\d{0,39}$/.test(f.inboxVersion)&&
-        (f.exportTime===null||typeof f.exportTime==="string"&&Number.isFinite(Date.parse(f.exportTime))&&new Date(f.exportTime).toISOString()===f.exportTime)&&
-        Number.isSafeInteger(f.observedAt)&&f.observedAt>=0;
-}
 function createFirestoreDriveSaveStore({ environment, request, workspaceId = null } = {}) {
     if (workspaceId !== null && (environment !== "candidate" || typeof workspaceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(workspaceId)))
         throw Error("Candidate workspace reservation scope required.");
@@ -320,24 +309,16 @@ function createFirestoreDriveSaveStore({ environment, request, workspaceId = nul
                 if (typeof raw !== "string" || raw.length > 2048 || typeof result.data.updateTime !== "string") throw Error();
                 const pending = JSON.parse(raw);
                 if (!validPending(pending)) throw Error();
-                const scoped=workspaceId!==null&&["manualWork","sharedSync"].includes(kind);
-                const field=scoped?result.data.fields.workbookFence:undefined;
-                const fence=field===undefined?undefined:JSON.parse(field.stringValue);
-                if(fence!==undefined&&!validWorkbookFence(fence))throw Error();
-                return { version: result.data.updateTime, pending, ...(fence===undefined?{}:{workbookFence:fence}) };
+                return { version: result.data.updateTime, pending };
             } catch { throw recoveryRequired(); }
         },
-        async compareAndSet(kind, version, pending, workbookFence=undefined) {
+        async compareAndSet(kind, version, pending) {
             if (!validPending(pending) || (version !== null && (typeof version !== "string" || !version))) throw recoveryRequired();
-            const scoped=workspaceId!==null&&["manualWork","sharedSync"].includes(kind);
-            if(workbookFence!==undefined&&(!scoped||pending!==null||!validWorkbookFence(workbookFence)))throw recoveryRequired();
-            const condition = (version === null ? "currentDocument.exists=false" : "currentDocument.updateTime=" + encodeURIComponent(version))+
-                (scoped?"&updateMask.fieldPaths=pending"+(workbookFence===undefined?"":"&updateMask.fieldPaths=workbookFence"):"");
+            const condition = version === null ? "currentDocument.exists=false" : "currentDocument.updateTime=" + encodeURIComponent(version);
             const clean = pending === null ? null : { id: pending.id, fileId: pending.fileId, baseVersion: pending.baseVersion,
                 baseDigest: pending.baseDigest, targetDigest: pending.targetDigest, startedAt: pending.startedAt };
             return Boolean(await call({ method: "PATCH", url: path(kind) + "?" + condition,
-                data: { fields: { pending: { stringValue: JSON.stringify(clean) },
-                    ...(workbookFence===undefined?{}:{workbookFence:{stringValue:JSON.stringify(workbookFence)}}) } } },
+                data: { fields: { pending: { stringValue: JSON.stringify(clean) } } } },
                 ["ALREADY_EXISTS", "FAILED_PRECONDITION", "NOT_FOUND", "ABORTED"]));
         },
     });
@@ -554,14 +535,11 @@ function createSharedSyncTransport({ fetchImpl, folderId, fileId, existingFileId
 }
 
 // Candidate inbox uses the verified folder/file transport and owner token.
-function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId, evidence=false } = {}) {
+function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId } = {}) {
     if (folderId === WORKBOOK_FOLDER_ID || !folderId) throw Error("Isolated candidate folder required.");
     const transport = createTransport({ fetchImpl, folderId, fileIds: { inbox: fileId },
         types: Object.freeze({ inbox: Object.freeze({ name: WORKBOOK_INBOX_NAME, parse: parseAddressInbox, maxBytes: MAX_INBOX_BYTES }) }) });
-    return async token => {
-        const result=await transport.read("inbox",token);
-        return evidence?result:JSON.parse(result.contents);
-    };
+    return async token => JSON.parse((await transport.read("inbox", token)).contents);
 }
 
-module.exports = { validWorkbookFence, createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+module.exports = { createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };

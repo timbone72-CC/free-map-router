@@ -61,12 +61,6 @@
         }
         return false;
     }
-    function workbookProof(w) {
-        return exact(w,["digest","updatedAt","orderIds"])&&proofToken(w.digest)&&
-            typeof w.updatedAt==="string"&&Number.isFinite(Date.parse(w.updatedAt))&&new Date(w.updatedAt).toISOString()===w.updatedAt&&
-            Array.isArray(w.orderIds)&&w.orderIds.length>0&&w.orderIds.length<=1000&&
-            w.orderIds.every(x=>typeof x==="string"&&x.length>0&&x.length<=256&&x===x.trim())&&new Set(w.orderIds).size===w.orderIds.length;
-    }
     function validateEnvelope(e) {
         const o = e?.operation, p = e?.proof;
         if (!exact(e,["operation","proof"]) || !exact(o,["schemaVersion","epoch","operationId","baseRevision","changes"]) ||
@@ -74,8 +68,7 @@
             typeof o.operationId !== "string" || !UUID.test(o.operationId) || !revision(o.baseRevision) ||
             !Array.isArray(o.changes) || !o.changes.length || o.changes.length > 100 ||
             o.changes.some(c => !["create","edit","private","delete","readd"].includes(c?.kind)) ||
-            !(exact(p,["root","changes"])||exact(p,["root","changes","workbook"])&&
-                o.changes.length===1&&o.changes[0].kind==="readd"&&workbookProof(p.workbook)) || typeof p.root !== "string" || !HASH.test(p.root) ||
+            !exact(p,["root","changes"]) || typeof p.root !== "string" || !HASH.test(p.root) ||
             !Array.isArray(p.changes) || p.changes.length !== o.changes.length ||
             !o.changes.every((c,i)=>validChange(c,p.changes[i])) ||
             (o.changes.some(c=>c.kind==="delete")&&(!o.changes.every(c=>c.kind==="delete")||new Set(o.changes.map(c=>c.id)).size!==o.changes.length)) ||
@@ -141,8 +134,13 @@
                 throw fail("SYNC_STORAGE_INVALID");
             const seen=new Set();
             for(const e of q.entries) {
-                if(!(exact(e,["envelope","digest","receipt","intentApplied"])||exact(e,["envelope","digest","receipt","intentApplied","resolution"])) || typeof e.digest!=="string" || !HASH.test(e.digest) || typeof e.intentApplied!=="boolean" || (e.receipt!==null && !e.intentApplied)) throw fail("SYNC_STORAGE_INVALID");
+                const entryKeys=["envelope","digest","receipt","intentApplied",
+                    ...(Object.hasOwn(e,"resolution")?["resolution"]:[]),
+                    ...(Object.hasOwn(e,"independentWorkbook")?["independentWorkbook"]:[])];
+                if(!exact(e,entryKeys) || (Object.hasOwn(e,"independentWorkbook")&&e.independentWorkbook!==true) || typeof e.digest!=="string" || !HASH.test(e.digest) || typeof e.intentApplied!=="boolean" || (e.receipt!==null && !e.intentApplied)) throw fail("SYNC_STORAGE_INVALID");
                 validateEnvelope(e.envelope);
+                if(e.independentWorkbook&&(!e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
+                    Object.hasOwn(e,"resolution")))throw fail("SYNC_STORAGE_INVALID");
                 if(Object.hasOwn(e,"resolution")&&(!e.resolution||!e.intentApplied||e.receipt!==null||
                     q.entries.length!==1||!applyResolution))throw fail("SYNC_STORAGE_INVALID");
                 const id=e.envelope.operation.operationId;
@@ -163,19 +161,28 @@
             e.intentApplied=true;
             await persist(q);
         }
-        async function enqueue(envelope) {
+        async function enqueue(envelope,{independentWorkbook=false}={}) {
             local(); const input=clone(envelope);validateEnvelope(input);
+            if(typeof independentWorkbook!=="boolean"||independentWorkbook&&
+                !input.operation.changes.every(c=>c.kind==="create"||c.kind==="edit"))throw fail("SYNC_OPERATION_INVALID");
             const hash=await digest(crypto,input.operation);
             const count=await locked(async()=>{
                 local();const q=await read();
                 const existing=q.entries.find(e=>e.envelope.operation.operationId===input.operation.operationId);
                 if(existing) {
-                    if(existing.digest!==hash || JSON.stringify(canonical(existing.envelope))!==JSON.stringify(canonical(input)))
+                    if(existing.digest!==hash || Boolean(existing.independentWorkbook)!==independentWorkbook ||
+                        JSON.stringify(canonical(existing.envelope))!==JSON.stringify(canonical(input)))
                         throw fail("SYNC_OPERATION_ID_REUSED");
                     await ensureIntent(q,existing);
                     return q.entries.length;
                 }
-                const entry={envelope:input,digest:hash,receipt:null,intentApplied:false};
+                if(q.entries.some(e=>e.independentWorkbook)||
+                    independentWorkbook&&(q.entries.length!==1||!q.entries[0].intentApplied||
+                        q.entries[0].receipt||q.entries[0].resolution||
+                        !q.entries[0].envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")))
+                    throw fail("SYNC_PENDING_REVIEW");
+                const entry={envelope:input,digest:hash,receipt:null,intentApplied:false,
+                    ...(independentWorkbook?{independentWorkbook:true}:{})};
                 q.entries.push(entry);
                 await persist(q);
                 await ensureIntent(q,entry);
@@ -214,16 +221,9 @@
                         if(await applyReceipt(clone(e.envelope),clone(e.receipt))!==true)
                             throw fail("SYNC_LOCAL_APPLY_REQUIRED");
                         q.entries.shift(); await persist(q);
-                    } catch(error) {
-                        // A definite server rejection before dispatch (or an
-                        // exact receipt replay if already committed) is safe
-                        // to retire for this non-local-mutating intent only.
-                        if(!e.receipt&&e.envelope.proof.workbook&&error?.statusCode===409&&
-                            error.code==="WORKBOOK_FRESHNESS_REQUIRED"){
-                            q.entries.shift();await persist(q);
-                        }
-                        emit("paused",q.entries.length,error?.code||"SYNC_UNCONFIRMED");
-                        return {pending:q.entries.length,paused:true,code:error?.code||"SYNC_UNCONFIRMED"};
+                    } catch(e) {
+                        emit("paused",q.entries.length,e?.code||"SYNC_UNCONFIRMED");
+                        return {pending:q.entries.length,paused:true,code:e?.code||"SYNC_UNCONFIRMED"};
                     }
                 }
                 emit(q.entries.length?"pending":"idle",q.entries.length);
@@ -237,7 +237,7 @@
                 local();const q=await read(),head=q.entries[0],entry=q.entries[1];
                 if(!isConnected()||q.entries.length!==2||!head.intentApplied||head.receipt||head.resolution||
                     !head.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")||
-                    entry.envelope.operation.operationId!==operationId||entry.resolution||
+                    entry.envelope.operation.operationId!==operationId||entry.resolution||entry.independentWorkbook!==true||
                     !entry.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
                     await verifyIndependent(clone(head),clone(entry))!==true)throw fail("SYNC_PENDING_REVIEW");
                 // Exact retry distinguishes a lost success from a definite

@@ -227,3 +227,69 @@ and safe rollback remain outstanding. Prior working candidate
 pr293-3a46817 remains unchanged.
 
 Latest synthetic artifact SHA-256: 339878056b23b26d4584faf1772330cf0b705a0ea93fb52dfbea20a91079892a.
+
+## Readiness audit correction — supersedes the experimental fence path
+
+Baseline for audit: 4e654279dffe6df17642fa7b869a0aea5138d1cb.
+Prior complete CI on proposed merge 07d5da5a9c75b934aa345969763a2459ffae5489
+passed 1270/1270 and syntax. It is historical after these runtime changes.
+
+**Recovery correction:** an independently queued tail is explicitly
+identified by a bounded optional boolean in the existing durable local
+queue entry (no new store, API, or server schema). Ordinary online Sync
+reconstructs the exact original create/edit intent from the durable
+operation after the head's definite FIELD_CONFLICT, without reading
+or depending on the current workbook inbox. It reuses the controller's
+identity, generation, pending overlap, projection, exact-retry and receipt
+verification; never stages a route from recovery. The original rejected
+head is unchanged and again reviewable after the tail is acknowledged.
+An ordinary queued operation is not treated as a workbook tail. Further
+queue additions behind a marked unresolved tail are refused. If the
+tail itself develops a genuine conflict or unknown outcome, retain
+the original entries and require review; this is not a universal
+multi-conflict resolution implementation. Older clients cannot safely
+interpret a marked queue entry; rollback must first settle that queue,
+or retain its local recovery copy rather than discarding it.
+
+**Current-inbox correction:** re-read the exact governed inbox immediately
+before staging the isolated pending route, including after a permanent
+write receipt. Recheck local identity and busy guards after that await.
+If the workbook changes, no obsolete pending route is staged; a
+permanent address already acknowledged remains saved. Reviewed returning
+addresses also recheck the current inbox after confirmation, before each
+re-add and after the acknowledged sequence. No current active-plan
+replacement, no changed Order ID, and no automatic optimization.
+There is no cross-system atomic transaction; the final read is the
+last observable check before the synchronous pending write.
+
+**Freshness blocker:** the exact workbook source checkout (346034e6)
+was rechecked, including the explicit Send Checked Jobs producer,
+updatedAt and Source_ID export. A later send does not establish that
+a particular inspection assignment became new after deletion. A
+provider-version fence alone cannot supply this missing authority.
+The unmerged experimental automatic re-add path and its optional
+server reservation metadata have been withdrawn from the draft;
+the previously working explicit re-add confirmation and the existing
+authorization/receipt/generation checks remain. This avoids speculative
+schema metadata and extra provider calls on deletion, rather than
+shipping an unverified feature or a dead mechanism. Client-asserted
+freshness and speculative preflight are rejected by the existing HTTP
+owner. No producer change authorized or made. Automatic re-add,
+including during an unrelated conflict, remains blocked until a
+trustworthy producer acceptance/assignment identity contract is
+approved and verified. No inferred Order ID ordering or new services.
+
+Tests: exact original head preserved, ordinary Sync lost-response and
+pre-intent recovery, original head resolution, changed inbox between
+verification and read-only stage and between verified permanent write
+and stage, reviewed returning-address stale artifact rejection, forged
+freshness rejection. Actual exporter/receiver fixture rerun preserves
+both synthetic Order IDs and planning date; no live writes. Existing
+17/17 workbook exporter evidence reused (producer unchanged).
+No main or deployed candidate change; rollback candidate
+pr293-3a46817 remains intact. Still a draft: final exact-head CI,
+independent preservation, unresolved producer freshness/re-add isolation,
+live environment prerequisites and reality gate, explicit Level 3
+approval and operator acceptance remain outstanding.
+
+Audit-correction focused tests: 150 passed, zero failures. Producer/receiver artifact SHA-256: 4c80a9e785030e1f4e6a4cc20456f383a667d6c4fc1ed2098ffb182fe510ea39.

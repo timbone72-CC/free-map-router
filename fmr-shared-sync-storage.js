@@ -4,8 +4,7 @@
 // obtain a fresh, full-owner authorization decision and scoped Google grant
 // on every gate call, including verification of observed field baselines.
 const { createHash, randomUUID } = require("node:crypto");
-const { createSharedSyncTransport, createFirestoreDriveSaveStore, DriveRecordError, validWorkbookFence } = require("./fmr-drive-records.js");
-const {observation,verifyWorkbookReadd,validWorkbookIntent}=require("./fmr-workbook-readd-proof.js");
+const { createSharedSyncTransport, createFirestoreDriveSaveStore, DriveRecordError } = require("./fmr-drive-records.js");
 const { validateRecord, validateOperation, applyOperation } = require("./fmr-shared-sync.js");
 
 const KIND = "sharedSync";
@@ -30,8 +29,7 @@ function validPending(p, fileId) {
 }
 
 function createSharedSyncStorage({ environment, workspaceId, subject, folderId, fileId,
-    existingFileIds, exclusiveWriter, fetchImpl, request, store, clock = Date.now, protectedCheck = null,
-    workbookRead=null, workbookCorrections=null } = {}) {
+    existingFileIds, exclusiveWriter, fetchImpl, request, store, clock = Date.now, protectedCheck = null } = {}) {
     if (environment !== "candidate" || exclusiveWriter !== true ||
         typeof workspaceId !== "string" || !ID.test(workspaceId) ||
         typeof subject !== "string" || !ID.test(subject))
@@ -42,8 +40,6 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         return r;
     };
     if (protectedCheck !== null && typeof protectedCheck !== "function") throw Error("Invalid protected-reference checker.");
-    if((workbookRead!==null||workbookCorrections!==null)&&
-        (typeof workbookRead!=="function"||typeof workbookCorrections!=="function"||!protectedCheck))throw Error("Verified workbook owners required.");
     const transport = createSharedSyncTransport({ fetchImpl, folderId, fileId, existingFileIds, parse });
     const reservations = store ?? createFirestoreDriveSaveStore({ environment, workspaceId, request });
     if (typeof reservations.read !== "function" || typeof reservations.compareAndSet !== "function")
@@ -71,8 +67,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
     }
     async function current() {
         const row = await reservations.read(KIND);
-        if (row !== null && (!(exact(row, ["version","pending"])||
-            exact(row,["version","pending","workbookFence"])&&validWorkbookFence(row.workbookFence)) || !text(row.version) ||
+        if (row !== null && (!exact(row, ["version","pending"]) || !text(row.version) ||
             !validPending(row.pending, fileId))) throw uncertain();
         return row;
     }
@@ -81,9 +76,9 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         if (!raw.file || raw.file.id !== fileId || typeof raw.contents !== "string") throw uncertain();
         return { file: raw.file, record: parse(raw.contents), digest: digest(raw.contents) };
     }
-    async function release(id,fence=undefined) {
+    async function release(id) {
         const row = await current();
-        if (row?.pending?.id !== id || !await reservations.compareAndSet(KIND, row.version, null,fence))
+        if (row?.pending?.id !== id || !await reservations.compareAndSet(KIND, row.version, null))
             throw uncertain();
     }
     const stable = (a, b) => a.file.version === b.file.version && a.digest === b.digest;
@@ -99,30 +94,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         const { receipts, ...record } = data.record;
         return { record };
     }
-    async function verifyWorkbook(token,record,fence,operation,workbook){
-        if(!workbookRead||!validWorkbookIntent(workbook)||!validWorkbookFence(fence))
-            throw error(409,"WORKBOOK_FRESHNESS_REQUIRED");
-        const raw=await workbookRead(token);
-        const corrections=await workbookCorrections(token);
-        return verifyWorkbookReadd(record,fence,operation,workbook,raw,corrections.contents,clock);
-    }
-    // Read-only preflight through the same write authorization; never grants
-    // a bearer capability or permits a write on an uncertain reservation.
-    async function checkWorkbook(authorize,operation,workbook){
-        validateOperation(operation);
-        const first=await gate(authorize,"write",operation),row=await current();
-        if(row?.pending)throw uncertain();
-        const before=await snapshot(first.accessToken);
-        try{
-            await verifyWorkbook(first.accessToken,before.record,row?.workbookFence,operation,workbook);
-            if(!protectedCheck||await protectedCheck(first.accessToken,before.record,operation)!==true)throw error(409,"PROTECTED_REFERENCE");
-            const after=await current();
-            if(after?.pending||(after?.version??null)!==(row?.version??null))throw stale();
-            await gate(authorize,"write",operation,first);
-            return {eligible:true};
-        }catch(e){if(e?.code==="WORKBOOK_FRESHNESS_REQUIRED")return {eligible:false};throw e;}
-    }
-    async function save(authorize, operation, workbook=null) {
+    async function save(authorize, operation) {
         validateOperation(operation);
         operation = structuredClone(operation);
         const first = await gate(authorize, "write", operation);
@@ -159,11 +131,6 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
             if (held?.pending?.id !== pending.id) throw uncertain();
             // Recheck authorization as the final async step before dispatch.
             await checkProtected(ready.accessToken,verified.record);
-            if(workbook!==null){
-                // Exact current pinned artifact and post-delete fence are
-                // rechecked while the existing writer reservation is held.
-                await verifyWorkbook(ready.accessToken,verified.record,held.workbookFence,operation,workbook);
-            }
             const dispatch = await gate(authorize, "write", operation, ready);
             dispatched = true;
             let confirmationStage = "update";
@@ -186,17 +153,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
                 }
             }
             confirmationStage = "release";
-            let fence;
-            if(workbookRead&&operation.changes.every(c=>c.kind==="delete")){
-                // Observe the inbox strictly AFTER verified canonical deletion.
-                // If the read fails, deletion still succeeds; the old fence
-                // cannot cover its newer revision. No fabricated evidence.
-                try{
-                    const observed=await gate(authorize,"write",operation,dispatch);
-                    fence=observation(result.record,await workbookRead(observed.accessToken),clock);
-                }catch{console.warn("FNR_WORKBOOK_FENCE_UNAVAILABLE");}
-            }
-            try { await release(pending.id,fence); }
+            try { await release(pending.id); }
             catch { console.warn("FNR_SHARED_CONFIRMATION_UNVERIFIED", confirmationStage); throw uncertain(); }
         } catch (e) {
             if (dispatched) throw uncertain();
@@ -223,6 +180,6 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         await release(p.id);
         return { saved };
     }
-    return Object.freeze({ read, save, checkWorkbook, reconcile });
+    return Object.freeze({ read, save, reconcile });
 }
 module.exports = { createSharedSyncStorage };

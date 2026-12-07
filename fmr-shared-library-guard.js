@@ -15,7 +15,7 @@ function createSharedLibraryGuard({workspaceId,subject,folderId,fileId,existingF
     // Reuse the actual library reservation. Only one of the two files can
     // have a dispatched save, including ambiguous failures, at a time.
     const store=Object.freeze({read:kind=>reservations.read(kind==="sharedSync"?"manualWork":kind),
-        compareAndSet:(kind,version,pending,fence)=>reservations.compareAndSet(kind==="sharedSync"?"manualWork":kind,version,pending,fence)});
+        compareAndSet:(kind,version,pending)=>reservations.compareAndSet(kind==="sharedSync"?"manualWork":kind,version,pending)});
     async function protectedCheck(token,record,operation){
         // The permanent library is independent of saved address membership.
         // The caller already verifies the owner, per-row removal proof and
