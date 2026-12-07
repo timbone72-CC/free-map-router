@@ -17,7 +17,7 @@ const config = {...scope,environment:"candidate",folderId,fileId,sharedFileId,
     existingFileIds:Object.values(pins),exclusiveWriter:true};
 const decision = {...scope,environment:"candidate",role:"owner",folderId,fileId,sharedFileId,
     fullOwnerScope:true,grantSubject:scope.subject,deviceId,policyVersion:"v1",grantGeneration:"g1",
-    accessToken:"fixture-only",observedBaseVerified:true,replacementIntentVerified:true,recoveryAuthorized:true};
+    accessToken:"fixture-only",observedBaseVerified:true,replacementIntentVerified:true,recoveryAuthorized:true,recoveryPrincipal:"private-active-route-admin"};
 const addressFields = {identity:{address:"1 Example St",addressAliases:[]},
     pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},label:"",source:"GIS",notes:""};
 function fixture({routeGuard=false}={}) {
@@ -305,24 +305,52 @@ test("inactive route service binds real storage read and exact operation proof; 
     f.backupUnchanged();
 });
 
-test("inactive composed deletion guard rejects exact active reference but permits unrelated canonical deletion",async()=>{
+test("canonical deletion retires exact active references; unrelated work and backup survive",async()=>{
     const f=fixture({routeGuard:true}),s=f.storage();
     await s.save(f.auth,f.op());
-    const a=f.addresses;
-    const remove={schemaVersion:1,epoch:a.epoch,baseRevision:a.revision,operationId:randomUUID(),
-        changes:[{kind:"delete",id:f.stopId,generation:1,baseRecordRevision:a.revision}]};
-    await assert.rejects(f.addressStorage.save(f.addressAuth,remove),{code:"PROTECTED_REFERENCE"});
-    assert.deepEqual(f.writes(),[fileId]);
-    // Create an independent canonical address, then remove it through the
-    // actual shared writer and optional reference guard.
     const added=await f.addressStorage.save(f.addressAuth,f.addressOp());
     const other=added.receipt.idRemap["local-b"];
-    const next=await f.addressStorage.read(f.addressAuth);
-    const rev=next.record.revision;
-    const removeOther={schemaVersion:1,epoch:a.epoch,baseRevision:rev,operationId:randomUUID(),
-        changes:[{kind:"delete",id:other,generation:1,baseRecordRevision:rev}]};
-    await f.addressStorage.save(f.addressAuth,removeOther);
-    assert.deepEqual(f.writes(),[fileId,sharedFileId,sharedFileId]);
-    assert.equal((await s.read(f.auth)).record.payload.generations[f.stopId],1);
+    const next=await f.addressStorage.read(f.addressAuth),rev=next.record.revision;
+    const both=new Set([f.stopId,other]);
+    const pending=routes.stageWorkbookRoute(routes.normalizeRouteHistory(null),[f.stopId,other],
+        "2026-12-06T14:00:00Z",both,{[f.stopId]:["WO-1","WO-2"],[other]:["WO-3"]}).history;
+    const active=routes.startPendingRoute(pending,both).history;
+    await s.save(f.auth,f.op(1,active,{[f.stopId]:1,[other]:1}));
+    const remove={schemaVersion:1,epoch:f.addresses.epoch,baseRevision:rev,operationId:randomUUID(),
+        changes:[{kind:"delete",id:f.stopId,generation:1,baseRecordRevision:1}]};
+    await f.addressStorage.save(f.addressAuth,remove);
+    await assert.rejects(s.read(f.auth),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+    await assert.rejects(s.save(f.auth,f.op(2,active,{[f.stopId]:1,[other]:1})),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+    assert.deepEqual(await s.retireDeletedReferences(f.auth),{retired:[f.stopId]});
+    const result=(await s.read(f.auth)).record;
+    assert.deepEqual(result.payload.generations,{[other]:1});
+    assert.equal(result.revision,3);
+    assert.equal(result.payload.history.activePlan.planId,active.activePlan.planId);
+    assert.deepEqual(result.payload.history.activePlan.workItems.map(x=>x.workItemId),["WO-3"]);
+    for(const day of result.payload.history.activePlan.days){
+        assert.deepEqual(day.google.routeIds,[other]);assert.deepEqual(day.basic.routeIds,[other]);
+    }
+    assert.deepEqual(await s.retireDeletedReferences(f.auth),{retired:[]});
+    assert.deepEqual(f.writes(),[fileId,sharedFileId,fileId,sharedFileId,fileId]);
     f.backupUnchanged();
+});
+
+test("interrupted retirement keeps exact lock; quiescent recovery distinguishes committed and untouched base",async()=>{
+    for(const failure of ["before","unconfirmed"]){
+        const f=fixture({routeGuard:true}),s=f.storage();
+        await s.save(f.auth,f.op());
+        const a=f.addresses;
+        await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:a.epoch,baseRevision:a.revision,operationId:randomUUID(),
+            changes:[{kind:"delete",id:f.stopId,generation:1,baseRecordRevision:a.revision}]});
+        f.pause(()=>{f.fail(failure);});
+        await assert.rejects(s.retireDeletedReferences(f.auth),{code:"ROUTE_SYNC_RECOVERY_REQUIRED"});
+        const lock=f.row().pending;
+        assert.equal(lock.fileId,fileId);
+        f.pause(null);f.fail("");
+        assert.deepEqual(await s.reconcile(f.auth,{operationId:lock.id,confirmedQuiescent:true}),{saved:failure!=="before"});
+        if(failure==="before")assert.deepEqual(await s.retireDeletedReferences(f.auth),{retired:[f.stopId]});
+        else assert.deepEqual(await s.retireDeletedReferences(f.auth),{retired:[]});
+        assert.deepEqual((await s.read(f.auth)).record.payload.generations,{});
+        f.backupUnchanged();
+    }
 });

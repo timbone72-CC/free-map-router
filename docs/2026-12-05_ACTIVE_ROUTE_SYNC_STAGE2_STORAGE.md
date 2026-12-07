@@ -182,3 +182,57 @@ revocation, stale digest, and actual shared deletion guard. Main prior CI
 1279; exact full suite required at final runtime head, not repeated now.
 Rollback: discard this branch or revert this isolated change; no live
 migration. Explicit Level 3 pre-merge approval remains pending.
+
+## Stage 2B continuation — canonical retirement and private operator lifecycle
+
+Owner authorized the next bulk development batch. Branch baseline
+75b27fb8362147d7687c3ee544cd274ffd484207, main eec4c755. Replaces the
+interim overlapping-reference blocker with canonical-first retirement:
+the existing shared writer commits the authorized exact deletion and
+its existing post-delete workbook fence. A separate internal maintenance
+action derives only obsolete route references from the exact canonical
+generation tombstones, preserves unrelated work, completion, both route
+orders, pending work and unaffected Days, and uses the same pinned route
+writer and existing reservation. No two-file atomicity is claimed. Until
+retirement succeeds, ordinary route reads and writes reject stale
+references; the future client lifecycle must request retirement before
+reading/projecting a route and retry at safe boundaries after interruption.
+Do not activate while this integration is missing. A fresh generation
+never inherits the old route membership. No automatic replacement, clear,
+workbook send, backup write, archive, or new reservation schema. An
+unverified missing reference remains a conflict.
+
+Private candidate-only runner fmr-active-route-private.js reuses existing
+workspace CAS/global claims, scoped grant, owner-only Drive metadata,
+bounded reads and pinned transports. Provisioning requires explicitly
+reviewed exact shared-record digest, private folder and existing file
+pins, no pending writes, sole licensed owner, exact workspace revision
+and externally established writer quiescence. Creates only one empty
+current-route record with the authoritative address epoch using a
+generated ID; verifies exact bytes and metadata before claiming it.
+Existing/ambiguous creation is inspection-only, never retry/adopt/delete.
+Private reconciliation checks the existing registered pin and shared
+claim, exact reservation ID, grant generation, workspace policy and
+owner-only metadata. Separate private authority, no fabricated device
+credential. Existing single-file base/target digest and version checks
+distinguish confirmed save from unchanged base; recovery never repeats
+an uncertain PATCH. The private job approval and quiescence environment
+flags are operator attestations, not automatic proof of writer isolation.
+Actual live resource configuration, quiescence, deployment and explicit
+owner authorization remain future gates. No jobs or files created live.
+
+Read surfaces: canonical shared record, route, private workspace claims,
+grant binding and Drive metadata. Writes in fixtures only: one route
+record, existing lock, private claim/workspace pin, and a single
+create-only current route file. No existing backup, workbook handoff,
+permission, service or historical storage changes. No workbook/router
+integration impact while inactive; real producer/consumer acceptance
+is required before activation. Limits remain 1 MiB route and 128 KiB
+workspace; no new route data in lock metadata. Focused coverage includes
+actual shared deletion, delayed delete/re-add, unrelated completion,
+pending route, ambiguous retirement and recovery, duplicate create,
+changed source/claim, and private approval failures. Baseline full CI
+1279; exact final complete suite and independent preservation required
+before any merge. Rollback: abandon branch or revert inactive additions;
+no migration or live mutation to reverse. Explicit pre-merge approval
+not granted.

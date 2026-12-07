@@ -581,4 +581,4 @@ function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId, eviden
     };
 }
 
-module.exports = { createActiveRouteTransport, validWorkbookFence, createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+module.exports = { readText, createActiveRouteTransport, validWorkbookFence, createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };

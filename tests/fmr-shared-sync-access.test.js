@@ -249,3 +249,20 @@ test("inactive route claim rejects stale, collision, multi-user and revoked devi
     f.mutate(s=>{s.devices[0].status="approved";s.entitlements.features=["permanentSync"];});
     await assert.rejects(f.store.authorizeActiveRoute(actor,credential,"read"));
 });
+
+test("private recovery inspection checks registered route and shared claims without granting provisioning",async()=>{
+    const f=fixture();
+    f.mutate(s=>{s.memberships[1].status="revoked";s.entitlements.features.push("routing");});
+    await f.register();
+    const scope={workspaceId:"first",ownerSubject:"owner",folderId,fileIds:existingFileIds,sharedFileId:fileId};
+    const before=await f.store.inspectActiveRouteProvisioning(scope);
+    const pin="active-route";
+    await f.store.registerActiveRouteResource({...scope,fileId:pin,expectedVersion:before.version});
+    const count=f.commits.length;
+    assert.ok((await f.store.inspectActiveRouteProvisioning(scope,pin)).version);
+    await assert.rejects(f.store.inspectActiveRouteProvisioning(scope,"wrong-pin"));
+    await assert.rejects(f.store.inspectActiveRouteProvisioning(scope));
+    f.documents.delete(ROOT+"/fmr_workspace_resource_claims/"+hash(pin));
+    await assert.rejects(f.store.inspectActiveRouteProvisioning(scope,pin));
+    assert.equal(f.commits.length,count);
+});

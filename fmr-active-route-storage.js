@@ -7,6 +7,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const { createActiveRouteTransport, createSharedSyncTransport, createFirestoreDriveSaveStore, DriveRecordError } = require("./fmr-drive-records.js");
 const engine = require("./fmr-active-route-sync.js");
 const shared = require("./fmr-shared-sync.js");
+const {planRetirement}=require("./fmr-active-route-retirement.js");
 const KIND = "manualWork";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -49,12 +50,13 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const g=await authorize({action,...(operation?{operation:structuredClone(operation)}:{})});
         if(!g||g.environment!==environment||g.workspaceId!==workspaceId||g.subject!==subject||
             g.role!=="owner"||g.fullOwnerScope!==true||g.folderId!==folderId||g.fileId!==fileId||
-            g.sharedFileId!==sharedFileId||g.grantSubject!==subject||typeof g.deviceId!=="string"||!UUID.test(g.deviceId)||
+            g.sharedFileId!==sharedFileId||g.grantSubject!==subject||
+            (action!=="reconcile"&&(typeof g.deviceId!=="string"||!UUID.test(g.deviceId)))||
             !text(g.policyVersion)||!text(g.grantGeneration)||!text(g.accessToken)||/[\r\n]/.test(g.accessToken)||
             (action==="write"&&(g.observedBaseVerified!==true||g.replacementIntentVerified!==true||typeof g.observedDigest!=="string"||!HASH.test(g.observedDigest)))||
-            (action==="reconcile"&&g.recoveryAuthorized!==true))throw denied();
-        if(previous&&["deviceId","policyVersion","grantGeneration","observedDigest"].some(k=>g[k]!==previous[k]))throw denied();
-        return {deviceId:g.deviceId,policyVersion:g.policyVersion,grantGeneration:g.grantGeneration,accessToken:g.accessToken,observedDigest:g.observedDigest};
+            (action==="reconcile"&&(g.recoveryAuthorized!==true||g.recoveryPrincipal!=="private-active-route-admin")))throw denied();
+        if(previous&&["deviceId","policyVersion","grantGeneration","observedDigest","recoveryPrincipal"].some(k=>g[k]!==previous[k]))throw denied();
+        return {deviceId:g.deviceId,policyVersion:g.policyVersion,grantGeneration:g.grantGeneration,accessToken:g.accessToken,observedDigest:g.observedDigest,recoveryPrincipal:g.recoveryPrincipal};
     }
     async function current() {
         const row=await reservations.read(KIND);
@@ -101,6 +103,24 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const {lastOperation,...record}=r.record;
         return {record,digest:r.digest,addressRevision:a.record.revision};
     }
+    async function retireDeletedReferences(authorize) {
+        const first=await gate(authorize,"retire");
+        const row=await idle();
+        const base=await route(first.accessToken),a=await addresses(first.accessToken);
+        const projection=planRetirement(base.record,a.record,clock());
+        if(!projection){
+            await gate(authorize,"retire",null,first);
+            if(versionOf(await idle())!==versionOf(row))throw stale();
+            return {retired:[]};
+        }
+        const op={schemaVersion:1,epoch:base.record.epoch,baseRevision:base.record.revision,
+            operationId:base.record.revision+":"+randomUUID(),payload:projection.payload};
+        const prepared=engine.prepareRouteUpdate(base.record,op,{environment,workspaceId,subject,
+            deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true});
+        verifyRefs(prepared.record,a.record);
+        await commitPrepared(authorize,"retire",null,first,row,base,a,prepared);
+        return {retired:projection.retired};
+    }
     async function save(authorize,operation) {
         // Size limit here is supplementary: future HTTP transport must bound
         // parsed request size before any call into this trusted JSON adapter.
@@ -110,6 +130,7 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const first=await gate(authorize,"write",operation);
         const row=await idle();
         const base=await route(first.accessToken), a=await addresses(first.accessToken);
+        verifyRefs(base.record,a.record);
         const prepared=engine.prepareRouteUpdate(base.record,operation,{environment,workspaceId,subject,
             deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true});
         // Replay is authenticated by the engine's exact last operation ID,
@@ -122,6 +143,9 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
             if(versionOf(await idle())!==versionOf(row))throw stale();
             return {receipt:prepared.receipt,digest:base.digest};
         }
+        return commitPrepared(authorize,"write",operation,first,row,base,a,prepared);
+    }
+    async function commitPrepared(authorize,action,operation,first,row,base,a,prepared){
         const contents=JSON.stringify(prepared.record);
         const p={id:randomUUID(),fileId,baseVersion:base.file.version,baseDigest:base.digest,
             targetDigest:hash(contents),startedAt:clock()};
@@ -131,12 +155,12 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         try {
             // Both records are re-read after obtaining the same durable
             // reservation used by the actual shared/library writers.
-            const ready=await gate(authorize,"write",operation,first);
+            const ready=await gate(authorize,action,operation,first);
             const fresh=await route(ready.accessToken), freshA=await addresses(ready.accessToken);
             if(!stable(base,fresh)||!stable(a,freshA))throw stale();
             verifyRefs(prepared.record,freshA.record);
             await held(p);
-            const dispatch=await gate(authorize,"write",operation,ready);
+            const dispatch=await gate(authorize,action,operation,ready);
             dispatched=true;
             try {
                 const updated=await routeTransport.update(dispatch.accessToken,fresh.file,contents);
@@ -157,7 +181,7 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
             try {await release(p);}catch{throw uncertain();}
             throw e;
         }
-        await gate(authorize,"write",operation,first);
+        await gate(authorize,action,operation,first);
         return {receipt:{...prepared.receipt,outcome:"committed"},digest:p.targetDigest};
     }
     // Private operator only after independently establishing writer quiescence.
@@ -174,11 +198,12 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const actual=await route(g.accessToken),a=await addresses(g.accessToken);
         const saved=actual.digest===p.targetDigest&&BigInt(actual.file.version)>BigInt(p.baseVersion);
         if(!saved&&!(actual.digest===p.baseDigest&&actual.file.version===p.baseVersion))throw uncertain();
-        verifyRefs(actual.record,a.record);
+        if(saved)verifyRefs(actual.record,a.record);
+        else planRetirement(actual.record,a.record,clock());
         await gate(authorize,"reconcile",null,g);
         await release(p);
         return {saved};
     }
-    return Object.freeze({read,save,reconcile});
+    return Object.freeze({read,save,reconcile,retireDeletedReferences});
 }
 module.exports={createActiveRouteStorage};

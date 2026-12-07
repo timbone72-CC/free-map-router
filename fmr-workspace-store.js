@@ -919,15 +919,19 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         requireFeature(state,now(),"route.build");
         requireFeature(state,now(),"shared.read");
     }
-    async function inspectActiveRouteProvisioning(input) {
+    async function inspectActiveRouteProvisioning(input,registeredFileId=null) {
         if(!allowProvisioning || environment!=="candidate" ||
             !exact(input,["workspaceId","ownerSubject","folderId","fileIds","sharedFileId"]) ||
             !id(input.workspaceId)||!subject(input.ownerSubject)||!exact(input.fileIds,FILE_KINDS) ||
-            typeof input.sharedFileId!=="string"||!input.sharedFileId) throw denied();
+            typeof input.sharedFileId!=="string"||!input.sharedFileId||
+            (registeredFileId!==null&&(typeof registeredFileId!=="string"||
+                !/^[A-Za-z0-9_-]{1,256}$/.test(registeredFileId)))) throw denied();
         const row=await readState(input.workspaceId);
-        if(!row || Object.hasOwn(row.state,"activeRouteFileId")) throw denied();
+        if(!row || (registeredFileId===null?Object.hasOwn(row.state,"activeRouteFileId"):
+            row.state.activeRouteFileId!==registeredFileId)) throw denied();
         activeRouteScope(row.state,input);
         await routeClaim(input.workspaceId,input.sharedFileId);
+        if(registeredFileId!==null)await routeClaim(input.workspaceId,registeredFileId);
         const latest=await readState(input.workspaceId);
         if(!latest||latest.version!==row.version)throw stale();
         activeRouteScope(latest.state,input);

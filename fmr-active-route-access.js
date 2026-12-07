@@ -86,10 +86,11 @@ function createActiveRouteAccess({workspaceStore,grant,workspaceId,subject,folde
             return d;
         }
         return async ({action,operation}={})=>{
-            if(!["read","write"].includes(action))throw deny();
+            if(!["read","write","retire"].includes(action))throw deny();
+            const policyAction=action==="retire"?"write":action;
             const observedDigest=action==="write"?proofs.verify(operation,submitted,device.deviceId):null;
             await session();
-            const first=check(await workspaceStore.authorizeActiveRoute(identity,device,action));
+            const first=check(await workspaceStore.authorizeActiveRoute(identity,device,policyAction));
             const binding=await grant.currentBinding();
             if(binding?.subject!==subject||!text(binding.generation))throw deny();
             const access=await grant.access(binding);
@@ -97,7 +98,7 @@ function createActiveRouteAccess({workspaceStore,grant,workspaceId,subject,folde
                 /[\r\n]/.test(access.accessToken))throw deny();
             const latestBinding=await grant.currentBinding();
             if(latestBinding?.subject!==subject||latestBinding.generation!==binding.generation)throw deny();
-            const last=check(await workspaceStore.authorizeActiveRoute(identity,device,action));
+            const last=check(await workspaceStore.authorizeActiveRoute(identity,device,policyAction));
             await session();
             if(first.version!==last.version)throw deny();
             return {environment:"candidate",workspaceId,subject,role:last.role,deviceId:device.deviceId,
@@ -110,7 +111,7 @@ function createActiveRouteAccess({workspaceStore,grant,workspaceId,subject,folde
 }
 
 function createActiveRouteService({storage,access,proofs}={}) {
-    if(typeof storage?.read!=="function"||typeof storage?.save!=="function"||typeof access?.bind!=="function"||
+    if(typeof storage?.read!=="function"||typeof storage?.save!=="function"||typeof storage?.retireDeletedReferences!=="function"||typeof access?.bind!=="function"||
         typeof proofs?.issueBase!=="function"||typeof proofs?.issueIntent!=="function"||typeof proofs?.baseOk!=="function")
         throw Error("Verified inactive route service configuration required.");
     async function read(context) {
@@ -128,7 +129,11 @@ function createActiveRouteService({storage,access,proofs}={}) {
     async function save(context,operation,proof) {
         return storage.save(access.bind({...context,proof:structuredClone(proof)}),structuredClone(operation));
     }
+    async function retireDeletedReferences(context) {
+        // Explicit internal maintenance, not a side effect of GET.
+        return storage.retireDeletedReferences(access.bind(context));
+    }
     // No HTTP route or private recovery method is exposed here.
-    return Object.freeze({read,prepareIntent,save});
+    return Object.freeze({read,prepareIntent,save,retireDeletedReferences});
 }
 module.exports={createActiveRouteProof,createActiveRouteAccess,createActiveRouteService};
