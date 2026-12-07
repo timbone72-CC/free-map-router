@@ -236,3 +236,60 @@ changed source/claim, and private approval failures. Baseline full CI
 before any merge. Rollback: abandon branch or revert inactive additions;
 no migration or live mutation to reverse. Explicit pre-merge approval
 not granted.
+
+## Stage 3A — inactive device mapping and durable offline route intent
+
+Owner authorized next bulk development batch. Branch baseline c957f70,
+main eec4c755. Reuse existing address controller serial lock and verified
+mapping, canonical generation and projection baseline. No inferred identity
+matches, ID creation, address writes or modifications to existing restore.
+New opt-in mapping method verifies the complete applied address baseline,
+no pending address operation or projection journal, and exact current local
+and canonical groups. Online mapping verifies a fresh snapshot; offline
+mapping uses only an existing verified baseline. Changes or ambiguity pause
+rather than silently dropping route references.
+
+Inactive browser-compatible controller translates only known stop-ID
+locations in the canonical route history; it preserves the exact plan and
+Day revisions, ordering, workbook IDs, pay maps, completion and pending
+route, and proves inverse mapping. It refuses schedules, field-start
+routes and manual-gig references until their dependent ownership and
+projection contracts are implemented. It does not normalize away unknown
+route data. Mapping uses the existing shared controller and local route
+history writer. No local address, planning, gig, Home, setting, or backup
+changes. No browser script loading, public asset registration, API wiring,
+timers or event listeners yet.
+
+Scope-bound record uses existing IndexedDB store and Web Locks adapter
+contracts, one acknowledged base digest and local digest, at most one
+pending exact operation or one inbound projection journal. Explicit initial
+review chooses keep local or adopt shared; neither choice happens implicitly.
+Capture preserves local work already saved through its existing owner,
+including offline completion; reconnect prepares exact intent, persists
+proof before dispatch, and verifies the exact receipt and readback before
+clearing the pending item. Exact retry preserves operation bytes; newer
+local work is never overwritten. Divergent or changed remote work blocks
+dispatch. Explicit reviewed shared adoption is available for unsent intent
+or verified receipt, never possible dispatch without receipt. No blind
+clear, automatic history archive, or retry after unknown newer remote state.
+Inbound projection persists a recovery journal before using the existing
+route history writer with an exact local check. Reconnect verifies current
+remote target before recovery; a changed target or mapping pauses for
+review. No independent background worker.
+
+Verification: actual shared-controller mapping fixture, canonical engine and
+actual local route model in two synthetic ID spaces, offline completion,
+lost receipt exact retry, interrupted journal recovery, stale competing
+edit and explicit reviewed adoption. Synthetic transport does not establish
+real HTTP or live device acceptance. Bounds: 1 MiB route/operation, 5000
+references, 3 MiB device state. Remaining: wire actual authenticated
+transport, storage/cache lifecycle and all local write owners; complete
+timing, planning and gig projection; ensure confirmed-deletion lifecycle
+and mapping retirement coordinate with local route owner; recover ambiguous
+older receipts and superseded inbound journals without losing local work.
+Actual IndexedDB restart and multi-tab concurrency acceptance remain
+required. No workbook/router integration impact while inactive; actual
+cross-system acceptance before activation. No live resource changes.
+Exact final full suite and independent preservation required before merge.
+Rollback: abandon inactive branch or revert this slice. No live migration.
+Level 3 pre-merge approval remains pending.

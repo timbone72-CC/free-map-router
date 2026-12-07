@@ -881,6 +881,36 @@
         // Capture provenance from the authorized shared snapshot at backup
         // creation. Local IDs are deliberately retained as the route file's
         // keys; the server ID and generation make their meaning portable.
+        // Inactive route-sync mapping boundary. Reuse the existing approved
+        // mapping and address lock; never infer a match from address text.
+        function withVerifiedRouteMapping({online},commit){
+            return serial(async()=>{
+                const state=await baseline();
+                requireOk(typeof online==="boolean"&&typeof commit==="function"&&
+                    state.journal===null&&(!online||isConnected()),"SYNC_ROUTE_REVIEW");
+                requireOk((await queue.inspect()).length===0,"SYNC_PENDING_REVIEW");
+                const current=byId(local.readStops());
+                const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
+                checkProgress(state.snapshot,fresh);
+                checkMappedGenerations(state,fresh);
+                requireOk(exact(current,Object.keys(state.mapping))&&
+                    equal(current,state.applied.stops)&&
+                    Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length,
+                    "SYNC_ROUTE_REVIEW");
+                const references=[];
+                for(const [localId,serverId] of Object.entries(state.mapping)){
+                    const stop=current[localId],prior=state.snapshot.record.stops[serverId],
+                        next=fresh.record.stops[serverId];
+                    requireOk(prior&&next&&prior.generation===next.generation&&
+                        equal(groups(stop),remoteGroups(prior))&&
+                        equal(groups(stop),remoteGroups(next)),"SYNC_ROUTE_REVIEW");
+                    references.push({localId,serverId,generation:next.generation});
+                }
+                authorized();
+                requireOk((!online||isConnected())&&equal(byId(local.readStops()),current),"SYNC_ROUTE_REVIEW");
+                return commit({workspaceEpoch:fresh.record.epoch,references});
+            });
+        }
         async function captureRouteIdentity(stops,routes,gigs=[]){
             return serial(async()=>{
                 const state=await baseline();
@@ -1317,7 +1347,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,withVerifiedRouteMapping,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

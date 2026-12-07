@@ -2326,3 +2326,21 @@ test("independent proof-bearing readd refuses unverified receipt generation and 
     assert.deepEqual(pending[0],head);
     assert.ok(!f.local.readStops().some(s=>s.address===retired.address));
 });
+
+test("route mapping reuses approved generations; pending edits and remote removal block mapping",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),sid=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":sid});
+    const read=online=>c.withVerifiedRouteMapping({online},v=>v);
+    const m=await read(true);
+    assert.deepEqual(m,{workspaceEpoch:f.record().epoch,references:[{localId:a.id,serverId:sid,generation:1}]});
+    f.online(false);
+    assert.deepEqual(await read(false),m);
+    await assert.rejects(read(true),{code:"SYNC_ROUTE_REVIEW"});
+    await c.saveStop(stop(a.id,a.address,{notes:"offline work"}),a);
+    await assert.rejects(read(false),{code:"SYNC_PENDING_REVIEW"});
+    f.online(true);await c.resume();
+    assert.deepEqual(await read(true),m);
+    f.remote([{kind:"delete",id:sid,generation:1,baseRecordRevision:f.record().revision}]);
+    await assert.rejects(read(true));
+    assert.equal(f.local.readStops()[0].id,a.id);
+});
