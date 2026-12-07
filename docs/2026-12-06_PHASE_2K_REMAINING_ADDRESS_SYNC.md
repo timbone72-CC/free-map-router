@@ -76,3 +76,16 @@ test inputs explicitly. Do not alter a real work address or delete work
 merely for testing. Previous verified candidate pr291-41f9519 is rollback
 point; revert through the existing protected PR path, or restore that
 verified candidate image if needed. Production traffic stays unchanged.
+
+## Exact-head CI correction
+
+Initial complete CI run 47733258331: 1258/1259 passed; the
+route-originated shared address save test did not resume synchronization.
+Reproduced the failure locally. Its VM harness omitted the now-required
+route-history owner and did not persist an actual Route Plan. Supply the
+real module and an optimized two-slot fixture, retaining every original
+editor/navigation/membership assertion and additionally verifying that
+both orders and work identities survive and stale optimization is cleared.
+Focused route-card suite 7/7 passed. No production runtime changes in
+this correction; exact corrected-head full CI and preservation remain
+mandatory.
