@@ -62,7 +62,7 @@ function fixture(){
     }
     async function otherDevice(mapping){
         const otherScope={...scope,deviceId:randomUUID()},otherCalls=[];
-        let ownStops=stops.map(s=>({...clone(s),id:"other-"+s.id})),ownHome=clone(home),ownPreference=preference;
+        let ownStops=local.readStops().map(s=>({...clone(s),id:"other-"+s.id})),ownHome=local.readHome(),ownPreference=local.readPreference();
         const ownMapping=Object.fromEntries(Object.entries(mapping).map(([k,v])=>["other-"+k,v]));
         const ownSnapshot=()=>{const {receipts,...projection}=record;return {record:clone(projection),proofs:proof.issue(record,otherScope.deviceId)};};
         const ownLocal={readStops:()=>clone(ownStops),readHome:()=>clone(ownHome),readPreference:()=>ownPreference,
@@ -255,7 +255,7 @@ test("conflicting queued edit stops inbound projection and preserves original pe
 });
 test("app projection callbacks protect stored plan days and render without changing route membership",()=>{
     const source=readFileSync(require.resolve("../app.js"),"utf8");
-    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[] })");
+    const start=source.indexOf("        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[], verifiedHomeChange=false, verifiedPreferenceChange=false })");
     const end=source.indexOf("\n    }),",start);
     assert.ok(start>=0&&end>start);
     const callback=source.slice(start,end);
@@ -264,9 +264,9 @@ test("app projection callbacks protect stored plan days and render without chang
     assert.match(helper,/history\.activePlan\?\.days/);
     assert.match(helper,/history\.activePlan\?\.workItems/);
     assert.match(helper,/history\.pending/);
-    assert.match(callback,/changedLocalIds\.filter\(id=>protectedIds\.has\(id\)&&!confirmed\.has\(id\)&&!displayOnly\.has\(id\)&&!pinOnly\.has\(id\)\)/);
+    assert.match(callback,/changedLocalIds\.filter\(id=>protectedIds\.has\(id\)&&!confirmed\.has\(id\)&&!displayOnly\.has\(id\)&&!pinOnly\.has\(id\)&&!correctionOnly\.has\(id\)\)/);
     assert.match(callback,/applyConfirmedRemovals:applyIncomingDeletionReferences/);
-    assert.match(callback,/homeDraftLatitude/);
+    assert.match(callback,/homeDraftChanged\(\)/);
     assert.doesNotMatch(callback,/writeRouteHistory\(|writeGigs\(|remapRouteStopIds\(/);
 });
 test("multi-address import durably queues one operation and never deletes by omission",async()=>{
@@ -683,11 +683,11 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
         basic:{routeIds:selectedRoute.slice().reverse(),orderIdsByStopId:{route:["ORDER-REMOVE"],keep:["ORDER-KEEP"]},gigIdsByStopId}
     }));
     const routeIds=routeHistory.google.routeIds.slice();
-    const context={...contract,...history,FMRRouteHistory:history,localStorage:storage,jobs:contract.readStops(storage).stops,routeIds,routeHistory,activeRouteSlot:"google",els:{},
+    const context={...contract,...history,FMRRouteHistory:history,FMRWorkdayContext:require("../workday-context.js"),localStorage:storage,jobs:contract.readStops(storage).stops,home:contract.readHome(storage),homeDraftLatitude:null,homeDraftLongitude:null,homeDraftPinStatus:"unverified",routeIds,routeHistory,activeRouteSlot:"google",els:{},
         FMRRouteWorkClear:require("../route-work-clear.js"),
         FMRAddressFilters:filters,FMRManualWorkLibrary:library,FMRStartup:{},FMRPermanentRecords:api,
         navigator:{onLine:!offline},document:doc,alert:m=>alerts.push(m),confirm:m=>{confirms.push(m);return !cancelArchive;},
-        ...gigContract,renderJobsList(){},renderAll(){},renderRouteList(){},renderRouteChoice(){},renderNewRouteAvailable(){},refreshAddressSuggestions(){},
+        ...gigContract,renderJobsList(){},renderAll(){},renderHome(){context.homeDraftLatitude=context.home?.latitude??null;context.homeDraftLongitude=context.home?.longitude??null;context.homeDraftPinStatus=context.home?.pinStatus??"unverified";if(context.els.homeAddress)context.els.homeAddress.value=context.home?.address??"";},renderRouteList(){},renderRouteChoice(){},renderNewRouteAvailable(){},refreshAddressSuggestions(){},
         routeOrderSendPromise:null,workbookInboxApplying:false,googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,editingJobId:null};
     context.root=context;
     const slice=(s,a,b)=>s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a)));
@@ -698,6 +698,7 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
         "\nglobalThis.cleanupState=()=>pendingAddressDeletion;globalThis.cleanupSelection=()=>[...addressCleanupSelected];",context);
     f.local.readStops=()=>contract.readStops(storage).stops;
     f.local.writeStops=context.FMRSharedAddressControls.local.writeStops;
+    for(const k of ["readHome","writeHome","readPreference","writePreference"])f.local[k]=context.FMRSharedAddressControls.local[k];
     f.local.canRemove=context.FMRSharedAddressControls.local.canRemove;
     f.local.canProject=context.FMRSharedAddressControls.local.canProject;
     f.local.applyConfirmedRemovals=context.FMRSharedAddressControls.local.applyConfirmedRemovals;
@@ -1490,7 +1491,7 @@ test("routed metadata sync still respects open edits and recovers interrupted pr
         assert.equal(h.confirms.length,0);
     }finally{h.restoreGlobal();}
 });
-test("a routed metadata edit cannot disguise an identity or source change",async()=>{
+test("a routed metadata edit cannot disguise a source change or an identity correction accompanied by a source change",async()=>{
     for(const [field,value] of [
         ["identity",{address:"501 Corrected Address, Example, OK",addressAliases:["501 Unselected Address, Example, OK"]}],
         ["source","DCFS"]
@@ -1500,6 +1501,7 @@ test("a routed metadata edit cannot disguise an identity or source change",async
             const before=h.storage.getItem(routeHistory.STORAGE_KEY),saved=h.remaining();
             const edit=remoteEdit(h.f.record(),h.mapping.keep,field,value);
             edit.fields.notes=remoteEdit(h.f.record(),h.mapping.keep,"notes","shared note").fields.notes;
+            if(field==="identity")edit.fields.source=remoteEdit(h.f.record(),h.mapping.keep,"source","DCFS").fields.source;
             h.f.remote([edit]);
             assert.equal((await h.c.resume()).code,"SYNC_ROUTE_REVIEW",field);
             assert.deepEqual(h.remaining(),saved);
@@ -1628,5 +1630,166 @@ test("an interrupted pin write after timing invalidation resumes without further
         assert.equal((await h.f.controller().resume()).paused,false);
         assert.equal(h.remaining().find(s=>s.id==="keep").latitude,35.1);
         assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),raw);
+    }finally{h.restoreGlobal();}
+});
+
+test("combined verified correction, Home and Home By sync retains routed work and both orders",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const before=setPinTestOptimized(h),gigs=h.savedGigs(),phone=await h.f.otherDevice(h.mapping);
+        const old=phone.local.readStops().find(s=>s.id==="other-keep");
+        const corrected=contract.applyStopEdit([old],old.id,{...old,address:"501 Corrected Address, Example, OK"}).stops[0];
+        await phone.controller.saveStop(corrected,old);
+        const home=contract.normalizeHome({address:"1 Home Rd, Example, OK",latitude:35,longitude:-99,pinStatus:"manual"});
+        await phone.controller.saveHome(home,null);
+        await phone.controller.savePreference(false,true);
+        assert.equal((await phone.controller.resume()).pending,0);
+        assert.equal((await h.c.resume({incomingOnly:true})).paused,false);
+        const after=routeHistory.readRouteHistory(h.storage),actual=h.remaining().find(s=>s.id==="keep");
+        assert.equal(actual.address,corrected.address);
+        assert.ok(actual.addressAliases.includes(old.address));
+        assert.equal(actual.pinStatus,"manual");assert.equal(actual.latitude,old.latitude);
+        assert.equal(actual.source,old.source);
+        assert.deepEqual(h.f.local.readHome(),home);
+        assert.equal(h.f.local.readPreference(),false);
+        assert.deepEqual(after.google.routeIds,before.google.routeIds);
+        assert.deepEqual(after.basic.routeIds,before.basic.routeIds);
+        assert.deepEqual(after.activePlan.workItems,before.activePlan.workItems);
+        assert.deepEqual(after.dayContext,before.dayContext);
+        assert.equal(after.google.optimizationStatus,"not_optimized");
+        assert.equal(after.basic.optimizationStatus,"not_optimized");
+        assert.deepEqual(h.savedGigs(),gigs);assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.confirms.length,0);assert.equal(h.f.calls.length,0);
+        const saved=h.storage.getItem(routeHistory.STORAGE_KEY);
+        assert.equal((await h.c.resume()).paused,false);assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),saved);
+    }finally{h.restoreGlobal();}
+});
+
+test("Home By offline local intent invalidates Google only; Home write fails closed before persistence",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const before=setPinTestOptimized(h);
+        h.f.online(false);await h.c.savePreference(false,true);
+        const after=routeHistory.readRouteHistory(h.storage);
+        assert.equal(after.google.optimizationStatus,"not_optimized");
+        assert.deepEqual(after.basic,before.basic);
+        assert.deepEqual(after.dayContext,before.dayContext);
+        assert.equal(h.f.local.readPreference(),false);
+        h.f.online(true);assert.equal((await h.c.resume()).pending,0);
+        setPinTestOptimized(h);
+        const phone=await h.f.otherDevice(h.mapping);
+        const home=contract.normalizeHome({address:"1 Home Rd"});
+        await phone.controller.saveHome(home,null);assert.equal((await phone.controller.resume()).pending,0);
+        const oldSet=h.storage.setItem;
+        h.storage.setItem=(k,v)=>{if(k===routeHistory.STORAGE_KEY)throw Error("timing write interrupted");oldSet(k,v);};
+        assert.equal((await h.c.resume()).paused,true);
+        assert.equal(h.f.local.readHome(),null);
+        h.storage.setItem=oldSet;
+        assert.equal((await h.f.controller().resume()).paused,false);
+        assert.deepEqual(h.f.local.readHome(),home);
+        assert.equal(routeHistory.readRouteHistory(h.storage).basic.optimizationStatus,"not_optimized");
+    }finally{h.restoreGlobal();}
+});
+
+test("dirty Home draft and pending route preview defer verified private sync until safe retry",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const before=setPinTestOptimized(h);
+        const phone=await h.f.otherDevice(h.mapping),home=contract.normalizeHome({address:"1 Home Rd"});
+        await phone.controller.saveHome(home,null);
+        await phone.controller.savePreference(false,true);
+        assert.equal((await phone.controller.resume()).pending,0);
+        h.context.els.homeAddress={value:"unsaved draft"};
+        assert.equal((await h.c.resume()).code,"SYNC_ROUTE_REVIEW");
+        assert.equal(h.context.FMRSharedAddressControls.getProjectionBlock().canClearPlan,false);
+        assert.equal(h.context.els.homeAddress.value,"unsaved draft");
+        assert.equal(h.f.local.readHome(),null);assert.equal(h.f.local.readPreference(),true);
+        assert.deepEqual(routeHistory.readRouteHistory(h.storage),before);
+        h.context.els.homeAddress.value="";
+        h.context.pendingRemainingReplan={};
+        assert.equal((await h.c.resume()).code,"SYNC_ROUTE_REVIEW");
+        h.context.pendingRemainingReplan=null;
+        assert.equal((await h.c.resume({incomingOnly:true})).paused,false);
+        assert.equal(h.context.els.homeAddress.value,home.address);
+        assert.equal(h.f.local.readPreference(),false);
+        assert.equal(h.confirms.length,0);
+    }finally{h.restoreGlobal();}
+});
+
+test("competing offline Home edit preserves original durable intent and blocks incoming replacement",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        setPinTestOptimized(h);
+        const phone=await h.f.otherDevice(h.mapping);
+        const localHome=contract.normalizeHome({address:"1 Local Home"});
+        const remoteHome=contract.normalizeHome({address:"2 Shared Home"});
+        h.f.online(false);await h.c.saveHome(localHome,null);
+        const pending=await h.c.inspect();
+        await phone.controller.saveHome(remoteHome,null);assert.equal((await phone.controller.resume()).pending,0);
+        h.f.online(true);
+        assert.equal((await h.c.resume()).code,"FIELD_CONFLICT");
+        assert.deepEqual(h.f.local.readHome(),localHome);
+        assert.deepEqual(await h.c.inspect(),pending);
+    }finally{h.restoreGlobal();}
+});
+
+test("interrupted Home/preference projection retains committed Home and recovers remaining setting",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        setPinTestOptimized(h);
+        h.context.els.homeAddress={value:""};
+        const phone=await h.f.otherDevice(h.mapping),home=contract.normalizeHome({address:"1 Home Rd"});
+        await phone.controller.saveHome(home,null);await phone.controller.savePreference(false,true);
+        assert.equal((await phone.controller.resume()).pending,0);
+        const write=h.f.local.writePreference;h.f.local.writePreference=()=>false;
+        assert.equal((await h.c.resume()).code,"SYNC_LOCAL_APPLY_REQUIRED");
+        assert.deepEqual(h.f.local.readHome(),home);assert.equal(h.context.els.homeAddress.value,home.address);
+        assert.equal(h.f.local.readPreference(),true);
+        h.f.local.writePreference=write;
+        assert.equal((await h.f.controller().resume()).paused,false);
+        assert.equal(h.f.local.readPreference(),false);
+        assert.equal(routeHistory.readRouteHistory(h.storage).google.optimizationStatus,"not_optimized");
+    }finally{h.restoreGlobal();}
+});
+
+test("same-generation correction with missing prior alias is not automatically projected even if snapshot is otherwise normalized",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const before=setPinTestOptimized(h),old=h.remaining().find(s=>s.id==="keep"),server=h.mapping.keep;
+        h.f.remote([remoteEdit(h.f.record(),server,"identity",{address:"501 Corrected Address, Example, OK",addressAliases:[old.address]})]);
+        // Simulate a normalized but incompatible remote identity. Existing
+        // progress checks and correction classification must not treat it as
+        // proof that the routed address can be silently replaced.
+        h.f.snapshotTransform(s=>{s.record.stops[server].identity.value.addressAliases=[];return s;});
+        assert.equal((await h.c.resume()).code,"SYNC_ROUTE_REVIEW");
+        assert.deepEqual(h.remaining().find(s=>s.id==="keep"),old);
+        assert.deepEqual(routeHistory.readRouteHistory(h.storage),before);
+        h.f.snapshotTransform(null);
+        assert.equal((await h.c.resume()).paused,false);
+        assert.equal(h.remaining().find(s=>s.id==="keep").address,"501 Corrected Address, Example, OK");
+    }finally{h.restoreGlobal();}
+});
+
+test("local corrected address uses original ID and invalidates route timing before offline persistence",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const before=setPinTestOptimized(h),old=h.remaining().find(s=>s.id==="keep"),gigs=h.savedGigs();
+        const edited=contract.applyStopEdit([old],old.id,{...old,address:"501 Corrected Address, Example, OK"}).stops[0];
+        h.f.online(false);
+        const write=h.storage.setItem;
+        h.storage.setItem=(k,v)=>{if(k===routeHistory.STORAGE_KEY)throw Error("timing unavailable");write(k,v);};
+        await assert.rejects(h.c.saveStop(edited,old));
+        assert.deepEqual(h.remaining().find(s=>s.id==="keep"),old);
+        h.storage.setItem=write;
+        // The durable queue, not a second edit, owns the retry.
+        h.f.online(true);assert.equal((await h.f.controller().resume()).pending,0);
+        const after=routeHistory.readRouteHistory(h.storage);
+        assert.equal(h.remaining().find(s=>s.id==="keep").address,edited.address);
+        assert.deepEqual(after.google.routeIds,before.google.routeIds);
+        assert.deepEqual(after.basic.routeIds,before.basic.routeIds);
+        assert.deepEqual(after.activePlan.workItems,before.activePlan.workItems);
+        assert.deepEqual(h.savedGigs(),gigs);
+        assert.equal(after.google.optimizationStatus,"not_optimized");
+        assert.equal(after.basic.optimizationStatus,"not_optimized");
     }finally{h.restoreGlobal();}
 });

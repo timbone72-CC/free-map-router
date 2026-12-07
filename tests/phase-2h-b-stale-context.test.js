@@ -80,3 +80,13 @@ test("Google rejects changed destination pins, address or pin status, but not di
     const display=copy(initial);display.snapshot.stops[0].notes="new note";display.snapshot.stops[0].label="new label";
     assert.equal(browser.assertPreparedContextCurrent(initial,display),true);
 });
+
+test("in-flight Google response rejects precise Home location and Home By preference changes",()=>{
+    const initial=preparedContext();
+    initial.snapshot.home.pinStatus="manual";initial.snapshot.home.placeId="";
+    initial.context.enforceHomeBy=true;
+    for(const [k,v] of [["latitude",35.410000001],["pinStatus","geocoded"],["placeId","other"],["address","2 Home Rd"]]){
+        const changed=copy(initial);changed.snapshot.home[k]=v;assertStale(initial,changed);
+    }
+    const changed=copy(initial);changed.context.enforceHomeBy=false;assertStale(initial,changed);
+});

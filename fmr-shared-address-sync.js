@@ -692,6 +692,31 @@
                     (old.pin.pinStatus!=="manual"||pin.pinStatus==="manual");
             });
         }
+        // Canonical same-generation corrections retain every former address
+        // key, exact local ID and source. A changed pin must be valid and
+        // must not downgrade a manual pin. No approximate address matching.
+        function verifiedCorrectionIds(before,after,ids){
+            return ids.filter(k=>{
+                if(!Object.hasOwn(before,k)||!Object.hasOwn(after,k))return false;
+                const old=groups(before[k]),next=groups(after[k]),pin=next.pin;
+                return !equal(old.identity,next.identity)&&old.source===next.source&&
+                    routeIdentityMatches(before[k],after[k])&&
+                    (equal(old.pin,pin)||(["manual","geocoded"].includes(pin.pinStatus)&&
+                        Number.isFinite(pin.latitude)&&Number.isFinite(pin.longitude)&&
+                        Math.abs(pin.latitude)<=90&&Math.abs(pin.longitude)<=180&&
+                        (old.pin.pinStatus!=="manual"||pin.pinStatus==="manual")));
+            });
+        }
+        function verifiedPrivateChanges(before,target){
+            // Only reached after validated snapshot/progress/mapping checks.
+            // A missing Home or downgrade of a manual Home remains review.
+            return {
+                ...(!equal(before.home,target.home)&&target.home!==null&&
+                    (before.home?.pinStatus!=="manual"||target.home.pinStatus==="manual")?{verifiedHomeChange:true}:{}),
+                ...(before.homeByEnabled!==target.homeByEnabled&&
+                    typeof target.homeByEnabled==="boolean"?{verifiedPreferenceChange:true}:{})
+            };
+        }
         const hasRemovalOwner=typeof local.applyConfirmedRemovals==="function";
         function confirmedRemovedIds(state,snapshot){
             // Progress and mapped-generation checks precede this helper.
@@ -750,11 +775,14 @@
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
             const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
             const pinOnly=verifiedPinOnlyIds(before.stops,target.stops,ids);
+            const correctionIds=verifiedCorrectionIds(before.stops,target.stops,ids);
+            const privateChanges=verifiedPrivateChanges(before,target);
             const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
             const needsStops=!equal(current,target.stops),needsHome=!equal(h,target.home),needsPreference=preference!==target.homeByEnabled;
             if(needsStops||needsHome||needsPreference){
                 authorized();
-                const projection={changedLocalIds:ids,homeChanged,preferenceChanged,
+                const projection={changedLocalIds:ids,homeChanged,preferenceChanged,...privateChanges,
+                    ...(correctionIds.length?{verifiedCorrectionIds:correctionIds}: {}),
                     ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                     ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {}),
                     ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})};
@@ -777,6 +805,7 @@
             const next={version:3,snapshot:j.snapshot,mapping:j.mapping,applied:target,journal:null};
             await persist(next);
             if(typeof local.onProjection==="function")local.onProjection({changedLocalIds:ids,homeChanged,preferenceChanged,
+                ...(correctionIds.length?{verifiedCorrectionIds:correctionIds}: {}),
                 ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                 ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {}),
                 ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})});
@@ -837,12 +866,15 @@
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
             const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
             const pinOnly=verifiedPinOnlyIds(before.stops,target.stops,ids);
+            const correctionIds=verifiedCorrectionIds(before.stops,target.stops,ids);
+            const privateChanges=verifiedPrivateChanges(before,target);
             const preferenceChanged=before.homeByEnabled!==target.homeByEnabled;
             if(!ids.length&&!homeChanged&&!preferenceChanged){
                 if(!equal(state.snapshot,snapshot))await persist({...state,snapshot});
                 return {projected:false};
             }
-            requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged,
+            requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged,...privateChanges,
+                ...(correctionIds.length?{verifiedCorrectionIds:correctionIds}: {}),
                 ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                 ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {})})===true,"SYNC_ROUTE_REVIEW");
             await persist({...state,journal:{snapshot,mapping,target}});
