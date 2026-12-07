@@ -1,0 +1,107 @@
+(function attach(root,factory){
+    "use strict";
+    const api=factory(typeof module==="object"&&module.exports?require("./fmr-device-route-sync.js"):root.FMRDeviceRouteSync);
+    if(typeof module==="object"&&module.exports)module.exports=api;else root.FMRActiveRouteRuntime=api;
+})(typeof globalThis!=="undefined"?globalThis:this,function build(deviceRoutes){
+    "use strict";
+    const clone=v=>JSON.parse(JSON.stringify(v));
+    const fail=code=>Object.assign(Error(code),{code});
+    const same=(a,b)=>a&&b&&["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
+    function createTransport(connection,scope){
+        if(typeof connection?.request!=="function"||typeof connection?.sharedScope!=="function"||
+            typeof connection?.isConnected!=="function"||typeof connection?.canUseLocal!=="function"||scope?.environment!=="candidate")
+            throw fail("ROUTE_RUNTIME_CONFIG");
+        scope=Object.freeze({...scope});
+        async function request(kind,input){
+            if(!connection.canUseLocal()||!connection.isConnected()||!same(connection.sharedScope(),scope))throw fail("ROUTE_RUNTIME_OFFLINE");
+            const result=await connection.request(kind,input);
+            if(!connection.canUseLocal()||!connection.isConnected()||!same(connection.sharedScope(),scope))throw fail("ROUTE_RUNTIME_UNCONFIRMED");
+            return result;
+        }
+        return Object.freeze({
+            read:()=>request("activeRouteRead"),
+            prepareIntent:(operation,base)=>request("activeRouteIntent",clone({operation,base})),
+            save:(operation,proof)=>request("activeRouteSave",clone({operation,proof})),
+            retireDeletedReferences:()=>request("activeRouteRetire",{})
+        });
+    }
+    // Opt-in lifecycle; not mounted by this batch. Only the actual local
+    // write owner calls localCommitted after its explicit route action.
+    // Reconnect/visibility never adopt a new device or resolve conflicts.
+    // No polling interval, new scheduler or background worker.
+    function createLifecycle({controller,connection,scope,document,window,canRun,onState=()=>{}}={}){
+        if(!["inspect","captureLocal","resume"].every(k=>typeof controller?.[k]==="function")||
+            typeof connection?.subscribe!=="function"||typeof connection?.sharedScope!=="function"||
+            typeof connection?.canUseLocal!=="function"||typeof connection?.isConnected!=="function"||
+            typeof document?.addEventListener!=="function"||typeof document?.removeEventListener!=="function"||
+            typeof window?.addEventListener!=="function"||typeof window?.removeEventListener!=="function"||
+            typeof canRun!=="function"||typeof onState!=="function"||scope?.environment!=="candidate")throw fail("ROUTE_RUNTIME_CONFIG");
+        scope=Object.freeze({...scope});
+        let disposed=false,tail=Promise.resolve(),incoming=null;
+        const allowed=()=>!disposed&&connection.canUseLocal()===true&&same(connection.sharedScope(),scope)&&canRun()===true;
+        const emit=result=>{if(!disposed)try{onState(result);}catch{}return result;};
+        const enqueue=fn=>{
+            const next=tail.catch(()=>{}).then(async()=>{
+                if(!allowed())return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
+                try{return emit(await fn());}
+                catch(e){return emit({status:"paused",code:e?.code??"ROUTE_RUNTIME_UNCONFIRMED"});}
+            });
+            tail=next;return next;
+        };
+        async function drain(){
+            const s=await controller.inspect();
+            if(!s.joined)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
+            if(!allowed())return {status:"paused",code:"ROUTE_RUNTIME_NOT_READY"};
+            if(!connection.isConnected())return {status:"offline",pending:s.pending};
+            const result=await controller.resume();
+            return result.localChanged?{status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"}:{status:"synced",...result};
+        }
+        function refresh(){
+            if(disposed||!connection.isConnected())return Promise.resolve({status:"offline"});
+            if(!incoming)incoming=enqueue(drain).finally(()=>{incoming=null;});
+            return incoming;
+        }
+        function localCommitted(){
+            return enqueue(async()=>{
+                const s=await controller.inspect();
+                if(!s.joined)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
+                if(s.pending||s.projecting)return {status:"review",code:"ROUTE_DEVICE_PENDING"};
+                if(!allowed())return {status:"paused",code:"ROUTE_RUNTIME_NOT_READY"};
+                const result=await controller.captureLocal();
+                if(!connection.isConnected())return {status:"offline",...result};
+                return drain();
+            });
+        }
+        const visible=()=>{if(document.visibilityState==="visible")void refresh();};
+        const unsubscribe=connection.subscribe(connected=>{if(connected)visible();});
+        document.addEventListener("visibilitychange",visible);
+        window.addEventListener("focus",visible);
+        const dispose=()=>{
+            if(disposed)return;disposed=true;
+            unsubscribe();document.removeEventListener("visibilitychange",visible);
+            window.removeEventListener("focus",visible);window.removeEventListener("pagehide",dispose);
+        };
+        window.addEventListener("pagehide",dispose,{once:true});
+        return Object.freeze({localCommitted,refresh,dispose});
+    }
+    // Compose with the existing IndexedDB, Web Locks, address controller
+    // and route-history owner supplied by the eventual workspace mount.
+    // This factory is deliberately not called by live startup.
+    function createRuntime({scope,connection,store,locks,crypto,addressController,routeStorage,
+        document,window,canProject,canRun,onState}={}){
+        if(typeof deviceRoutes?.createDeviceRouteController!=="function"||
+            typeof canProject!=="function"||typeof canRun!=="function")throw fail("ROUTE_RUNTIME_CONFIG");
+        let disposed=false;
+        scope=Object.freeze({...scope});
+        const transport=createTransport(connection,scope);
+        const controller=deviceRoutes.createDeviceRouteController({scope,store,locks,crypto,addressController,routeStorage,
+            transport,canUseLocal:()=>!disposed&&connection.canUseLocal()===true&&same(connection.sharedScope(),scope),
+            isConnected:()=>!disposed&&connection.isConnected()===true,
+            canProject:()=>!disposed&&canRun()===true&&canProject()===true});
+        const lifecycle=createLifecycle({controller,connection,scope,document,window,canRun,onState});
+        const dispose=()=>{if(disposed)return;disposed=true;lifecycle.dispose();window.removeEventListener("pagehide",dispose);};
+        window.addEventListener("pagehide",dispose,{once:true});
+        return Object.freeze({controller,localCommitted:lifecycle.localCommitted,refresh:lifecycle.refresh,dispose});
+    }
+    return Object.freeze({createTransport,createLifecycle,createRuntime});
+});

@@ -350,3 +350,55 @@ integration change. Verify exact full suite, independent preservation and
 real cross-device integration before activation. Rollback: revert this
 inactive slice or discard draft branch. Explicit pre-merge approval
 remains pending.
+
+## Stage 3C — authenticated transport and opt-in device lifecycle
+
+Owner authorized continuation of bulk development. Starting branch
+610e3ee1eee2aaf46f691258dc61912106e7115c, main eec4c755.
+
+Connect the inactive route service to the existing workspace business
+and HTTP admission owner. Four exact operations: read, prepare intent,
+save, and canonical-reference retirement. Use existing device/session
+authentication, same-origin and CSRF checks, separate sync read/write
+rate lanes, bounded request bodies, signed observed base and exact intent,
+and existing shared writer reservation. Revalidate current session and
+workspace authority within the route storage path. No client-selected
+owner, file, reservation, admin action or provider credential. No
+public provisioning or private recovery endpoint. Errors retain local
+work; no retry of an ambiguous write except the existing exact-operation
+protocol. The browser transport uses the existing serialized workspace
+connection. No new authentication mechanism, permission, token store,
+service or provider scope.
+
+The runtime factory composes the existing device route controller with
+the supplied IndexedDB store, Web Locks, verified address controller
+and route-history storage owner. The opt-in lifecycle serializes explicit
+owner local-commit notifications and coalesces incoming refreshes.
+Reconnect, focus and visibility can refresh a joined device; they never
+automatically join, choose a conflict winner or capture an arbitrary
+local edit. Offline owner notifications retain pending intent. A second
+local edit while pending is preserved locally for review. No new polling
+interval. Healthy route reads no longer dispatch redundant retirement
+requests; only the specific canonical reference conflict can request
+retirement and then re-read.
+
+Activation hold: configured runtime explicitly rejects any active-route
+mode other than disabled. No live startup mount, asset registration or
+deployment. Test-only service composition requires the existing shared
+service and explicit cooperative reservation. Before enabling, integrate
+the configured service with the actual shared guard and the protected
+local write owners. Journaled multi-owner application of work/timing
+dependencies, independent manual-gig sync, reviewed join/conflict UI,
+deletion lifecycle coordination, superseded uncertain receipt recovery,
+and real browser/device acceptance remain blocking gates. The route
+controller still rejects unsupported timing/work dependencies rather
+than losing them. No changes to workbook integration or backup.
+
+Focused tests: actual auth ingress, bounded body, CSRF, rate lanes,
+session revocation, browser operation allowlist and serialized bridge,
+exact intent and replay through real storage with a simulated Drive
+provider, and end-to-end runtime composition across two fixture devices
+including offline capture, reconnect, canonical ID projection and no
+extra retirement request or backup write. 76/76 passed. Not a live
+HTTP or phone test. Exact full-suite and independent preservation
+verification remain required at final head. No pre-merge approval.

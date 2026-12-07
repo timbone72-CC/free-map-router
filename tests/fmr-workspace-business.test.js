@@ -87,3 +87,14 @@ test("shared sync endpoint rejects dispatch unless its isolated service is expli
     assert.throws(() => createConfiguredWorkspaceBusiness({ FMR_WORKSPACE_SHARED_SYNC_MODE: "owner-sync" }));
     assert.throws(() => createConfiguredWorkspaceBusiness({ FMR_WORKSPACE_SHARED_SYNC_MODE: "unknown" }));
 });
+
+test("active route cannot be activated through runtime configuration; no private recovery route",async()=>{
+    const {businessSpec}=require("../fmr-workspace-business.js");
+    for(const mode of ["owner-sync","enabled","unknown"])assert.throws(()=>createConfiguredWorkspaceBusiness({FMR_WORKSPACE_ACTIVE_ROUTE_MODE:mode}));
+    const f=createWorkspaceBusiness({workspaceId:"first",workspaceStore:{authorizeBusiness(){}},operations:{}});
+    for(const [method,suffix] of [["GET",""],["POST",""],["POST","/intent"],["POST","/retire"]])
+        await assert.rejects(f.handle("/workspace-auth/business/active-route"+suffix,method,{actor,credential}),{code:"CANDIDATE_DATA_DISABLED"});
+    assert.equal(businessSpec("/workspace-auth/business/active-route/reconcile","POST"),null);
+    assert.equal(businessSpec("/workspace-auth/business/active-route/provision","POST"),null);
+    assert.throws(()=>createWorkspaceBusiness({workspaceId:"first",workspaceStore:{authorizeBusiness(){}},operations:{},activeRoute:{handle(){}}}));
+});

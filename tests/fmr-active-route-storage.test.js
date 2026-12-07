@@ -94,7 +94,7 @@ function fixture({routeGuard=false}={}) {
     const addressAuth=async()=>({...decision,fileId:sharedFileId,observedBasesVerified:true,protectedReferencesClear:true});
     const addressOp=()=>sharedOp(addresses,[{kind:"create",localId:"local-b",...addressFields,
         identity:{address:"2 Example St",addressAliases:[]}}]);
-    return {record,addresses,stopId,valid,active,op,storage,addressStorage,addressAuth,addressOp,auth,fetchImpl,
+    return {record,addresses,stopId,valid,active,op,storage,addressStorage,addressAuth,addressOp,auth,fetchImpl,store,
         alterRoute:fn=>{const r=JSON.parse(files[fileId].raw);fn(r);files[fileId].raw=JSON.stringify(r);files[fileId].version++;},
         row:()=>structuredClone(row),writes:()=>[...writes],
         backupUnchanged:()=>assert.deepEqual(files[pins.backup],backup),
@@ -353,4 +353,111 @@ test("interrupted retirement keeps exact lock; quiescent recovery distinguishes 
         assert.deepEqual((await s.read(f.auth)).record.payload.generations,{});
         f.backupUnchanged();
     }
+});
+
+test("authenticated business route transport uses the actual shared reservation, signed intent and pinned Drive storage",async()=>{
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createWorkspaceBusiness}=require("../fmr-workspace-business.js");
+    const f=fixture({routeGuard:true});
+    let approved=true,session=true,grantGeneration="g1";
+    const ws={
+        authorizeBusiness:async()=>{throw Error("wrong authorization owner");},
+        authorizeActiveRoute:async(actor,credential)=>{
+            if(!approved)throw Error("revoked");
+            return {...actor,role:"owner",deviceId:credential.deviceId,grantSubject:scope.subject,version:"v1",
+                folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins};
+        }
+    };
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:grantGeneration}),
+        access:async b=>({...b,accessToken:"fixture-only"})};
+    const activeRoute=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const business=createWorkspaceBusiness({workspaceId:scope.workspaceId,workspaceStore:ws,operations:{},
+        sharedSync:{handle:async()=>{throw Error("wrong dispatch");}},activeRoute});
+    const context={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>session};
+    const call=(method,path="",input=null,override={})=>business.handle("/workspace-auth/business/active-route"+path,method,{...context,input,...override});
+    const first=await call("GET");
+    assert.equal(first.record.revision,0);
+    assert.equal(Object.hasOwn(first.record,"lastOperation"),false);
+    const operation=f.op(),proof=await call("POST","/intent",{operation,base:first.base});
+    await assert.rejects(call("POST","",{operation,proof,subject:"foreign"}),{code:"ROUTE_SYNC_INVALID"});
+    await assert.rejects(call("POST","",{operation:f.op(),proof}),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    await assert.rejects(call("POST","",{operation,proof},{credential:{deviceId:randomUUID(),secret:"fixture"}}),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    session=false;
+    await assert.rejects(call("POST","",{operation,proof}),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    session=true;
+    await assert.rejects(call("GET","",null,{actor:{...context.actor,subject:"foreign"}}),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    assert.deepEqual(f.writes(),[]);
+    const saved=await call("POST","",{operation,proof});
+    assert.equal(saved.receipt.outcome,"committed");
+    assert.equal((await call("POST","",{operation,proof})).receipt.outcome,"replay");
+    assert.equal((await call("GET")).digest,saved.digest);
+    assert.deepEqual(await call("POST","/retire",{}),{retired:[]});
+    await assert.rejects(call("POST","/retire",{confirmedQuiescent:true}),{code:"ROUTE_SYNC_INVALID"});
+    await assert.rejects(call("POST","/reconcile",{}),{code:"CANDIDATE_DATA_DISABLED"});
+    approved=false;
+    await assert.rejects(call("GET"),{code:"ROUTE_SYNC_UNCONFIRMED"});
+    assert.deepEqual(f.writes(),[fileId]);
+    f.backupUnchanged();
+});
+
+test("inactive runtime composition carries an offline route through the authenticated service without duplicate storage",async()=>{
+    const {webcrypto}=require("node:crypto");
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createWorkspaceBusiness}=require("../fmr-workspace-business.js");
+    const {createRuntime}=require("../fmr-active-route-runtime.js");
+    const {toLocal,toCanonical}=require("../fmr-device-route-sync.js");
+    const f=fixture({routeGuard:true}),ws={authorizeBusiness:async()=>{throw Error("unexpected authorization");},
+        authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,grantSubject:scope.subject,
+            version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),
+        access:async b=>({...b,accessToken:"fixture-only"})};
+    const activeRoute=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const business=createWorkspaceBusiness({workspaceId:scope.workspaceId,workspaceStore:ws,operations:{},
+        sharedSync:{handle:async()=>{throw Error("unexpected dispatch");}},activeRoute});
+    const paths={activeRouteRead:["GET",""],activeRouteIntent:["POST","/intent"],
+        activeRouteSave:["POST",""],activeRouteRetire:["POST","/retire"]};
+    function device(localId){
+        const ownScope={environment:"candidate",...scope,deviceId:randomUUID()};
+        const map={workspaceEpoch:f.addresses.epoch,references:[{localId,serverId:f.stopId,generation:1}]};
+        let online=true,listener=null;
+        const requests=[],records=new Map(),values=new Map();
+        const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
+        const context={actor:{environment:"candidate",...scope},credential:{deviceId:ownScope.deviceId,secret:"fixture"},
+            sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>online};
+        const connection={isConnected:()=>online,canUseLocal:()=>true,sharedScope:()=>ownScope,
+            subscribe:fn=>{listener=fn;return()=>{listener=null;};},
+            request:async(kind,input)=>{
+                assert.equal(online,true);requests.push(kind);
+                const [method,path]=paths[kind];
+                return business.handle("/workspace-auth/business/active-route"+path,method,{...context,input});
+            }};
+        const doc=new EventTarget(),win=new EventTarget();
+        doc.visibilityState="visible";
+        const runtime=createRuntime({scope:ownScope,connection,store:{
+            read:async k=>structuredClone(records.get(k)??null),replace:async(k,v)=>records.set(k,structuredClone(v))},
+            locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,addressController:{withVerifiedRouteMapping:async(_o,fn)=>fn(map)},
+            routeStorage:storage,document:doc,window:win,canProject:()=>true,canRun:()=>true});
+        return {runtime,map,requests,read:()=>JSON.parse(JSON.stringify(routes.readRouteHistory(storage))),
+            write:h=>routes.writeRouteHistory(storage,routes.markRestoreReplacement(h),new Set([localId])),
+            online:v=>{online=v;listener?.(v);}};
+    }
+    const a=device("local-a"),b=device("phone-b");
+    await a.runtime.controller.join(await a.runtime.controller.inspectJoin(),"adopt");
+    await b.runtime.controller.join(await b.runtime.controller.inspectJoin(),"adopt");
+    a.online(false);
+    a.write(toLocal({history:JSON.parse(JSON.stringify(f.active)),generations:{[f.stopId]:1}},a.map));
+    const before=a.requests.length;
+    assert.deepEqual(await a.runtime.localCommitted(),{status:"offline",pending:true});
+    assert.equal(a.requests.length,before);
+    a.online(true);
+    assert.equal((await a.runtime.refresh()).status,"synced");
+    assert.equal(f.writes().length,1);
+    assert.equal((await b.runtime.refresh()).status,"synced");
+    assert.deepEqual(toCanonical(b.read(),b.map),toCanonical(a.read(),a.map));
+    assert.ok(!b.requests.includes("activeRouteRetire"));
+    assert.equal(f.writes().length,1);
+    b.runtime.dispose();a.runtime.dispose();f.backupUnchanged();
 });

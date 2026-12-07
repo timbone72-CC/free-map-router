@@ -267,3 +267,32 @@ test("business admission lanes are selected by exact method and kind, never requ
         assert.deepEqual(f.calls.filter(c=>c[0]==="source"||c[0]==="actor").map(c=>c[1]),[lane,lane]);
     }
 });
+
+test("active route HTTP reuses exact device session and CSRF, bounded bodies and sync admission lanes",async()=>{
+    let valid=true;
+    const dispatched=[];
+    const f=fixture({authenticate:async()=>valid?{...who,deviceId:device.deviceId,expiresAt,csrfToken:csrf}:null,
+        business:{async handle(path,method,context){
+            dispatched.push({path,method,context});
+            return {confirmed:await context.revalidateSession()};
+        }}});
+    const path="/workspace-auth/business/active-route",h={cookie:sessionCookie,"x-fmr-csrf":csrf};
+    assert.equal((await f.send(path,{method:"GET"})).status,401);
+    assert.equal((await f.send(path,{headers:{cookie:sessionCookie},body:"invalid"})).status,403);
+    assert.equal((await f.send(path+"/retire",{headers:h,body:JSON.stringify({extra:"x".repeat(1024)})})).status,413);
+    assert.equal((await f.send(path+"?scope=foreign",{method:"GET",headers:h})).status,400);
+    assert.equal(dispatched.length,0);
+    for(const [suffix,method,lane] of [["","GET","syncRead"],["/intent","POST","syncWrite"],["","POST","syncWrite"],["/retire","POST","syncWrite"]]){
+        f.calls.length=0;
+        const response=await f.send(path+suffix,{method,headers:h});
+        assert.equal(response.status,200);assert.deepEqual(response.body,{confirmed:true});
+        assert.equal(response.headers["cache-control"],"no-store");
+        const c=dispatched.at(-1).context;
+        assert.deepEqual(c.actor,who);assert.deepEqual(c.credential,device);assert.equal(c.sessionExpiresAt,expiresAt);
+        assert.deepEqual(f.calls.filter(x=>["source","actor"].includes(x[0])).map(x=>x[1]),[lane,lane]);
+    }
+    valid=false;
+    assert.equal(await dispatched[0].context.revalidateSession(),false);
+    assert.equal((await f.send(path,{headers:h})).status,401);
+    assert.equal(dispatched.length,4);
+});

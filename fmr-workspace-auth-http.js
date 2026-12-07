@@ -38,8 +38,8 @@ const paths = Object.freeze({
 });
 // Only the validated server-owned operation kind selects admission lanes.
 function businessLane(kind) {
-    if (["sharedSyncRead", "corrections", "manualWork", "inbox"].includes(kind)) return "syncRead";
-    if (["sharedSyncWrite", "saveCorrections", "saveManualWork"].includes(kind)) return "syncWrite";
+    if (["activeRouteRead", "sharedSyncRead", "corrections", "manualWork", "inbox"].includes(kind)) return "syncRead";
+    if (["activeRouteIntent", "activeRouteSave", "activeRouteRetire", "sharedSyncWrite", "saveCorrections", "saveManualWork"].includes(kind)) return "syncWrite";
     if (["optimize", "routeOrder", "gigHandoff"].includes(kind)) return "routing";
     return "session";
 }
@@ -237,8 +237,8 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
                         current.deviceId === credential.deviceId && same(current.csrfToken,session.csrfToken));
                 };
                 return json(response, 200, await business.handle(url.pathname, method, { actor, credential, input: body,
-                    ...(operation.kind === "appEntry" || operation.sharedSync ? { sessionExpiresAt: session.expiresAt } : {}),
-                    ...(operation.sharedSync ? { revalidateSession } : {}) }));
+                    ...(operation.kind === "appEntry" || operation.sharedSync || operation.activeRoute ? { sessionExpiresAt: session.expiresAt } : {}),
+                    ...(operation.sharedSync || operation.activeRoute ? { revalidateSession } : {}) }));
             }
             if (managed) {
                 if (method === "POST" && !same(request.headers["x-fmr-csrf"], session.csrfToken))

@@ -288,8 +288,14 @@
                 check(await digest(local)===s.localDigest,"ROUTE_DEVICE_LOCAL_CHANGED");
                 // Internal maintenance is allowed only without local or
                 // queued divergence; the server derives exact tombstones.
-                online();await transport.retireDeletedReferences();
-                const r=await remote(m);progress(s,r);
+                let r;
+                try{r=await remote(m);}
+                catch(e){
+                    if(e?.code!=="ROUTE_SYNC_REFERENCE_CONFLICT")throw e;
+                    online();await transport.retireDeletedReferences();
+                    r=await remote(m);
+                }
+                progress(s,r);
                 await project(s,r,m,local);
                 return {pending:false,projected:true};
             });

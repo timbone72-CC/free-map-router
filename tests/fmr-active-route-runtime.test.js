@@ -1,0 +1,47 @@
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict");
+const {createTransport,createLifecycle}=require("../fmr-active-route-runtime.js");
+const scope={environment:"candidate",workspaceId:"fixture",subject:"owner",deviceId:"device"};
+function fixture(){
+    let online=true,authorized=true,currentScope=scope,ready=true,joined=true,pending=false,projecting=false;
+    let listener=null;
+    const calls=[],states=[],document=new EventTarget(),window=new EventTarget();
+    document.visibilityState="visible";
+    const connection={isConnected:()=>online,canUseLocal:()=>authorized,sharedScope:()=>currentScope,
+        request:async(k,input)=>{calls.push([k,input]);return {ok:true};},
+        subscribe:fn=>{listener=fn;fn(online);return()=>{listener=null;};}};
+    const controller={inspect:async()=>({joined,pending,projecting}),
+        captureLocal:async()=>{calls.push("capture");pending=true;return {pending:true};},
+        resume:async()=>{calls.push("resume");pending=false;return {pending:false};}};
+    const mount=()=>createLifecycle({controller,connection,scope,document,window,canRun:()=>ready,onState:s=>states.push(s)});
+    return {connection,controller,mount,document,window,calls,states,
+        online:v=>{online=v;listener?.(v);},authorized:v=>{authorized=v;},scope:v=>{currentScope=v;},
+        ready:v=>{ready=v;},joined:v=>{joined=v;},projecting:v=>{projecting=v;}};
+}
+test("runtime transport pins existing scope and forwards only four fixed operations",async()=>{
+    const f=fixture(),t=createTransport(f.connection,scope);
+    await t.read();await t.prepareIntent({id:"a"},{revision:0});await t.save({id:"a"},{token:"p"});await t.retireDeletedReferences();
+    assert.deepEqual(f.calls,[["activeRouteRead",undefined],["activeRouteIntent",{operation:{id:"a"},base:{revision:0}}],
+        ["activeRouteSave",{operation:{id:"a"},proof:{token:"p"}}],["activeRouteRetire",{}]]);
+    f.online(false);await assert.rejects(t.save({},{}),{code:"ROUTE_RUNTIME_OFFLINE"});
+    f.online(true);f.scope({...scope,deviceId:"other"});await assert.rejects(t.read(),{code:"ROUTE_RUNTIME_OFFLINE"});
+    assert.equal(f.calls.length,4);
+});
+test("lifecycle never auto-joins or captures on focus; offline owner commit is retained and reconnect drains once",async()=>{
+    const f=fixture();f.joined(false);
+    const l=f.mount();
+    assert.equal((await l.refresh()).code,"ROUTE_DEVICE_JOIN");
+    assert.deepEqual(f.calls,[]);
+    f.joined(true);f.online(false);
+    assert.deepEqual(await l.localCommitted(),{status:"offline",pending:true});
+    assert.deepEqual(f.calls,["capture"]);
+    assert.equal((await l.localCommitted()).code,"ROUTE_DEVICE_PENDING");
+    f.online(true);
+    f.window.dispatchEvent(new Event("focus"));
+    f.document.dispatchEvent(new Event("visibilitychange"));
+    await l.refresh();
+    assert.deepEqual(f.calls,["capture","resume"]);
+    f.ready(false);assert.equal((await l.localCommitted()).code,"ROUTE_RUNTIME_NOT_READY");
+    f.ready(true);f.window.dispatchEvent(new Event("pagehide"));await l.localCommitted();
+    assert.deepEqual(f.calls,["capture","resume"]);
+});

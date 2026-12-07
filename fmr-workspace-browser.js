@@ -236,6 +236,8 @@
             return once(async () => {
                 const operations = {
                     readSharedSync: ["shared-sync", "GET"], saveSharedSync: ["shared-sync", "POST"],
+                    readActiveRoute: ["active-route", "GET"], prepareActiveRoute: ["active-route/intent", "POST"],
+                    saveActiveRoute: ["active-route", "POST"], retireActiveRoute: ["active-route/retire", "POST"],
                     appEntry: ["app-entry", "GET"], optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
                     readCorrections: ["address-corrections", "GET"], saveCorrections: ["address-corrections", "POST"],
                     readManualWork: ["manual-work", "GET"], saveManualWork: ["manual-work", "POST"],

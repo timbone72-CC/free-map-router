@@ -319,3 +319,16 @@ test("backup external change reports the real error without invalidating the reg
         message:"The shared backup contents or verified version changed. Keep local work and contact the administrator."});
     assert.equal(bridge.isConnected(),true);
 });
+
+test("active route operation names use the existing serialized bridge and preserve exact input",async()=>{
+    const f=fixture();await f.bridge.verify();
+    const body={operation:{id:"fixture"},proof:{token:"observed"}};
+    const save=f.bridge.request("activeRouteSave",body);body.operation.id="changed";
+    await Promise.all([save,f.bridge.request("activeRouteRead"),f.bridge.request("activeRouteIntent",{operation:{id:"intent"},base:{}}),
+        f.bridge.request("activeRouteRetire",{})]);
+    assert.deepEqual(f.calls.slice(2),[["saveActiveRoute",{operation:{id:"fixture"},proof:{token:"observed"}}],
+        ["readActiveRoute",undefined],["prepareActiveRoute",{operation:{id:"intent"},base:{}}],["retireActiveRoute",{}]]);
+    assert.throws(()=>f.bridge.request("activeRouteRead",{}));
+    assert.throws(()=>f.bridge.request("activeRouteSave"));
+    f.offline();await assert.rejects(f.bridge.request("activeRouteRetire",{}),{code:"SESSION_REQUIRED"});
+});
