@@ -37,11 +37,11 @@ function createActiveRouteProof({key,workspaceId,subject,fileId,sharedFileId}={}
             match(base.token,mac(device,["base",base.epoch,base.revision,base.digest]));
     }
     function operationRaw(operation,base,device) {
-        if(!baseOk(base,device)||!exact(operation,["schemaVersion","epoch","baseRevision","operationId","payload"])||
+        if(!baseOk(base,device)||!operation||typeof operation!=="object"||
             operation.schemaVersion!==1||operation.epoch!==base.epoch||operation.baseRevision!==base.revision||
             typeof operation.operationId!=="string"||!operation.operationId.startsWith(base.revision+":")||
             !UUID.test(operation.operationId.slice(String(base.revision).length+1)))throw deny();
-        engine.validatePayload(operation.payload);
+        engine.validateOperationShape(operation);
         const raw=JSON.stringify(operation);
         if(Buffer.byteLength(raw)>engine.MAX_BYTES)throw deny();
         return raw;

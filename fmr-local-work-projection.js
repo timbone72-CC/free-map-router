@@ -2,9 +2,10 @@
     "use strict";
     const node=typeof module==="object"&&module.exports;
     const api=factory(node?require("./route-history.js"):root.FMRRouteHistory,
-        node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync);
+        node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync,
+        node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync);
     if(node)module.exports=api;else root.FMRLocalWorkProjection=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(routes,work){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(routes,work,independent){
     "use strict";
     const copy=v=>JSON.parse(JSON.stringify(v));
     const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -42,10 +43,14 @@
             return {gigs:copy(gigOwner.readSyncGigs()),planning:copy(planningOwner.readSyncPlanning()),history:h};
         }
         function validateTarget(target){
-            check(exact(target,["history","work","base"])&&exact(target.base,["epoch","revision","digest"])&&
+            check(exact(target,["history","work","base",...(Object.hasOwn(target,"independentGigs")?["independentGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
                 typeof target.base.epoch==="string"&&Number.isSafeInteger(target.base.revision)&&target.base.revision>=0&&
                 typeof target.base.digest==="string"&&/^[0-9a-f]{64}$/.test(target.base.digest),"LOCAL_WORK_TARGET");
             history(target.history);work.validate(target.history,target.work);
+            const rows=target.independentGigs??[];
+            independent.validateCollection(rows);
+            const refs=new Set([...work.refs(target.history).values()].filter(r=>r.kind==="gig").map(r=>r.workItemId));
+            check(rows.every(r=>validIds().has(r.gig.stopId)&&!refs.has(r.gig.id)),"LOCAL_WORK_MAPPING");
             check(equal(copy(routes.normalizeRouteHistory(target.history,validIds())),target.history),"LOCAL_WORK_MAPPING");
             check(bytes(target)<=1024*1024,"LOCAL_WORK_LIMIT");
         }
@@ -59,7 +64,19 @@
         function plan(before,target){
             const differences=work.review(target.history,target.work,before.gigs,before.planning);
             const next=work.adopt(target.history,target.work,before.gigs,before.planning,differences);
-            return {differences,after:{gigs:next.gigs,planning:next.planning,history:copy(target.history)}};
+            // Exact reviewed independent upserts only. Absence in a remote
+            // snapshot is not proof that a local occurrence should be deleted.
+            // Deletion projection needs its own acknowledged before state.
+            const byId=new Map(next.gigs.map(g=>[g.id,g]));
+            for(const row of target.independentGigs??[]){
+                const incoming=row.gig,local=byId.get(incoming.id)??null;
+                check(!local||local.createdAt===incoming.createdAt&&local.stopId===incoming.stopId,"LOCAL_WORK_GIG_IDENTITY");
+                if(!equal(local,incoming)){
+                    differences.push({kind:"independentGig",key:incoming.id,local,incoming});
+                    byId.set(incoming.id,copy(incoming));
+                }
+            }
+            return {differences,after:{gigs:[...byId.values()],planning:next.planning,history:copy(target.history)}};
         }
         async function inspect(target){return serial(async()=>{
             check(await store.read(key)===null,"LOCAL_WORK_PENDING");

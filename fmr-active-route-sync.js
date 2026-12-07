@@ -8,6 +8,7 @@ const { isDeepStrictEqual: equal } = require("node:util");
 const routes = require("./route-history.js");
 const shared = require("./fmr-shared-sync.js");
 const work = require("./fmr-route-work-sync.js");
+const independent = require("./fmr-independent-gig-sync.js");
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_REFS = shared.LIMITS.stops;
@@ -56,7 +57,8 @@ const operationId = (v, base) => typeof v === "string" &&
 
 function validatePayload(payload) {
     jsonData(payload);
-    exact(payload, ["history", "generations", ...(Object.hasOwn(payload,"work")?["work"]:[])]);
+    exact(payload, ["history", "generations", ...(Object.hasOwn(payload,"work")?["work"]:[]),
+        ...(Object.hasOwn(payload,"independentGigs")?["independentGigs"]:[])]);
     exact(payload.history, ["version", "activePlan", "pending"]);
     requireOk(payload.history.version === routes.ROUTE_HISTORY_VERSION);
     let normalized;
@@ -84,6 +86,11 @@ function validatePayload(payload) {
     for (const ref of ids) requireOk(id(ref) && Object.hasOwn(payload.generations, ref) &&
         positive(payload.generations[ref]), "ROUTE_SYNC_REFERENCE_INVALID");
     if(Object.hasOwn(payload,"work"))work.validate(payload.history,payload.work);
+    if(Object.hasOwn(payload,"independentGigs")){
+        independent.validateCollection(payload.independentGigs);
+        const protectedIds=new Set([...work.refs(payload.history).values()].filter(r=>r.kind==="gig").map(r=>r.workItemId));
+        requireOk(payload.independentGigs.every(r=>!protectedIds.has(r.gig.id)),"GIG_SYNC_ROUTE_REVIEW");
+    }
     return payload;
 }
 function validateRecord(record) {
@@ -94,7 +101,7 @@ function validateRecord(record) {
     validatePayload(record.payload);
     if (record.revision === 0) {
         requireOk(record.lastOperation === null && record.payload.history.activePlan === null &&
-            record.payload.history.pending === null);
+            record.payload.history.pending === null && !record.payload.independentGigs?.length);
     } else {
         const last = record.lastOperation;
         exact(last, ["id","deviceId","digest"]);
@@ -110,6 +117,38 @@ function createRecord({ workspaceId, subject, addressEpoch, epoch = randomUUID()
         payload:{history:JSON.parse(JSON.stringify(routes.normalizeRouteHistory(null))), generations:{}},
         lastOperation:null});
 }
+// Only authoritative canonical tombstones may remove independent occurrences
+// during address retirement. A fresh address generation never inherits a gig.
+function retainedIndependentGigs(payload,address){
+    const rows=payload.independentGigs??[];
+    return rows.filter(r=>{
+        const {stopId}=r.gig,live=address.stops[stopId];
+        if(live?.generation===r.generation)return true;
+        const tomb=address.tombstones[stopId+":"+r.generation];
+        requireOk(tomb?.id===stopId&&tomb.generation===r.generation&&
+            (!live||live.generation>r.generation),"ROUTE_SYNC_REFERENCE_CONFLICT");
+        return false;
+    });
+}
+function validateOperationShape(operation){
+    jsonData(operation);
+    const gig=Object.hasOwn(operation,"gigIntent");
+    exact(operation, ["schemaVersion","epoch","baseRevision","operationId",gig?"gigIntent":"payload"]);
+    requireOk(operation.schemaVersion===1&&uuid(operation.epoch)&&revision(operation.baseRevision)&&
+        operationId(operation.operationId,operation.baseRevision));
+    if(gig){
+        const i=operation.gigIntent;
+        exact(i,["kind","id","before","after","observedRevision"]);
+        requireOk(i.observedRevision===operation.baseRevision&&id(i.id)&&["create","edit","delete"].includes(i.kind));
+        for(const row of [i.before,i.after])if(row!==null)independent.validateCollection([row]);
+    }else{
+        validatePayload(operation.payload);
+        // The collection has a distinct mutation owner; a normal route
+        // replacement or clear may not supply or delete it.
+        requireOk(!Object.hasOwn(operation.payload,"independentGigs"),"GIG_SYNC_SCOPE");
+    }
+    return operation;
+}
 function prepareRouteUpdate(record, operation, context) {
     validateRecord(record);
     const {workspaceId, subject, deviceId, environment, role, sharedRecord, authorize} = context || {};
@@ -123,11 +162,9 @@ function prepareRouteUpdate(record, operation, context) {
     requireOk(sharedRecord.workspaceId === workspaceId && sharedRecord.ownerPrivate.subject === subject &&
         sharedRecord.epoch === record.addressEpoch, "ROUTE_SYNC_ADDRESS_SCOPE");
     const raw = jsonData(operation);
-    exact(operation, ["schemaVersion","epoch","baseRevision","operationId","payload"]);
-    requireOk(operation.schemaVersion === 1 && uuid(operation.epoch) && revision(operation.baseRevision) &&
-        operationId(operation.operationId, operation.baseRevision));
+    validateOperationShape(operation);
     requireOk(operation.epoch === record.epoch, "ROUTE_SYNC_EPOCH_CONFLICT");
-    const payload = validatePayload(operation.payload);
+
     const digest = hash(JSON.stringify([deviceId, raw]));
     const last = record.lastOperation;
     if (last?.id === operation.operationId) {
@@ -136,6 +173,34 @@ function prepareRouteUpdate(record, operation, context) {
             expectedRevision:record.revision,addressRevision:sharedRecord.revision,writeRequired:false};
     }
     requireOk(operation.baseRevision === record.revision, "ROUTE_SYNC_STALE");
+    const isGig=Object.hasOwn(operation,"gigIntent");
+    let payload;
+    if(isGig){
+        const protectedGigIds=new Set([...work.refs(record.payload.history).values()].filter(r=>r.kind==="gig").map(r=>r.workItemId));
+        const generations=Object.fromEntries(Object.entries(sharedRecord.stops).map(([id,stop])=>[id,stop.generation]));
+        const result=independent.prepare({addressEpoch:record.addressEpoch,revision:record.revision,
+            gigs:record.payload.independentGigs??[]},operation.gigIntent,{
+            addressEpoch:sharedRecord.epoch,generations,protectedGigIds,
+            // Trusted storage sets this only after exact signed intent checks.
+            approvedDeletion:context.independentDeletionAuthorized===true});
+        payload={...record.payload,...(result.changed||Object.hasOwn(record.payload,"independentGigs")?{independentGigs:result.gigs}:{})};
+    }else{
+        payload=copy(operation.payload);
+        // Until explicit atomic membership transfer is wired, do not
+        // turn a route replacement into loss of shared gig occurrences.
+        // Canonical address retirement is the distinct proven deletion path.
+        if(context.retireCanonicalReferences!==true){
+            const nextRefs=work.refs(payload.history);
+            for(const [key,ref] of work.refs(record.payload.history)){
+                if(ref.kind==="gig")requireOk(nextRefs.has(key),"GIG_SYNC_ROUTE_REVIEW");
+            }
+        }
+        if(Object.hasOwn(record.payload,"independentGigs")){
+            payload.independentGigs=context.retireCanonicalReferences===true?
+                retainedIndependentGigs(record.payload,sharedRecord):copy(record.payload.independentGigs);
+        }
+    }
+    validatePayload(payload);
     // An older route-only client must not silently erase acknowledged
     // work metadata. Explicit clear in the new shape uses an empty bundle.
     requireOk(!Object.hasOwn(record.payload,"work")||Object.hasOwn(payload,"work"),"ROUTE_SYNC_WORK_REVIEW");
@@ -143,6 +208,8 @@ function prepareRouteUpdate(record, operation, context) {
         requireOk(Object.hasOwn(sharedRecord.stops, ref) && sharedRecord.stops[ref].generation === generation,
             "ROUTE_SYNC_REFERENCE_CONFLICT");
     }
+    requireOk(retainedIndependentGigs(payload,sharedRecord).length===(payload.independentGigs??[]).length,
+        "ROUTE_SYNC_REFERENCE_CONFLICT");
     const common = {expectedRevision:record.revision,addressRevision:sharedRecord.revision};
     if (equal(payload, record.payload)) return {record:copy(record),
         receipt:{operationId:operation.operationId,revision:record.revision,outcome:"unchanged"},...common,writeRequired:false};
@@ -153,4 +220,4 @@ function prepareRouteUpdate(record, operation, context) {
         ...common,writeRequired:true};
 }
 
-module.exports = Object.freeze({MAX_BYTES, RouteSyncError, createRecord, validateRecord, validatePayload, prepareRouteUpdate});
+module.exports = Object.freeze({MAX_BYTES, RouteSyncError, createRecord, validateRecord, validatePayload, validateOperationShape, retainedIndependentGigs, prepareRouteUpdate});

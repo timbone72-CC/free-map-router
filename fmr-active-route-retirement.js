@@ -22,6 +22,9 @@ function planRetirement(record,address,now=Date.now()){
         // validateRecord has already checked the contiguous generations.
         delete generations[id];retired.push(id);
     }
+    const remainingGigs=engine.retainedIndependentGigs(record.payload,address);
+    const retiredGigs=(record.payload.independentGigs??[]).filter(r=>!remainingGigs.some(g=>g.gig.id===r.gig.id));
+    for(const r of retiredGigs)if(!retired.includes(r.gig.stopId))retired.push(r.gig.stopId);
     if(!retired.length)return null;
     if(!Number.isSafeInteger(now)||now<0)fail();
     const timestamp=new Date(now).toISOString();

@@ -83,3 +83,39 @@ test("stale review, busy owner, and corrupt local records refuse projection",asy
     assert.equal(f.storage.getItem(gigs.GIGS_STORAGE_KEY),"corrupt");
     f.unchanged();
 });
+
+test("unified reviewed runtime revalidates authenticated target and preserves independent local gigs absent from remote",async()=>{
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const {toCanonicalWork}=require("../fmr-device-route-sync.js");
+    const f=fixture(),scope={environment:"candidate",workspaceId:"fixture",subject:"owner",deviceId:randomUUID()};
+    const mapping={workspaceEpoch:randomUUID(),references:[
+        {localId:"a",serverId:"canonical-a",generation:1},{localId:"b",serverId:"canonical-b",generation:1}]};
+    const canonical=toCanonicalWork(f.target.history,f.target.work,mapping);
+    const incoming=gigs.createGig({id:"g3",stopId:"canonical-b",routeIncluded:false,notes:"new remote gig"},{now});
+    const record={schemaVersion:1,workspaceId:scope.workspaceId,subject:scope.subject,epoch:randomUUID(),
+        addressEpoch:mapping.workspaceEpoch,revision:2,payload:{...canonical,independentGigs:[{gig:incoming,generation:1}]}};
+    let remote=record,reads=0;
+    const transport={read:async()=>{
+        reads++;
+        const digest=remote.revision===2?"a".repeat(64):"b".repeat(64);
+        return {record:copy(remote),digest,addressRevision:1,base:{epoch:remote.epoch,revision:remote.revision,digest,token:"c".repeat(64)}};
+    }};
+    const runtime=createUnifiedWorkRuntime({scope,transport,addressController:{withVerifiedRouteMapping:async(options,fn)=>{
+        assert.deepEqual(options,{online:true});return fn(mapping);}},
+        store:{read:async k=>copy(f.records.get(k)??null),replace:async(k,v)=>f.records.set(k,copy(v))},
+        locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,routeStorage:f.storage,
+        gigOwner:f.context.FMRManualGigs,planningOwner:f.context.FMRWorkItemPlanningRuntime,canProject:()=>true});
+    const review=await runtime.inspect();
+    assert.ok(review.differences.some(d=>d.kind==="independentGig"&&d.key==="g3"));
+    remote={...record,revision:3};
+    await assert.rejects(runtime.apply(review),{code:"LOCAL_WORK_TARGET_CHANGED"});
+    assert.deepEqual(gigs.readGigs(f.storage),[f.gig,f.independent]);
+    remote=record;
+    const confirmed=await runtime.inspect();
+    await runtime.apply(confirmed);
+    assert.deepEqual(gigs.readGigs(f.storage),[...f.target.work.gigs,f.independent,{...incoming,stopId:"b"}]);
+    assert.deepEqual(planning.readPlanningRecords(f.storage),[...f.target.work.planning,f.p2]);
+    assert.deepEqual(copy(routes.readRouteHistory(f.storage)),f.target.history);
+    assert.ok(reads>=6);
+    f.unchanged();
+});

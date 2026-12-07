@@ -61,5 +61,11 @@
         check(Number.isSafeInteger(revision+1),"GIG_SYNC_LIMIT");
         return {gigs:result,changed:true,revision:revision+1};
     }
-    return Object.freeze({prepare});
+    function validateCollection(rows){
+        const m=list(rows);
+        check([...m.values()].every(r=>r.gig.routeIncluded===false),"GIG_SYNC_ROUTE_REVIEW");
+        check(new TextEncoder().encode(JSON.stringify(rows)).length<=1024*1024,"GIG_SYNC_LIMIT");
+        return rows;
+    }
+    return Object.freeze({prepare,validateCollection});
 });

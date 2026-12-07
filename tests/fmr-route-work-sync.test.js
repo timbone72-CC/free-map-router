@@ -84,3 +84,34 @@ test("device mapping handles current-plan gig details without changing gig or pl
     assert.throws(()=>toLocalWork(payload,{...map,references:[map.references[0],{...map.references[1],generation:2}]}),
         {code:"ROUTE_DEVICE_GENERATION"});
 });
+
+test("unified projection maps independent and routed gig identities without mixing their ownership",()=>{
+    const {toLocalState,toCanonicalGigIntent}=require("../fmr-device-route-sync.js");
+    const f=fixture(),independent={gig:f.unrelated,generation:1};
+    const map={workspaceEpoch:f.address.epoch,references:[
+        {localId:"phone-a",serverId:f.a,generation:1},{localId:"phone-b",serverId:f.b,generation:1}]};
+    const payload={history:f.history,generations:{[f.a]:1,[f.b]:1},work:f.bundle,independentGigs:[independent]};
+    const local=toLocalState(payload,map);
+    assert.equal(local.independentGigs[0].gig.stopId,"phone-a");
+    assert.equal(local.work.gigs[0].stopId,"phone-b");
+    assert.deepEqual(toCanonicalGigIntent({kind:"edit",id:independent.gig.id,before:local.independentGigs[0],
+        after:{...local.independentGigs[0],gig:{...local.independentGigs[0].gig,notes:"new"}},observedRevision:3},map).before,independent);
+    assert.throws(()=>toLocalState({...payload,independentGigs:[{...independent,generation:2}]},map),
+        {code:"ROUTE_DEVICE_GENERATION"});
+});
+
+test("ordinary route clear cannot silently lose a routed gig; entering route cannot duplicate an independent occurrence",()=>{
+    const f=fixture(),base=engine.createRecord({...scope,addressEpoch:f.address.epoch});
+    const payload={history:f.history,generations:{[f.a]:1,[f.b]:1},work:f.bundle};
+    const op={schemaVersion:1,epoch:base.epoch,baseRevision:0,operationId:"0:"+randomUUID(),payload};
+    const active=engine.prepareRouteUpdate(base,op,{...ctx,sharedRecord:f.address}).record;
+    const clear={...op,baseRevision:1,operationId:"1:"+randomUUID(),payload:{
+        history:clone(routes.normalizeRouteHistory(null)),generations:{},work:{gigs:[],planning:[]}}};
+    assert.throws(()=>engine.prepareRouteUpdate(active,clear,{...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_ROUTE_REVIEW"});
+    const independent={gig:{...f.gig,routeIncluded:false},generation:1};
+    const seeded=engine.prepareRouteUpdate(base,{schemaVersion:1,epoch:base.epoch,baseRevision:0,operationId:"0:"+randomUUID(),
+        gigIntent:{kind:"create",id:f.gig.id,before:null,after:independent,observedRevision:0}},
+        {...ctx,sharedRecord:f.address}).record;
+    assert.throws(()=>engine.prepareRouteUpdate(seeded,{...op,baseRevision:1,operationId:"1:"+randomUUID()},
+        {...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_ROUTE_REVIEW"});
+});

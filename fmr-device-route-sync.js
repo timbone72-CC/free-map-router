@@ -2,9 +2,10 @@
     "use strict";
     const node=typeof module==="object"&&module.exports;
     const api=factory(node?require("./route-history.js"):root.FMRRouteHistory,
-        node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync);
+        node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync,
+        node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync);
     if(typeof module==="object"&&module.exports)module.exports=api;else root.FMRDeviceRouteSync=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(routes,work){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(routes,work,independent){
     "use strict";
     // Inactive browser-compatible adapter. No endpoint, listener, timer,
     // cache asset, DOM or live storage registration is installed here.
@@ -137,6 +138,37 @@
         check(equal(again.history,payload.history)&&equal(again.work,payload.work)&&
             Object.entries(payload.generations).every(([k,v])=>again.generations[k]===v),"ROUTE_DEVICE_MAPPING");
         return result;
+    }
+    // Unified read projection. Independent occurrences have their own
+    // authoritative canonical address generation, even outside the plan.
+    function toLocalState(payload,proof){
+        check(exact(payload,["history","generations",...(Object.hasOwn(payload,"work")?["work"]:[]),
+            ...(Object.hasOwn(payload,"independentGigs")?["independentGigs"]:[])]),"ROUTE_DEVICE_MAPPING");
+        const m=mapping(proof);
+        const {independentGigs=[],...route}=payload;
+        independent.validateCollection(independentGigs);
+        const h=Object.hasOwn(route,"work")?toLocalWork(route,proof):{history:toLocal(route,proof),work:{gigs:[],planning:[]}};
+        const refs=new Set([...work.refs(h.history).values()].filter(r=>r.kind==="gig").map(r=>r.workItemId));
+        check(independentGigs.every(r=>!refs.has(r.gig.id)),"ROUTE_DEVICE_MAPPING");
+        const localRows=independentGigs.map(r=>{
+            const ref=m.to.get(r.gig.stopId);
+            check(ref&&ref.generation===r.generation,"ROUTE_DEVICE_GENERATION");
+            return {gig:{...r.gig,stopId:ref.localId},generation:r.generation};
+        });
+        independent.validateCollection(localRows);
+        return {...h,independentGigs:localRows};
+    }
+    function toCanonicalGigIntent(intent,proof){
+        check(exact(intent,["kind","id","before","after","observedRevision"]),"ROUTE_DEVICE_MAPPING");
+        const m=mapping(proof);
+        const convert=row=>{
+            if(row===null)return null;
+            independent.validateCollection([row]);
+            const ref=m.from.get(row.gig.stopId);
+            check(ref&&ref.generation===row.generation,"ROUTE_DEVICE_GENERATION");
+            return {gig:{...row.gig,stopId:ref.serverId},generation:row.generation};
+        };
+        return {...clone(intent),before:convert(intent.before),after:convert(intent.after)};
     }
     function createDeviceRouteController({scope,store,locks,crypto,addressController,routeStorage,transport,canUseLocal,isConnected,canProject}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
@@ -361,5 +393,5 @@
         });}
         return Object.freeze({inspectJoin,join,captureLocal,resume,inspectConflict,acceptRemote,inspect});
     }
-    return Object.freeze({toCanonical,toLocal,toCanonicalWork,toLocalWork,createDeviceRouteController});
+    return Object.freeze({toCanonical,toLocal,toCanonicalWork,toLocalWork,toLocalState,toCanonicalGigIntent,createDeviceRouteController});
 });

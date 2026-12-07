@@ -461,3 +461,61 @@ no new file provisioning, endpoints, cloud permissions or polling.
 Rollback: revert inactive slice; no live migration. Exact complete suite
 and independent preservation verification remain required at final head.
 No pre-merge approval.
+
+## Stage 3E — governed independent gig persistence and unified inbound review
+
+Owner authorized continuation of bulk development. Starting branch
+776724f48115ece4ca8f45c68f5007cbed4b4e60, main eec4c755.
+
+Keep a distinct bounded independentGigs collection in the single current
+active-route record, not a new file, service, route archive, permanent
+property library or template schema. Server owns the collection. Route
+replacement/clear cannot supply or overwrite it. Reuse existing signed
+base/operation intent, authenticated service, revision, shared reservation,
+pinned Drive transport, exact last-operation retry, confirmed readback
+and private reconciliation. New gigIntent operation is a single exact
+create/edit/delete, not a bulk replacement. It binds the current record
+revision, canonical address generation and before row. Trusted storage
+accepts an explicit signed delete intent, not a caller approval flag;
+the actual user-confirmation UI remains to be connected. No implicit
+deletion by omission. An outdated operation cannot recreate deleted work.
+Canonical reference retirement removes independent occurrences only
+with exact authoritative address tombstones, including when no active
+route exists. It never transfers a gig to a new generation.
+
+A normal route update cannot overlap an independent occurrence or silently
+drop a previously routed occurrence. This is a deliberate inactive
+activation hold until explicit atomic membership transfers are supported;
+it is not an acceptable final route-clear or route-replacement workflow.
+Existing live behavior remains untouched. No claim of operational
+independent gig sync or full route lifecycle acceptance.
+
+Unified device mapping validates both current-plan and independent
+occurrence identities and canonical generations. Inactive explicit
+review runtime connects the existing address mapping, authenticated
+transport contract and actual local gig/planning/route projection
+journal, re-reads the exact remote target before apply/recovery, and
+preserves unrelated local rows. Independent inbound upserts require
+exact reviewed differences and matching immutable creation/stop
+identity; absent remote rows never imply local deletion. Legacy
+nonempty plans without work metadata require review, not empty-work
+adoption. Existing route-only controller still refuses work-bearing
+records. This new opt-in review path is not an automatic synchronization
+mount or replacement for the durable outbound controller.
+
+Remaining blocking gates: integrate unified inbound projection with
+the sole device outbound queue and acknowledged base; explicit atomic
+membership transfers that preserve all existing route replacement,
+clear and workbook-start behaviors; acknowledged independent deletions
+and offline intent; portable timing and its local owners; cached UI
+refresh and inter-tab writer discipline; superseded uncertain receipts
+and recovery; configured service/asset/mount integration; actual
+cross-device verification. Independent manual-gig planning outside
+the route still needs its storage ownership contract. No new permissions,
+cloud resources, data migration, polling or live writes. Rollback is
+discard/revert the inactive branch slice. Main and live candidate
+unchanged. Focused combined suite 241/241 passed, including authenticated
+fixture persistence/replay, route clear preservation, stale-create
+rejection, tombstone retirement, overlap/exit protection, exact mapping,
+fresh target checks and actual local owner projection. No full-suite
+or independent preservation approval yet. No pre-merge authorization.

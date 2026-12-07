@@ -51,6 +51,9 @@ function createActiveRouteHttpService({workspaceId,subject,folderId,fileId,share
                     ["ROUTE_SYNC_INVALID","ROUTE_SYNC_INVALID_HISTORY","ROUTE_SYNC_REFERENCE_INVALID"].includes(e.code)?400:409;
                 throw fail(status,e.code);
             }
+            if(["GIG_SYNC_SCOPE","GIG_SYNC_INVALID","GIG_SYNC_LIMIT","GIG_SYNC_CONFLICT","GIG_SYNC_ROUTE_REVIEW",
+                "GIG_SYNC_DELETE_REVIEW","GIG_SYNC_IDENTITY","GIG_SYNC_GENERATION"].includes(e?.code))
+                throw fail(e.code==="GIG_SYNC_LIMIT"?413:["GIG_SYNC_SCOPE","GIG_SYNC_INVALID"].includes(e.code)?400:409,e.code);
             // Work/timing validation errors carry only fixed internal codes.
             if(["ROUTE_WORK_REVIEW","ROUTE_WORK_LIMIT","ROUTE_WORK_INVALID","ROUTE_WORK_SCOPE","ROUTE_WORK_IDENTITY",
                 "ROUTE_WORK_GIG_REQUIRED"].includes(e?.code))throw fail(400,e.code);

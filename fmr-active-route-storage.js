@@ -91,6 +91,8 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         for(const [id,generation] of Object.entries(record.payload.generations))
             if(!Object.hasOwn(address.stops,id)||address.stops[id].generation!==generation)
                 throw fail(409,"ROUTE_SYNC_REFERENCE_CONFLICT");
+        if(engine.retainedIndependentGigs(record.payload,address).length!==(record.payload.independentGigs??[]).length)
+            throw fail(409,"ROUTE_SYNC_REFERENCE_CONFLICT");
     }
     async function read(authorize) {
         const g=await gate(authorize,"read");
@@ -116,7 +118,7 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const op={schemaVersion:1,epoch:base.record.epoch,baseRevision:base.record.revision,
             operationId:base.record.revision+":"+randomUUID(),payload:projection.payload};
         const prepared=engine.prepareRouteUpdate(base.record,op,{environment,workspaceId,subject,
-            deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true});
+            deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true,retireCanonicalReferences:true});
         verifyRefs(prepared.record,a.record);
         await commitPrepared(authorize,"retire",null,first,row,base,a,prepared);
         return {retired:projection.retired};
@@ -132,7 +134,8 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const base=await route(first.accessToken), a=await addresses(first.accessToken);
         verifyRefs(base.record,a.record);
         const prepared=engine.prepareRouteUpdate(base.record,operation,{environment,workspaceId,subject,
-            deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true});
+            deviceId:first.deviceId,role:"owner",sharedRecord:a.record,authorize:()=>true,
+            independentDeletionAuthorized:true});
         // Replay is authenticated by the engine's exact last operation ID,
         // device and request digest. All other writes/no-ops must match the
         // actual observed bytes, not only a numeric revision.

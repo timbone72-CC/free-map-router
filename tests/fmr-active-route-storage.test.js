@@ -461,3 +461,73 @@ test("inactive runtime composition carries an offline route through the authenti
     assert.equal(f.writes().length,1);
     b.runtime.dispose();a.runtime.dispose();f.backupUnchanged();
 });
+
+test("independent gig persistence uses the same authenticated exact intent and current record; route clear preserves it",async()=>{
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createGig}=require("../gig-contract.js");
+    const f=fixture({routeGuard:true});
+    const ws={authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,
+        grantSubject:scope.subject,version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
+    const service=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const ctx={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>true};
+    const call=(kind,input)=>service.handle(kind,{...ctx,input});
+    const read=()=>call("activeRouteRead",null);
+    const gig={gig:createGig({id:"independent-1",stopId:f.stopId,source:"Manual",notes:"keep",routeIncluded:false},
+        {now:"2026-12-07T12:00:00Z"}),generation:1};
+    const op=(r,kind,before,after)=>({schemaVersion:1,epoch:r.record.epoch,baseRevision:r.record.revision,
+        operationId:r.record.revision+":"+randomUUID(),gigIntent:{kind,id:gig.gig.id,before,after,observedRevision:r.record.revision}});
+    const prepare=(r,operation)=>call("activeRouteIntent",{operation,base:r.base});
+    const save=(operation,proof)=>call("activeRouteSave",{operation,proof});
+    const r=await read(),create=op(r,"create",null,gig),proof=await prepare(r,create);
+    f.fail("lost");
+    assert.equal((await save(create,proof)).receipt.outcome,"committed");
+    f.fail("");
+    assert.equal((await save(create,proof)).receipt.outcome,"replay");
+    const created=await read();
+    assert.deepEqual(created.record.payload.independentGigs,[gig]);
+    assert.deepEqual(created.record.payload.history,r.record.payload.history);
+    const route=f.op(1),routeProof=await prepare(created,route);
+    await save(route,routeProof);
+    const active=await read();
+    const forged=f.op(2);
+    forged.payload.independentGigs=[];
+    await assert.rejects(prepare(active,forged),{code:"GIG_SYNC_SCOPE"});
+    const clear=f.op(2,routes.normalizeRouteHistory(null),{});
+    await save(clear,await prepare(active,clear));
+    const cleared=await read();
+    assert.equal(cleared.record.payload.history.activePlan,null);
+    assert.deepEqual(cleared.record.payload.independentGigs,[gig]);
+    const edit=op(cleared,"edit",gig,{...gig,gig:{...gig.gig,notes:"updated"}});
+    await save(edit,await prepare(cleared,edit));
+    const updated=await read(),row=updated.record.payload.independentGigs[0];
+    const del=op(updated,"delete",row,null);
+    await save(del,await prepare(updated,del));
+    const deleted=await read();
+    assert.deepEqual(deleted.record.payload.independentGigs,[]);
+    await assert.rejects(save(create,proof),{code:"ROUTE_SYNC_STALE"});
+    assert.deepEqual(f.writes(),Array(5).fill(fileId));
+    f.backupUnchanged();
+});
+
+test("canonical address deletion retires independent gigs even when there is no route",async()=>{
+    const {createGig}=require("../gig-contract.js");
+    const f=fixture({routeGuard:true}),s=f.storage();
+    const gig={gig:createGig({id:"independent-1",stopId:f.stopId,routeIncluded:false},
+        {now:"2026-12-07T12:00:00Z"}),generation:1};
+    const op={schemaVersion:1,epoch:f.record.epoch,baseRevision:0,operationId:"0:"+randomUUID(),
+        gigIntent:{kind:"create",id:gig.gig.id,before:null,after:gig,observedRevision:0}};
+    await s.save(f.auth,op);
+    const a=f.addresses;
+    await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:a.epoch,baseRevision:a.revision,operationId:randomUUID(),
+        changes:[{kind:"delete",id:f.stopId,generation:1,baseRecordRevision:a.revision}]});
+    await assert.rejects(s.read(f.auth),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+    assert.deepEqual(await s.retireDeletedReferences(f.auth),{retired:[f.stopId]});
+    const result=(await s.read(f.auth)).record;
+    assert.deepEqual(result.payload.independentGigs,[]);
+    assert.equal(result.payload.history.activePlan,null);
+    assert.deepEqual(f.writes(),[fileId,sharedFileId,fileId]);
+    f.backupUnchanged();
+});
