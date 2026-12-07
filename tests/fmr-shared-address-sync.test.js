@@ -742,7 +742,9 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
             assert.equal(button.disabled,false,"Disabled button: "+label);
             button.events.click();
             // Actual click handlers deliberately do not return a promise.
-            for(let i=0;i<1000&&state()?.running;i++)await new Promise(resolve=>setImmediate(resolve));
+            // Bound elapsed time, not event-loop turns: WebCrypto may finish on a later worker turn.
+            const deadline=performance.now()+5000;
+            while(state()?.running&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,1));
             assert.ok(!state()?.running,"Cleanup action did not finish");
         };
         return {f,c,context,stops,mapping,storage,library,originalLibrary,alerts,confirms,routeIds,routeHistory,gigs,open,state,action,
@@ -2273,6 +2275,8 @@ test("actual explicit workbook check stages a verified returning address and new
     let authoritativeInbox={...payload,planningDate:"2026-12-06",addresses:[...payload.addresses,
         {address:keep.address,source:"GIS",orderIds:["WO-2"]},{address:"300 New St",source:"DCFS",orderIds:["WO-3"]}]};
     const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,
+        // Model the fixed export day with the real date gate; CI may run on a later day or in another time zone.
+        isAddressInboxExportedToday:value=>inbox.isAddressInboxExportedToday(value,new Date(payload.updatedAt)),
         workbookInboxApplying:false,FMRRouteConnection:{isConnected:()=>true,request:async kind=>{
             assert.equal(kind,"workbookInbox");return authoritativeInbox;
         }},jobs:f.local.readStops(),routeHistory:saved,routeIds:saved.google?.routeIds.slice()||[],activeRouteSlot:"google",
