@@ -1793,3 +1793,180 @@ test("local corrected address uses original ID and invalidates route timing befo
         assert.equal(after.basic.optimizationStatus,"not_optimized");
     }finally{h.restoreGlobal();}
 });
+
+test("device skipping canonical delete and re-add retires only old routed generation and installs fresh local ID",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const old=h.remaining().find(s=>s.id==="route"),sid=h.mapping.route;
+        const previous=h.savedGigs(),before=routeHistory.readRouteHistory(h.storage);
+        const other=await h.f.otherDevice(h.mapping);
+        const oldOther=other.local.readStops().find(s=>s.id==="other-route");
+        await other.controller.deleteStop(oldOther);assert.equal((await other.controller.resume()).pending,0);
+        await other.controller.readdStop(stop("new-route",old.address,{source:"DCFS",notes:"new generation"}));
+        assert.equal((await other.controller.resume()).pending,0);
+        assert.equal(h.f.record().stops[sid].generation,2);
+        const result=await h.c.resume({incomingOnly:true});
+        assert.equal(result.paused,false,result.code);
+        const fresh=h.remaining().find(s=>s.address===old.address),after=routeHistory.readRouteHistory(h.storage);
+        assert.notEqual(fresh.id,old.id);assert.equal(fresh.notes,"new generation");
+        assert.equal(fresh.source,"DCFS");
+        assert.equal(fresh.latitude,null);
+        assert.ok(!h.remaining().some(s=>s.id===old.id));
+        assert.deepEqual(after.google.routeIds,before.google.routeIds.filter(id=>id!==old.id));
+        assert.deepEqual(after.basic.routeIds,before.basic.routeIds.filter(id=>id!==old.id));
+        assert.ok(!after.activePlan.workItems.some(w=>w.stopId===old.id||w.stopId===fresh.id));
+        assert.deepEqual(h.savedGigs(),previous.filter(g=>g.stopId!==old.id));
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.confirms.length,0);assert.equal(h.f.calls.length,0);
+        const id=fresh.id;
+        assert.equal((await h.f.controller().resume()).paused,false);
+        assert.equal(h.remaining().find(s=>s.address===old.address).id,id);
+    }finally{h.restoreGlobal();}
+});
+
+test("skipped generation refuses missing tombstone and recovers interrupted retirement before new identity",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const old=h.remaining().find(s=>s.id==="route"),sid=h.mapping.route;
+        const previous=h.savedGigs(),before=h.storage.getItem(routeHistory.STORAGE_KEY);
+        h.f.remote(remoteDeletionChanges(h,[old.id]));
+        const tomb=h.f.record().tombstones[sid+":1"],replacement=stop("new-route",old.address,{source:"DCFS"});
+        h.f.remote([{kind:"readd",id:sid,generation:1,deletedRevision:tomb.deletedRevision,
+            identity:{address:replacement.address,addressAliases:replacement.addressAliases},
+            pin:{latitude:replacement.latitude,longitude:replacement.longitude,placeId:replacement.placeId,pinStatus:replacement.pinStatus},
+            label:replacement.label,source:replacement.source,notes:replacement.notes}]);
+        h.f.snapshotTransform(s=>{delete s.record.tombstones[sid+":1"];delete s.proofs.removals.readds[sid+":1"];return s;});
+        assert.equal((await h.c.resume()).code,"SYNC_DELETION_REVIEW");
+        assert.deepEqual(h.savedGigs(),previous);assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+        h.f.snapshotTransform(null);
+        const write=h.f.local.writeStops;h.f.local.writeStops=()=>false;
+        assert.equal((await h.c.resume()).code,"SYNC_LOCAL_APPLY_REQUIRED");
+        assert.ok(h.remaining().some(s=>s.id===old.id));
+        const [key,state]=[...h.f.rows].find(([k])=>k.startsWith("address-baseline:"));
+        assert.equal(state.journal.deletionsOnly,true);
+        h.f.local.writeStops=write;
+        assert.equal((await h.f.controller().resume()).paused,false);
+        assert.notEqual(h.remaining().find(s=>s.address===old.address).id,old.id);
+        assert.ok(!h.savedGigs().some(g=>g.stopId===old.id));
+        assert.equal(h.f.rows.get(key).journal,null);
+        assert.equal(h.confirms.length,0);
+    }finally{h.restoreGlobal();}
+});
+
+test("stale queued generation edit cannot apply to the re-added identity",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const old=h.remaining().find(s=>s.id==="keep"),sid=h.mapping.keep;
+        h.f.online(false);
+        await h.c.saveStop(stop(old.id,old.address,{...old,notes:"stale intent"}),old);
+        const pending=await h.c.inspect();
+        h.f.remote(remoteDeletionChanges(h,[old.id]));
+        const tomb=h.f.record().tombstones[sid+":1"];
+        h.f.remote([{kind:"readd",id:sid,generation:1,deletedRevision:tomb.deletedRevision,
+            identity:{address:old.address,addressAliases:old.addressAliases},
+            pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},
+            label:"",source:"GIS",notes:"fresh"}]);
+        h.f.online(true);
+        const result=await h.c.resume();
+        assert.equal(result.code,"STALE_GENERATION");
+        assert.deepEqual(await h.c.inspect(),pending);
+        assert.equal(h.f.record().stops[sid].notes.value,"fresh");
+        assert.equal(h.remaining().find(s=>s.id===old.id).notes,"stale intent");
+    }finally{h.restoreGlobal();}
+});
+
+test("unrelated queued field conflict permits only read-only verified workbook staging with exact orders",async()=>{
+    const f=fixture(),a=stop("local-a","100 Example St, Elk City, OK 73644",{source:"GIS",latitude:35.4,longitude:-99.4,pinStatus:"manual"}),
+        b=stop("local-b","200 Example St, Elk City, OK 73644",{source:"DCFS"});
+    const mapping=f.seedMany([a,b]),c=f.controller();await c.initialize(f.snapshot(),mapping);
+    f.online(false);await c.saveStop(stop(b.id,b.address,{...b,notes:"local pending"}),b);
+    const pending=await c.inspect();
+    f.remote([remoteEdit(f.record(),mapping[b.id],"notes","other device")]);f.online(true);
+    const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8"),
+        history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    const oldTime="2026-12-01T12:00:00.000Z",newTime="2026-12-02T12:00:00.000Z";
+    const active=history.startPendingRoute(history.stageWorkbookRoute(history.normalizeRouteHistory(null),
+        [b.id],oldTime,new Set([a.id,b.id]),{[b.id]:["OLD-1"]},null,"2026-12-01").history,
+        new Set([a.id,b.id]),{routeDate:"2026-12-01",departureTime:"08:00",preferredFinishTime:"15:00",
+            homeByTime:"17:00",timeZone:"America/Chicago"}).history;
+    const savedActive=history.writeRouteHistory(localStorage,active,new Set([a.id,b.id]));
+    let authoritativeInbox;
+    const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,
+        workbookInboxApplying:false,FMRRouteConnection:{isConnected:()=>true,request:async kind=>{
+            assert.equal(kind,"workbookInbox");return authoritativeInbox;
+        }},jobs:f.local.readStops(),routeHistory:active,
+        routeIds:active.google?.routeIds.slice()||[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
+        routeProjectionBusyReason:()=>null,FMRRouteHistory:history,renderNewRouteAvailable(){},
+        loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
+        confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const original=f.local.writeStops;
+    let localWrites=0;f.local.writeStops=next=>{localWrites++;const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
+    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+    vm.runInNewContext(slice("async function saveSharedStopList(","\nfunction blockSharedAddressDeletion")+"\n"+
+        slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
+    const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",updatedAt:newTime,
+        planningDate:"2026-12-03",addresses:[{address:a.address,source:"GIS",orderIds:["NEW-1","NEW-2"]}]};
+    authoritativeInbox=payload;
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"newer");
+    assert.equal(localWrites,0);
+    const after=history.readRouteHistory(localStorage);
+    assert.deepEqual(after.activePlan,savedActive.activePlan);
+    assert.deepEqual(Array.from(after.pending.routeIds),[a.id]);
+    assert.deepEqual(Array.from(after.pending.orderIdsByStopId[a.id]),["NEW-1","NEW-2"]);
+    assert.equal(after.pending.planningDate,"2026-12-03");
+    assert.deepEqual(await c.inspect(),pending);
+    assert.equal(f.local.readStops().find(s=>s.id===b.id).notes,"local pending");
+    assert.match(context.els.googleDriveInboxStatus.textContent,/still needs review/);
+    const saved=localStorage.getItem(history.STORAGE_KEY);
+    const next={...payload,updatedAt:"2026-12-02T13:00:00.000Z"};
+    // New address would require permanent write; overlapping pending work
+    // cannot be staged even if address text matches.
+    for(const addresses of [[{address:"300 Brand New St",source:"GIS",orderIds:["X"]}],
+        [{address:b.address,source:"DCFS",orderIds:["Y"]}],
+        [{address:a.address,source:"GIS"}],
+        [{address:a.address,source:"GIS",orderIds:["DUP"]},{address:b.address,source:"DCFS",orderIds:["DUP"]}]]){
+        authoritativeInbox={...next,addresses};
+        assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(authoritativeInbox)),"sync-review");
+        assert.equal(localStorage.getItem(history.STORAGE_KEY),saved);
+    }
+    // A newer-looking cached artifact must not bypass a different current
+    // governed export. This is independent of the pending field conflict.
+    authoritativeInbox={...next,updatedAt:"2026-12-02T14:00:00.000Z"};
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(next)),"sync-review");
+    assert.equal(localStorage.getItem(history.STORAGE_KEY),saved);
+    authoritativeInbox=next;
+    f.remote([remoteEdit(f.record(),mapping[a.id],"pin",{latitude:35.5,longitude:-99.5,pinStatus:"manual",placeId:""})]);
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(next)),"sync-review");
+    assert.equal(localStorage.getItem(history.STORAGE_KEY),saved);
+    assert.equal(localWrites,0);
+    assert.deepEqual(await c.inspect(),pending);
+});
+
+test("multiple skipped generations require a contiguous overlapping tombstone chain",async()=>{
+    const h=await guidedCleanupFixture();
+    try{
+        const old=h.remaining().find(s=>s.id==="route"),sid=h.mapping.route;
+        const replacement=stop("fresh",old.address,{source:"DCFS"});
+        function readd(generation){
+            const tomb=h.f.record().tombstones[sid+":"+generation];
+            h.f.remote([{kind:"readd",id:sid,generation,deletedRevision:tomb.deletedRevision,
+                identity:{address:replacement.address,addressAliases:replacement.addressAliases},
+                pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},
+                label:"",source:"DCFS",notes:"fresh"}]);
+        }
+        h.f.remote(remoteDeletionChanges(h,[old.id]));readd(1);
+        h.f.remote(remoteDeletionChanges(h,[old.id]));readd(2);
+        const before=h.storage.getItem(routeHistory.STORAGE_KEY);
+        h.f.snapshotTransform(s=>{delete s.record.tombstones[sid+":2"];delete s.proofs.removals.readds[sid+":2"];return s;});
+        assert.equal((await h.c.resume()).code,"SYNC_DELETION_REVIEW");
+        assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+        h.f.snapshotTransform(s=>{s.record.tombstones[sid+":2"].addressKeys=["unrelated identity"];return s;});
+        assert.equal((await h.c.resume()).code,"SYNC_DELETION_REVIEW");
+        assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+        h.f.snapshotTransform(null);
+        assert.equal((await h.c.resume()).paused,false);
+        assert.notEqual(h.remaining().find(s=>s.address===old.address).id,old.id);
+        assert.equal(h.f.record().stops[sid].generation,3);
+    }finally{h.restoreGlobal();}
+});

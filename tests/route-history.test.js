@@ -369,3 +369,21 @@ test("shared Home and Home By changes invalidate only relevant derived facts acr
     const raw=storage.getItem(api.STORAGE_KEY);api.invalidateSharedTiming(storage,{homeChanged:true,preferenceChanged:true});
     assert.equal(storage.getItem(api.STORAGE_KEY),raw);
 });
+
+test("older workbook export is rejected against every Day, not just the selected Day",()=>{
+    const api=require("../route-history.js"),storage=memoryStorage(),older="2026-12-05T14:00:00Z",newer="2026-12-06T14:00:00Z";
+    const day=(dayId,stopId,date,time)=>({dayId,revision:1,updatedAt:time,
+        dayContext:{routeDate:date,departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"},
+        google:{routeIds:[stopId],sourceUpdatedAt:time},basic:{routeIds:[stopId],sourceUpdatedAt:time}});
+    const before=api.writeRouteHistory(storage,api.normalizeRouteHistory({version:7,activePlan:{planId:"inbox-plan",revision:1,updatedAt:newer,
+        activeDayId:"d1",workItems:[],standaloneStops:[{stopId:"a",assignedDate:"2026-12-05"},{stopId:"b",assignedDate:"2026-12-06"}],
+        days:[day("d1","a","2026-12-05",older),day("d2","b","2026-12-06",newer)]},pending:null}));
+    const ids=new Set(["a","b"]),raw=storage.getItem(api.STORAGE_KEY);
+    assert.equal(api.workbookRouteRelation(before,"2026-12-05T20:00:00Z"),"older");
+    assert.equal(api.writeVerifiedPendingWorkbookRoute(storage,["a"],"2026-12-05T20:00:00Z",ids,{a:["STALE"]},null).result,"older");
+    assert.equal(storage.getItem(api.STORAGE_KEY),raw);
+    const accepted=api.writeVerifiedPendingWorkbookRoute(storage,["a"],"2026-12-07T14:00:00Z",ids,{a:["NEW"]},null);
+    assert.equal(accepted.result,"newer");
+    assert.deepEqual(accepted.history.activePlan,before.activePlan);
+    assert.deepEqual(accepted.history.pending.orderIdsByStopId,{a:["NEW"]});
+});
