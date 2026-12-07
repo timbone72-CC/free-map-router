@@ -531,3 +531,70 @@ test("canonical address deletion retires independent gigs even when there is no 
     assert.deepEqual(f.writes(),[fileId,sharedFileId,fileId]);
     f.backupUnchanged();
 });
+
+test("unified outbound uses exact signed queue for offline gig creation, lost response and atomic route membership transfer",async()=>{
+    const {webcrypto}=require("node:crypto");
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js");
+    const f=fixture({routeGuard:true}),ws={authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,
+        grantSubject:scope.subject,version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
+    const service=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const ctx={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>true};
+    const call=(kind,input)=>service.handle(kind,{...ctx,input});
+    const map={workspaceEpoch:f.addresses.epoch,references:[{localId:"local-a",serverId:f.stopId,generation:1}]};
+    const records=new Map(),values=new Map(),sent=[];
+    const routeStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
+    let savedGigs=[],savedPlanning=[],online=true,lose=false;
+    const copy=v=>JSON.parse(JSON.stringify(v));
+    const create=()=>createUnifiedWorkRuntime({scope:{environment:"candidate",...scope,deviceId},
+        addressController:{withVerifiedRouteMapping:async(o,fn)=>{assert.ok(!o.online||online);return fn(map);}},
+        transport:{read:()=>call("activeRouteRead",null),
+            prepareIntent:(operation,base)=>call("activeRouteIntent",{operation,base}),
+            save:async(operation,proof)=>{sent.push(JSON.stringify({operation,proof}));
+                const result=await call("activeRouteSave",{operation,proof});if(lose)throw Error("lost receipt");return result;}},
+        store:{read:async k=>copy(records.get(k)??null),replace:async(k,v)=>records.set(k,copy(v))},
+        locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,routeStorage,
+        gigOwner:{readSyncGigs:()=>copy(savedGigs),canProjectSyncGigs:()=>true,
+            applySyncGigs:(before,after)=>{assert.deepEqual(before,savedGigs);savedGigs=after;}},
+        planningOwner:{readSyncPlanning:()=>copy(savedPlanning),applySyncPlanning:(before,after)=>{
+            assert.deepEqual(before,savedPlanning);savedPlanning=after;}},
+        canProject:()=>true,canUseLocal:()=>true,isConnected:()=>online});
+    await create().apply(await create().inspect());
+    assert.deepEqual(await create().status(),{joined:true,pending:false});
+    const gig=gigs.createGig({id:"manual-1",stopId:"local-a",source:"Manual",routeIncluded:false,notes:"keep"},
+        {now:"2026-12-07T12:00:00Z"});
+    const plan=planning.createPlanningRecord({kind:"gig",workItemId:gig.id,serviceMinutes:30},{now:"2026-12-07T12:00:00Z"});
+    online=false;savedGigs=[gig];savedPlanning=[plan];
+    const row={gig,generation:1,planning:plan};
+    await create().captureGig({kind:"create",id:gig.id,before:null,after:row,observedRevision:0});
+    assert.equal(sent.length,0);
+    await assert.rejects(create().resumeOutbound(),{code:"ROUTE_DEVICE_OFFLINE"});
+    online=true;lose=true;
+    await assert.rejects(create().resumeOutbound(),/lost receipt/);
+    assert.equal((await create().status()).pending,true);
+    await assert.rejects(create().inspect(),{code:"ROUTE_DEVICE_PENDING"});
+    lose=false;assert.deepEqual(await create().resumeOutbound(),{pending:false,localChanged:false});
+    assert.equal(sent[0],sent[1]);assert.equal(f.writes().length,1);
+    const routed={...gig,routeIncluded:true,updatedAt:"2026-12-07T13:00:00.000Z"};savedGigs=[routed];
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(routes.setGigRouteMembership(
+        routes.normalizeRouteHistory(null),routed,true,new Set(["local-a"]))));
+    online=false;await create().captureRoute();online=true;await create().resumeOutbound();
+    const active=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(active.independentGigs,[]);
+    assert.deepEqual(active.work.planning,[plan]);
+    assert.equal(active.work.gigs[0].id,gig.id);
+    savedGigs=[{...routed,routeIncluded:false,updatedAt:"2026-12-07T14:00:00.000Z"}];
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(routes.normalizeRouteHistory(null)));
+    await create().captureRoute();await create().resumeOutbound();
+    const cleared=(await call("activeRouteRead",null)).record.payload;
+    assert.equal(cleared.history.activePlan,null);
+    assert.deepEqual(cleared.independentGigs,[{gig:{...savedGigs[0],stopId:f.stopId},generation:1,planning:plan}]);
+    assert.equal(f.writes().length,3);
+    assert.equal((await create().status()).pending,false);
+    assert.equal([...records.keys()].filter(k=>k.startsWith("active-route-device:")).length,1);
+    f.backupUnchanged();
+});

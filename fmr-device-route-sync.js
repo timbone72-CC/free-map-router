@@ -153,7 +153,7 @@
         const localRows=independentGigs.map(r=>{
             const ref=m.to.get(r.gig.stopId);
             check(ref&&ref.generation===r.generation,"ROUTE_DEVICE_GENERATION");
-            return {gig:{...r.gig,stopId:ref.localId},generation:r.generation};
+            return {...clone(r),gig:{...r.gig,stopId:ref.localId}};
         });
         independent.validateCollection(localRows);
         return {...h,independentGigs:localRows};
@@ -166,9 +166,29 @@
             independent.validateCollection([row]);
             const ref=m.from.get(row.gig.stopId);
             check(ref&&ref.generation===row.generation,"ROUTE_DEVICE_GENERATION");
-            return {gig:{...row.gig,stopId:ref.serverId},generation:row.generation};
+            return {...clone(row),gig:{...row.gig,stopId:ref.serverId}};
         };
         return {...clone(intent),before:convert(intent.before),after:convert(intent.after)};
+    }
+    // Shared exact-envelope dispatch for either inactive controller mode.
+    // Persist proof before dispatch and receipt before readback. Never
+    // regenerate a proof or operation after a possible dispatch.
+    async function dispatchPending(p,base,{transport,online,readBase,persist,receiptValid}){
+        if(!p.proof){
+            const current=await readBase();
+            check(equal(current,base),"ROUTE_DEVICE_REMOTE_CHANGED");
+            online();
+            p.proof=clone(await transport.prepareIntent(clone(p.operation),clone(base)));
+            check(exact(p.proof,["base","intent"])&&equal(p.proof.base,base)&&hash(p.proof.intent),"ROUTE_DEVICE_REMOTE");
+            await persist();
+        }
+        if(!p.receipt){
+            online();
+            const result=clone(await transport.save(clone(p.operation),clone(p.proof)));
+            check(receiptValid(result,p.operation),"ROUTE_DEVICE_RECEIPT");
+            p.receipt=result;await persist();
+        }
+        return p.receipt;
     }
     function createDeviceRouteController({scope,store,locks,crypto,addressController,routeStorage,transport,canUseLocal,isConnected,canProject}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
@@ -323,20 +343,9 @@
                     const p=s.pending;
                     const mapped=toLocal(p.operation.payload,m);
                     check(await digest(mapped)===p.localDigest,"ROUTE_DEVICE_MAPPING");
-                    if(!p.proof){
-                        const r=await remote(m);progress(s,r);
-                        check(equal(r.base,s.base),"ROUTE_DEVICE_REMOTE_CHANGED");
-                        online();
-                        p.proof=clone(await transport.prepareIntent(clone(p.operation),clone(s.base)));
-                        check(exact(p.proof,["base","intent"])&&equal(p.proof.base,s.base)&&hash(p.proof.intent),"ROUTE_DEVICE_REMOTE");
-                        await persist(s);
-                    }
-                    if(!p.receipt){
-                        online();
-                        const result=clone(await transport.save(clone(p.operation),clone(p.proof)));
-                        check(receiptValid(result,p.operation),"ROUTE_DEVICE_RECEIPT");
-                        p.receipt=result;await persist(s);
-                    }
+                    await dispatchPending(p,s.base,{transport,online,receiptValid,
+                        readBase:async()=>{const r=await remote(m);progress(s,r);return r.base;},
+                        persist:()=>persist(s)});
                     const r=await remote(m);progress(s,r);
                     check(r.base.revision===p.receipt.receipt.revision&&r.base.digest===p.receipt.digest&&
                         equal(r.local,mapped),"ROUTE_DEVICE_REMOTE_CHANGED");
@@ -393,5 +402,5 @@
         });}
         return Object.freeze({inspectJoin,join,captureLocal,resume,inspectConflict,acceptRemote,inspect});
     }
-    return Object.freeze({toCanonical,toLocal,toCanonicalWork,toLocalWork,toLocalState,toCanonicalGigIntent,createDeviceRouteController});
+    return Object.freeze({toCanonical,toLocal,toCanonicalWork,toLocalWork,toLocalState,toCanonicalGigIntent,dispatchPending,createDeviceRouteController});
 });

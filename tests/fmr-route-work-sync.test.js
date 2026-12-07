@@ -115,3 +115,27 @@ test("ordinary route clear cannot silently lose a routed gig; entering route can
     assert.throws(()=>engine.prepareRouteUpdate(seeded,{...op,baseRevision:1,operationId:"1:"+randomUUID()},
         {...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_ROUTE_REVIEW"});
 });
+
+test("exact membership transfer atomically moves gig and planning out and back without affecting other work",()=>{
+    const f=fixture(),base=engine.createRecord({...scope,addressEpoch:f.address.epoch});
+    const payload={history:f.history,generations:{[f.a]:1,[f.b]:1},work:f.bundle};
+    const op={schemaVersion:1,epoch:base.epoch,baseRevision:0,operationId:"0:"+randomUUID(),payload};
+    const active=engine.prepareRouteUpdate(base,op,{...ctx,sharedRecord:f.address}).record;
+    const clear={...op,baseRevision:1,operationId:"1:"+randomUUID(),payload:{
+        history:clone(routes.normalizeRouteHistory(null)),generations:{},work:{gigs:[],planning:[]}},
+        transfers:[{id:f.gig.id,direction:"out"}]};
+    const saved=engine.prepareRouteUpdate(active,clear,{...ctx,sharedRecord:f.address}).record;
+    assert.deepEqual(saved.payload.independentGigs,[{gig:{...f.gig,routeIncluded:false},generation:1,planning:f.records[1]}]);
+    assert.equal(saved.payload.history.activePlan,null);
+    assert.equal(engine.prepareRouteUpdate(saved,clear,{...ctx,sharedRecord:f.address}).receipt.outcome,"replay");
+    const enter={...op,baseRevision:2,operationId:"2:"+randomUUID(),transfers:[{id:f.gig.id,direction:"in"}]};
+    const reentered=engine.prepareRouteUpdate(saved,enter,{...ctx,sharedRecord:f.address}).record;
+    assert.deepEqual(reentered.payload.independentGigs,[]);
+    assert.deepEqual(reentered.payload.work,f.bundle);
+    assert.throws(()=>engine.prepareRouteUpdate(saved,{...enter,payload:{...payload,work:{...f.bundle,
+        planning:[f.records[0],{...f.records[1],serviceMinutes:99}]}}},{...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_ROUTE_REVIEW"});
+    assert.throws(()=>engine.prepareRouteUpdate(active,{...clear,transfers:[...clear.transfers,{id:"other",direction:"out"}]},
+        {...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_ROUTE_REVIEW"});
+    assert.throws(()=>engine.prepareRouteUpdate(active,{...clear,transfers:[...clear.transfers,...clear.transfers]},
+        {...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_INVALID"});
+});

@@ -9,6 +9,7 @@ const routes = require("./route-history.js");
 const shared = require("./fmr-shared-sync.js");
 const work = require("./fmr-route-work-sync.js");
 const independent = require("./fmr-independent-gig-sync.js");
+const membership = require("./fmr-gig-membership.js");
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_REFS = shared.LIMITS.stops;
@@ -133,7 +134,8 @@ function retainedIndependentGigs(payload,address){
 function validateOperationShape(operation){
     jsonData(operation);
     const gig=Object.hasOwn(operation,"gigIntent");
-    exact(operation, ["schemaVersion","epoch","baseRevision","operationId",gig?"gigIntent":"payload"]);
+    exact(operation, ["schemaVersion","epoch","baseRevision","operationId",gig?"gigIntent":"payload",
+        ...(!gig&&Object.hasOwn(operation,"transfers")?["transfers"]:[])]);
     requireOk(operation.schemaVersion===1&&uuid(operation.epoch)&&revision(operation.baseRevision)&&
         operationId(operation.operationId,operation.baseRevision));
     if(gig){
@@ -143,6 +145,7 @@ function validateOperationShape(operation){
         for(const row of [i.before,i.after])if(row!==null)independent.validateCollection([row]);
     }else{
         validatePayload(operation.payload);
+        if(Object.hasOwn(operation,"transfers"))membership.validateTransfers(operation.transfers);
         // The collection has a distinct mutation owner; a normal route
         // replacement or clear may not supply or delete it.
         requireOk(!Object.hasOwn(operation.payload,"independentGigs"),"GIG_SYNC_SCOPE");
@@ -186,18 +189,25 @@ function prepareRouteUpdate(record, operation, context) {
         payload={...record.payload,...(result.changed||Object.hasOwn(record.payload,"independentGigs")?{independentGigs:result.gigs}:{})};
     }else{
         payload=copy(operation.payload);
-        // Until explicit atomic membership transfer is wired, do not
-        // turn a route replacement into loss of shared gig occurrences.
-        // Canonical address retirement is the distinct proven deletion path.
-        if(context.retireCanonicalReferences!==true){
-            const nextRefs=work.refs(payload.history);
-            for(const [key,ref] of work.refs(record.payload.history)){
-                if(ref.kind==="gig")requireOk(nextRefs.has(key),"GIG_SYNC_ROUTE_REVIEW");
+        if(context.retireCanonicalReferences===true){
+            requireOk(!Object.hasOwn(operation,"transfers"),"GIG_SYNC_SCOPE");
+            if(Object.hasOwn(record.payload,"independentGigs"))
+                payload.independentGigs=retainedIndependentGigs(record.payload,sharedRecord);
+        }else{
+            // Legacy route-only payloads that refer to gigs without exact
+            // work metadata cannot authorize a membership transfer.
+            const oldRefs=work.refs(record.payload.history),newRefs=work.refs(payload.history);
+            const hasGig=[...oldRefs.values(),...newRefs.values()].some(r=>r.kind==="gig");
+            if(hasGig&&(!record.payload.work&&[...oldRefs.values()].some(r=>r.kind==="gig")||!payload.work)){
+                requireOk(!Object.hasOwn(operation,"transfers")&&
+                    [...oldRefs].every(([k,r])=>r.kind!=="gig"||newRefs.has(k))&&
+                    !(record.payload.independentGigs??[]).some(r=>[...newRefs.values()].some(x=>x.kind==="gig"&&x.workItemId===r.gig.id)),
+                    "GIG_SYNC_ROUTE_REVIEW");
+                if(Object.hasOwn(record.payload,"independentGigs"))payload.independentGigs=copy(record.payload.independentGigs);
+            }else{
+                const rows=membership.apply(record.payload,payload,operation.transfers??[]);
+                if(rows.length||Object.hasOwn(record.payload,"independentGigs"))payload.independentGigs=rows;
             }
-        }
-        if(Object.hasOwn(record.payload,"independentGigs")){
-            payload.independentGigs=context.retireCanonicalReferences===true?
-                retainedIndependentGigs(record.payload,sharedRecord):copy(record.payload.independentGigs);
         }
     }
     validatePayload(payload);

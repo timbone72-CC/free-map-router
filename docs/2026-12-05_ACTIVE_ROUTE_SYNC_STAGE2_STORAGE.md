@@ -519,3 +519,68 @@ fixture persistence/replay, route clear preservation, stale-create
 rejection, tombstone retirement, overlap/exit protection, exact mapping,
 fresh target checks and actual local owner projection. No full-suite
 or independent preservation approval yet. No pre-merge authorization.
+
+## Stage 3F — atomic gig membership and unified outbound queue
+
+Owner authorized next bulk development batch. Starting branch
+b1fd78e39c1449a062e099cd2c17af12890413a7, main eec4c755.
+
+An explicit signed route operation can include the exact set of gig
+membership transfers. The server independently derives the required
+set from the observed route and independent collection. Enter transfers
+require the same occurrence ID, creation identity, canonical stop and
+generation, business details and planning; only route membership and
+the owning toggle timestamp may change. Exit transfers preserve the
+existing exact occurrence and planning in the independent collection.
+The exact local owner timestamp may accompany an exit. No duplicate
+occurrence, transfer by omission, unrelated edit, or loss of saved gig
+data. Existing routed occurrence identity is protected. Old operations
+without required explicit transfers still fail closed. Canonical
+address tombstone retirement remains a separate path. Independent rows
+accept an optional exact gig planning record (or explicit null);
+older rows without that field convey no planning deletion intent.
+No new cloud file, scope or historical route data.
+
+The existing device queue dispatch routine is shared by the inactive
+route-only and unified modes. Unified outbound state uses the same
+device key and Web Lock; incompatible state versions refuse migration
+or simultaneous ownership. One bounded current acknowledged canonical
+payload, its digest, local owner digest, and at most one exact pending
+operation are overwritten, not accumulated. The existing local projection
+journal remains a temporary separate recovery boundary. An exact
+reviewed inbound projection or its confirmed recovery establishes the
+acknowledged base; recheck target and owner readback before acknowledging.
+Outbound route capture derives the exact current work bundle and required
+transfers from existing local owners and acknowledged membership. Explicit
+single-gig intent capture maps its exact before/after values and live
+generation, rejects unrelated governed row/route divergence, and never
+infers creation or deletion from a whole local collection. A transfer-out
+requires the actual owner to reflect deselection and its timestamp.
+
+Offline capture performs no network write. Resume uses the same signed
+intent and receipt sequence as the route-only controller, persisting proof
+before dispatch and receipt before final readback. Verify exact committed
+revision, digest and expected canonical payload before clearing the
+pending item. Lost response repeats the identical request only; newer
+local work is reported and retained. Stale remote base or unknown later
+receipt remains review, not a blind overwrite. Inbound review cannot run
+over a pending outbound intent. No automatic mount or event hookup.
+
+Limits remain 1 MiB payload/operation and 3 MiB device queue state.
+Focused combined regression: 243/243 passed, including actual
+authenticated service + storage fixture, offline gig create, exact lost
+receipt retry, membership in/out with planning preservation, invalid
+transfer rejection, current record/backup preservation and existing
+address/route/workspace suites. Fixed an initial offline-entry check
+to reject before requesting online address mapping. No live acceptance.
+
+Still required before activation: existing UI route-clear and workbook-start
+selection semantics must be reconciled with explicit transfer capture;
+actual local write-owner notifications, portable timing, independent
+remote deletion projection with acknowledged provenance, conflict/review
+controls and superseded receipt/journal recovery, inter-tab writer
+discipline, configured runtime/asset mount and real-device validation.
+The unified runtime is an opt-in fixture-tested path, not the live
+configured runtime. No automatic conflict winner. Full exact-head suite
+and independent preservation check still required. Main/live unchanged.
+No provisioning, permission changes, merge or deployment authorized.

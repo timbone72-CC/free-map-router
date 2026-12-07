@@ -19,7 +19,7 @@
         check(equal(h,value),"LOCAL_WORK_HISTORY");
         return h;
     }
-    function createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,canProject,validIds,verifyTarget}={}){
+    function createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,canProject,validIds,verifyTarget,returnSnapshot=false}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
             Object.values(scope).every(v=>typeof v==="string"&&v.length>0)&&
             typeof store?.read==="function"&&typeof store?.replace==="function"&&typeof locks?.request==="function"&&
@@ -68,6 +68,7 @@
             // snapshot is not proof that a local occurrence should be deleted.
             // Deletion projection needs its own acknowledged before state.
             const byId=new Map(next.gigs.map(g=>[g.id,g]));
+            const plans=new Map(next.planning.map(p=>[p.kind+":"+p.workItemId,p]));
             for(const row of target.independentGigs??[]){
                 const incoming=row.gig,local=byId.get(incoming.id)??null;
                 check(!local||local.createdAt===incoming.createdAt&&local.stopId===incoming.stopId,"LOCAL_WORK_GIG_IDENTITY");
@@ -75,8 +76,18 @@
                     differences.push({kind:"independentGig",key:incoming.id,local,incoming});
                     byId.set(incoming.id,copy(incoming));
                 }
+                // A transferred independent gig carries its exact planning.
+                // Older independent rows without this field convey no intent
+                // to change an existing local planning record.
+                if(Object.hasOwn(row,"planning")){
+                    const key="gig:"+incoming.id,prior=plans.get(key)??null;
+                    if(!equal(prior,row.planning)){
+                        differences.push({kind:"independentPlanning",key,local:prior,incoming:row.planning});
+                        if(row.planning===null)plans.delete(key);else plans.set(key,copy(row.planning));
+                    }
+                }
             }
-            return {differences,after:{gigs:[...byId.values()],planning:next.planning,history:copy(target.history)}};
+            return {differences,after:{gigs:[...byId.values()],planning:[...plans.values()],history:copy(target.history)}};
         }
         async function inspect(target){return serial(async()=>{
             check(await store.read(key)===null,"LOCAL_WORK_PENDING");
@@ -122,9 +133,9 @@
             }
             check(equal(read(),j.after),"LOCAL_WORK_UNCONFIRMED");
             await store.replace(key,null);
-            return {pending:false,applied:true};
+            return {pending:false,applied:true,...(returnSnapshot?{snapshot:copy(j.after)}:{})};
         }
-        return Object.freeze({inspect,apply,recover:()=>serial(recoverInternal)});
+        return Object.freeze({inspect,apply,recover:()=>serial(recoverInternal),pending:()=>serial(async()=>await store.read(key)!==null)});
     }
     return Object.freeze({createProjection});
 });

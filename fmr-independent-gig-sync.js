@@ -1,8 +1,10 @@
 (function attach(root,factory){
     "use strict";
-    const api=factory(typeof module==="object"&&module.exports?require("./gig-contract.js"):root.FMRGigContract);
+    const node=typeof module==="object"&&module.exports;
+    const api=factory(node?require("./gig-contract.js"):root.FMRGigContract,
+        node?require("./work-item-planning.js"):root.FMRWorkItemPlanning);
     if(typeof module==="object"&&module.exports)module.exports=api;else root.FMRIndependentGigSync=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(contract){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(contract,planning){
     "use strict";
     // Pure per-occurrence CAS preparation. The future trusted owner must
     // supply the authoritative current gig/address/route snapshots and
@@ -16,8 +18,11 @@
     const id=v=>typeof v==="string"&&v.length>0&&v.length<=128&&/^[A-Za-z0-9_-]+$/.test(v)&&!Object.hasOwn(Object.prototype,v)&&v!=="prototype";
     const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v);
     function row(v){
-        check(exact(v,["gig","generation"])&&Number.isSafeInteger(v.generation)&&v.generation>0&&
+        check(exact(v,["gig","generation",...(Object.hasOwn(v??{},"planning")?["planning"]:[])])&&Number.isSafeInteger(v.generation)&&v.generation>0&&
             id(v.gig?.id)&&id(v.gig?.stopId)&&equal(contract.normalizeGig(v.gig),v.gig));
+        if(Object.hasOwn(v,"planning"))check(v.planning===null||
+            (v.planning.kind==="gig"&&v.planning.workItemId===v.gig.id&&
+                equal(planning.normalizePlanningRecord(v.planning),v.planning)),"GIG_SYNC_INVALID");
         return clone(v);
     }
     function list(v){
