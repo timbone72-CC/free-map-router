@@ -103,5 +103,39 @@
         window.addEventListener("pagehide",dispose,{once:true});
         return Object.freeze({controller,localCommitted:lifecycle.localCommitted,refresh:lifecycle.refresh,dispose});
     }
-    return Object.freeze({createTransport,createLifecycle,createRuntime});
+    // Explicit owner notifications, not a global route-history watcher.
+    // A configured unified mount must supply the scope/busy gates and
+    // install/dispose this object; this batch does not install it globally.
+    function createOwnerEvents({runtime,canRun,isConnected,isRoutePlanning,onState=()=>{}}={}){
+        if(typeof runtime?.captureRoute!=="function"||typeof runtime?.resumeOutbound!=="function"||
+            ![canRun,isConnected,isRoutePlanning,onState].every(f=>typeof f==="function"))
+            throw fail("ROUTE_RUNTIME_CONFIG");
+        let disposed=false,tail=Promise.resolve();
+        const actions=new Set(["workbook-start","clear-plan","complete-stop","google-optimize","google-insert","gig-membership"]);
+        const emit=value=>{if(!disposed)try{onState(value);}catch{}return value;};
+        function notify(event){
+            const e=clone(event);
+            if(disposed)return;
+            tail=tail.catch(()=>{}).then(async()=>{
+                if(disposed)return;
+                if(canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
+                try{
+                    if(e.kind==="planning"&&e.action==="save"){
+                        if(isRoutePlanning(e.workItemKind,e.workItemId)!==true)
+                            return emit({status:"review",code:"ROUTE_PLANNING_SCOPE_REVIEW"});
+                    }else if(e.kind!=="route"||!actions.has(e.action)){
+                        return emit({status:"review",code:"ROUTE_OWNER_REVIEW"});
+                    }
+                    const staged=await runtime.captureRoute();
+                    if(disposed||canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
+                    if(!staged.pending)return emit({status:"unchanged"});
+                    if(isConnected()!==true)return emit({status:"offline",pending:true});
+                    const result=await runtime.resumeOutbound();
+                    return emit(result.localChanged?{status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"}:{status:"synced",...result});
+                }catch(error){return emit({status:"paused",code:error?.code??"ROUTE_RUNTIME_UNCONFIRMED"});}
+            });
+        }
+        return Object.freeze({notify,flush:()=>tail,dispose:()=>{disposed=true;}});
+    }
+    return Object.freeze({createTransport,createLifecycle,createRuntime,createOwnerEvents});
 });

@@ -2119,6 +2119,7 @@ if (els.startNewRoute) {
             started.history,
             savedJobIds(),
         );
+        try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderAll();
@@ -2904,6 +2905,7 @@ function completeCurrentStopAndNavigate() {
         routeHistory,
         savedJobIds(),
     );
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"complete-stop"}); } catch { /* keep committed local work */ }
     routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
     renderRouteList();
     renderJobsList();
@@ -3058,6 +3060,7 @@ function clearEntireLocalRoutePlan() {
         currentProtectedRouteIds(persisted,[]).size)
         throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
     routeHistory=persisted;
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"clear-plan"}); } catch { /* keep committed local work */ }
     activeRouteSlot="google";
     routeIds=[];
     renderAll();
@@ -4340,6 +4343,28 @@ if (!globalThis.FMRGoogleRouteContract) {
 }
 
 globalThis.FMRRouteBridge = Object.freeze({
+    // Inactive portable timing context. Use the exact reviewed work
+    // bundle, not stale local planning, and never request GPS.
+    timingContextForDay(day,work) {
+        return {
+            dayContext: day.dayContext,
+            home: home ? {...home} : null,
+            stops: jobs.map(job=>({...job})),
+            homeByEnabled: globalThis.FMRWorkdayContext?.homeByRestrictionEnabled?.(document) === true,
+            avoidTolls: tollOptions().avoidTolls,
+            planning: work.planning.map(row=>({...row})),
+            isVerifiedInteriorWorkbookItem: ()=>false,
+        };
+    },
+    canProjectActiveRoute() {
+        return !routeProjectionBusy() && !homeDraftChanged();
+    },
+    isCurrentRoutePlanning(kind,workItemId) {
+        const api=globalThis.FMRRouteWorkSync;
+        if(typeof api?.refs!=="function")return false;
+        return [...api.refs(readRouteHistory(localStorage,savedJobIds())).values()]
+            .some(ref=>ref.kind===kind&&ref.workItemId===workItemId);
+    },
     registerRemainingReplanOptimizer(calculate) {
         calculateRemainingGoogle = calculate;
     },

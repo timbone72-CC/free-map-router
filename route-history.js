@@ -143,6 +143,8 @@
                 totalServiceDurationSeconds,
                 waitDurationSeconds,
                 visits: normalizedVisits,
+                ...(typeof value.syncObservation === "string" && /^[a-f0-9]{64}$/.test(value.syncObservation)
+                    ? {syncObservation:value.syncObservation} : {}),
             };
         }
 

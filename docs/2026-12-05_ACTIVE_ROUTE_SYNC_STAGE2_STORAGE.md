@@ -584,3 +584,62 @@ The unified runtime is an opt-in fixture-tested path, not the live
 configured runtime. No automatic conflict winner. Full exact-head suite
 and independent preservation check still required. Main/live unchanged.
 No provisioning, permission changes, merge or deployment authorized.
+
+## Stage 3G — portable timing and explicit UI owner connections
+
+Owner authorized next bulk development batch. Starting branch
+4012d4c69cba32e059ddc2cc73244e8cb6505111, main eec4c755.
+
+Keep the accepted Google schedule's local basis on the originating
+device. An optional optimization-time observation digest is derived
+from the prepared saved Home, destinations, service seconds, day time
+context and toll choice after the existing provider-response context
+check. Recheck the exact prepared context after computing the digest,
+before accepting the route. Both local normalization layers preserve
+the optional observation. No change to the local optimizer when the
+inactive timing module is not loaded. No automatically paid optimization,
+GPS-origin capture or field-start schedule transfer.
+
+Portable route capture validates the original local observation and
+current exact inputs, then translates the schedule visits and basis
+digest to canonical IDs. The shared record has a bounded timing array
+keyed by exact current Day IDs; no raw Home, pin coordinates, local
+basis key or local observation stored in that array. Server validates
+exact row shape, order and chronology; compatibility is not provider
+provenance. Destination projection reconstructs its local schedule and
+observation only if exact current inputs and incoming work planning
+match. Missing or stale observation, unsupported field-start route,
+or incompatible target pauses rather than silently removing timing.
+An older route update cannot omit an established timing field;
+explicit timing invalidation uses an empty array. Canonical retirement
+retains unchanged Day timing rows only. Unified capture and projection
+reuse the existing acknowledged record and local journal.
+
+The existing app bridge supplies copied saved timing context and
+projection busy gates; no new location request. Explicit completed
+workbook-start, entire-plan clear, Done/Navigate Next, Google Optimize,
+Google insertion, gig-membership and planning-save actions notify an
+optional owner coordinator. Notifications occur only after the owning
+write; missing or failing notification does not undo local work.
+The opt-in coordinator serializes supported action notifications,
+captures via the existing unified queue and drains only when connected.
+Independent planning outside the current route remains explicit review.
+No global listener, automatic mount, second queue, or capture of
+intermediate startup/restore writes. Other UI write paths, independent
+gig action integration, clear/start membership flag reconciliation,
+acknowledged independent deletion projection, unresolved/superseded
+receipt and journal recovery, inter-tab discipline, and configured
+runtime startup remain activation gates. Existing live field-start,
+backup, route and gig behavior is not replaced.
+
+Full local regression after installing existing locked dependencies
+in the isolated temporary checkout: 1335/1335 passed, zero skips or
+failures. No dependency version or lockfile changes. Initial focused
+test found observation dropped by the Day normalizer; fixed both
+normalization layers. Initial full run found optional notification
+helper was not available in isolated function fixtures and dependency
+modules were absent; corrected the owner calls and installed locked
+dependencies before the passing full run. Syntax checks passed.
+No live device acceptance, provisioning, infrastructure or permission
+changes, activation, merge or deployment. Final exact-head CI and
+independent preservation approval remain required before merge.

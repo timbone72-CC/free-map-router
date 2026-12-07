@@ -386,6 +386,8 @@
                 stopId: visit.stopId,
                 startTime: visit.startTime,
             })),
+            ...(typeof schedule.syncObservation==="string"&&/^[a-f0-9]{64}$/.test(schedule.syncObservation)
+                ? {syncObservation:schedule.syncObservation}:{}),
         };
     }
 
@@ -1142,6 +1144,18 @@
                     enforceHomeBy: currentEnforceHomeBy,
                 });
                 assertPreparedContextCurrent(prepared, currentPrepared);
+                let syncObservation=null;
+                if (prepared.snapshot.timing && result.response.schedule &&
+                    runtimeRoot.FMRRouteTimingSync?.observePrepared) {
+                    try {
+                        syncObservation=await runtimeRoot.FMRRouteTimingSync.observePrepared(
+                            prepared,result.response.orderedStopIds,runtimeRoot.crypto);
+                    } catch { /* local optimization remains available */ }
+                    assertPreparedContextCurrent(prepared,await prepareTimeAwareSnapshot(bridge,{
+                        root:runtimeRoot,enforceHomeBy:typeof workdayContext?.homeByRestrictionEnabled==="function"
+                            ? workdayContext.homeByRestrictionEnabled(document):true
+                    }));
+                }
 
                 bridge.applyGoogleRouteResult(result.request, result.response);
 
@@ -1158,7 +1172,7 @@
                     persistGoogleSchedule(
                         runtimeRoot.localStorage,
                         runtimeRoot.FMRRouteHistory,
-                        result.response.schedule,
+                        {...result.response.schedule,...(syncObservation?{syncObservation}:{})},
                         basisKey,
                         routeIds,
                     );
@@ -1168,6 +1182,8 @@
                     );
                 }
 
+                try { runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-optimize"}); }
+                catch { /* keep the accepted local result */ }
                 const metrics = formatMetrics(result.response);
                 setOptimizationStatus(
                     `Google road route applied to ${routeIds.length} stops.` +
@@ -1284,12 +1300,22 @@
                         Date.now() >= Date.parse(prepared.snapshot.timing.homeByTime)) {
                         throw new Error("Home By has passed. Nothing was inserted.");
                     }
+                    if(schedule && runtimeRoot.FMRRouteTimingSync?.observePrepared){
+                        try {
+                            const observation=await runtimeRoot.FMRRouteTimingSync.observePrepared(
+                                prepared,routeIds,runtimeRoot.crypto);
+                            schedule={...schedule,syncObservation:observation};
+                        } catch { /* preserve existing local schedule */ }
+                        assertPreparedContextCurrent(prepared,await prepareInsertion());
+                    }
                     bridge.applyGoogleInsertionResult({
                         expected,
                         request: result.request,
                         response: result.response,
                         schedule,
                     });
+                    try { runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
+                    catch { /* keep the accepted local result */ }
                     const metrics = formatMetrics(result.response);
                     setOptimizationStatus(
                         "New stop inserted. All previous stops kept their order." +

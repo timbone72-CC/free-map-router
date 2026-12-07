@@ -504,6 +504,8 @@
 
             persistManualGigs(nextGigs);
             changeGigRouteMembership(nextGig, nextIncluded);
+            try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"gig-membership"}); }
+            catch { /* keep local commit */ }
             renderManualGigsList();
             renderRouteList();
         } catch (error) {

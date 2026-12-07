@@ -45,3 +45,32 @@ test("lifecycle never auto-joins or captures on focus; offline owner commit is r
     f.ready(true);f.window.dispatchEvent(new Event("pagehide"));await l.localCommitted();
     assert.deepEqual(f.calls,["capture","resume"]);
 });
+
+test("explicit owner notifications stage only supported route actions and routed planning, never implicit writes",async()=>{
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    let online=false,ready=true;
+    const calls=[],states=[];
+    const owner=createOwnerEvents({runtime:{captureRoute:async()=>{calls.push("capture");return {pending:true};},
+        resumeOutbound:async()=>{calls.push("resume");return {pending:false};}},canRun:()=>ready,isConnected:()=>online,
+        isRoutePlanning:(kind,id)=>kind==="workbook"&&id==="WO-1",onState:s=>states.push(s)});
+    owner.notify({kind:"route",action:"google-optimize"});
+    await owner.flush();
+    assert.deepEqual(calls,["capture"]);
+    assert.deepEqual(states.at(-1),{status:"offline",pending:true});
+    online=true;
+    owner.notify({kind:"planning",action:"save",workItemKind:"gig",workItemId:"unrelated"});
+    owner.notify({kind:"route",action:"restore"});
+    await owner.flush();
+    assert.deepEqual(calls,["capture"]);
+    assert.equal(states.at(-2).code,"ROUTE_PLANNING_SCOPE_REVIEW");
+    assert.equal(states.at(-1).code,"ROUTE_OWNER_REVIEW");
+    owner.notify({kind:"planning",action:"save",workItemKind:"workbook",workItemId:"WO-1"});
+    await owner.flush();
+    assert.deepEqual(calls,["capture","capture","resume"]);
+    ready=false;
+    owner.notify({kind:"route",action:"complete-stop"});await owner.flush();
+    assert.equal(states.at(-1).code,"ROUTE_RUNTIME_NOT_READY");
+    owner.dispose();ready=true;
+    owner.notify({kind:"route",action:"clear-plan"});await owner.flush();
+    assert.deepEqual(calls,["capture","capture","resume"]);
+});

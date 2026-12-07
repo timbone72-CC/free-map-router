@@ -187,7 +187,10 @@
             );
         },
         save(kind, workItemId, draft, options = {}) {
-            return saveWorkItem(kind, workItemId, draft, options);
+            const result=saveWorkItem(kind, workItemId, draft, options);
+            try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"planning",action:"save",workItemKind:kind,workItemId}); }
+            catch { /* keep local commit */ }
+            return result;
         },
         projectRoute(routeSnapshot, options = {}) {
             refreshPlanningRecords();

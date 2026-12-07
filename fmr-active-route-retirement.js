@@ -7,6 +7,7 @@ const engine=require("./fmr-active-route-sync.js");
 const shared=require("./fmr-shared-sync.js");
 const routes=require("./route-history.js");
 const work=require("./fmr-route-work-sync.js");
+const portable=require("./fmr-portable-route-state.js");
 function planRetirement(record,address,now=Date.now()){
     engine.validateRecord(record);shared.validateRecord(address);
     const fail=()=>{throw new engine.RouteSyncError("ROUTE_SYNC_REFERENCE_CONFLICT");};
@@ -45,6 +46,7 @@ function planRetirement(record,address,now=Date.now()){
         }
     }
     const payload={history,generations,...(Object.hasOwn(record.payload,"work")?{work:work.retain(history,record.payload.work)}:{})};
+    portable.retain(record.payload,payload);
     engine.validatePayload(payload);
     return {payload,retired};
 }

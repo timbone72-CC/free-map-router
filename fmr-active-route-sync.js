@@ -10,6 +10,7 @@ const shared = require("./fmr-shared-sync.js");
 const work = require("./fmr-route-work-sync.js");
 const independent = require("./fmr-independent-gig-sync.js");
 const membership = require("./fmr-gig-membership.js");
+const portable = require("./fmr-portable-route-state.js");
 
 const MAX_BYTES = 1024 * 1024;
 const MAX_REFS = shared.LIMITS.stops;
@@ -59,7 +60,8 @@ const operationId = (v, base) => typeof v === "string" &&
 function validatePayload(payload) {
     jsonData(payload);
     exact(payload, ["history", "generations", ...(Object.hasOwn(payload,"work")?["work"]:[]),
-        ...(Object.hasOwn(payload,"independentGigs")?["independentGigs"]:[])]);
+        ...(Object.hasOwn(payload,"independentGigs")?["independentGigs"]:[]),
+        ...(Object.hasOwn(payload,"timing")?["timing"]:[])]);
     exact(payload.history, ["version", "activePlan", "pending"]);
     requireOk(payload.history.version === routes.ROUTE_HISTORY_VERSION);
     let normalized;
@@ -92,6 +94,7 @@ function validatePayload(payload) {
         const protectedIds=new Set([...work.refs(payload.history).values()].filter(r=>r.kind==="gig").map(r=>r.workItemId));
         requireOk(payload.independentGigs.every(r=>!protectedIds.has(r.gig.id)),"GIG_SYNC_ROUTE_REVIEW");
     }
+    if(Object.hasOwn(payload,"timing"))portable.validate(payload);
     return payload;
 }
 function validateRecord(record) {
@@ -211,6 +214,8 @@ function prepareRouteUpdate(record, operation, context) {
         }
     }
     validatePayload(payload);
+    requireOk(!Object.hasOwn(record.payload,"timing")||Object.hasOwn(payload,"timing"),
+        "ROUTE_SYNC_TIMING_REVIEW");
     // An older route-only client must not silently erase acknowledged
     // work metadata. Explicit clear in the new shape uses an empty bundle.
     requireOk(!Object.hasOwn(record.payload,"work")||Object.hasOwn(payload,"work"),"ROUTE_SYNC_WORK_REVIEW");

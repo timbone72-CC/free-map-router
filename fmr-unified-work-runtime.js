@@ -6,9 +6,10 @@
         node?require("./route-history.js"):root.FMRRouteHistory,
         node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync,
         node?require("./fmr-gig-membership.js"):root.FMRGigMembership,
-        node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync);
+        node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync,
+        node?require("./fmr-portable-route-state.js"):root.FMRPortableRouteState);
     if(node)module.exports=api;else root.FMRUnifiedWorkRuntime=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(device,local,routes,work,membership,independent){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(device,local,routes,work,membership,independent,portable){
     "use strict";
     // One opt-in device state/lock, shared with the inactive route-only
     // controller. Modes cannot coexist or silently migrate pending work.
@@ -24,7 +25,7 @@
     const semantic=(a,b)=>equal(stable(a),stable(b));
     const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length,MAX=1024*1024;
     function createUnifiedWorkRuntime({scope,addressController,transport,store,locks,crypto,routeStorage,gigOwner,planningOwner,
-        canProject,canUseLocal=null,isConnected=null}={}){
+        canProject,canUseLocal=null,isConnected=null,timingContextForDay=null}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
             typeof addressController?.withVerifiedRouteMapping==="function"&&typeof transport?.read==="function"&&
             typeof canProject==="function","UNIFIED_WORK_CONFIG");
@@ -66,7 +67,7 @@
             check(Object.hasOwn(record.payload,"work")||
                 record.payload.history.activePlan===null&&record.payload.history.pending===null,
                 "UNIFIED_WORK_LEGACY_REVIEW");
-            const target={...device.toLocalState(record.payload,mapping),base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
+            const target={...await portable.project(record.payload,mapping,timingContextForDay,crypto),base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
             return {target,base:copy(b),payload:copy(record.payload)};
         }
         async function state(){
@@ -146,7 +147,7 @@
             });
         }
         function canonicalRoute(current,m){
-            return device.toCanonicalWork(current.history,work.capture(current.history,current.gigs,current.planning),m);
+            return portable.capture(current.history,work.capture(current.history,current.gigs,current.planning),m,timingContextForDay,crypto);
         }
         function withoutIndependent(payload){const {independentGigs,...route}=payload;return route;}
         function localRow(current,m,row){
@@ -173,7 +174,8 @@
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
-                const current=snapshot(),payload=canonicalRoute(current,m);
+                const current=snapshot(),payload=await canonicalRoute(current,m);
+                if(Object.hasOwn(s.payload,"timing")&&!Object.hasOwn(payload,"timing"))payload.timing=[];
                 const transfers=membership.expectedTransfers(s.payload,payload).map(t=>{
                     if(t.direction!=="out")return t;
                     const local=current.gigs.find(g=>g.id===t.id);
@@ -195,7 +197,8 @@
             intent=copy(intent);
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
-                const current=snapshot(),route=canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
+                const current=snapshot(),route=await canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
+                if(Object.hasOwn(oldRoute,"timing")&&!Object.hasOwn(route,"timing"))route.timing=[];
                 // A legacy empty seed has no work field. No nonempty
                 // route/planning edit is acknowledged by an independent op.
                 const {work:routeWork,...routeOnly}=route;
