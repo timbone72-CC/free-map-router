@@ -3700,18 +3700,27 @@ async function syncWorkbookInboxFrom(
     if (driveInboxSyncPromise) return driveInboxSyncPromise;
 
     driveInboxSyncPromise = (async () => {
-        let inbox = parseAddressInbox(await loadInbox());
-        // A read-only inbox check must not hold the projection guard. Recover
-        // existing shared operations first; never stage workbook work against
-        // a blocked or unconfirmed shared baseline.
+        const rawInbox=await loadInbox();
+        let inbox = parseAddressInbox(rawInbox);
+        // Recover shared operations first. A known unrelated review may
+        // permit a strictly read-only, independently verified route stage.
+        let isolatedReview = false;
+        const review = () => {
+            if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                "Workbook route waiting for shared data review. Saved work kept.";
+            return "sync-review";
+        };
         if (sharedAddressController && inbox.addresses.length) {
             const preflight = await sharedAddressController.resume();
             const offline = globalThis.FMRRouteConnection?.isConnected?.() === false;
             if (!preflight || preflight.paused || preflight.status === "paused" ||
                 (!offline && (preflight.pending || preflight.count))) {
-                if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
-                    "Workbook route waiting for shared data review. Saved work kept.";
-                return "sync-review";
+                isolatedReview = !offline && ["FIELD_CONFLICT","SYNC_ROUTE_REVIEW"].includes(preflight?.code) &&
+                    typeof sharedAddressController.withVerifiedWorkbookReferences === "function" &&
+                    typeof routeProjectionBusyReason === "function" && !routeProjectionBusyReason() &&
+                    !(typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) &&
+                    !(typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count());
+                if (!isolatedReview) return review();
             }
         }
         const corrections = await loadPermanentAddressCorrections();
@@ -3765,6 +3774,96 @@ async function syncWorkbookInboxFrom(
 
         let expectedJobs = jobs;
         let imported = applyAddressInbox(expectedJobs, inbox);
+        if (isolatedReview) {
+            // Existing references can be staged read-only. A verified
+            // independent non-removal import may use the existing queue and
+            // receipt owner without resolving or discarding the rejected head.
+            const exactOrders=imported.routeIds.map(id=>imported.orderIdsByStopId[id]||[]);
+            const orderIds=exactOrders.flat();
+            if (inboxRelation !== "newer" ||
+                imported.routeIds.length === 0 || exactOrders.some(ids=>!ids.length) ||
+                new Set(orderIds).size!==orderIds.length) return review();
+            try {
+                // The ordinary backend refresh can pass an already loaded
+                // artifact. For this exceptional path, independently re-read
+                // the existing governed inbox; a cached/changed export is
+                // not sufficient evidence.
+                const connection=globalThis.FMRRouteConnection;
+                if(typeof connection?.request!=="function" ||
+                    JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                    return review();
+                const controller=sharedAddressController;
+                const rawRows=JSON.parse(rawInbox).addresses;
+                const evidenceIds=new Set();
+                if(allowDeletedReaddConfirmation){
+                    const stamp=v=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+                    for(const raw of rawRows){
+                        if(!Array.isArray(raw.orderIds)||!Array.isArray(raw.assignmentEvidence)||
+                            raw.assignmentEvidence.length!==raw.orderIds.length)continue;
+                        if(raw.assignmentEvidence.every((e,i)=>e&&e.orderId===raw.orderIds[i]&&
+                            stamp(e.importedAt)&&stamp(e.acceptedAt)&&Date.parse(e.importedAt)<=Date.parse(e.acceptedAt)&&
+                            Date.parse(e.acceptedAt)<=Date.parse(inbox.updatedAt)))
+                            for(const id of raw.orderIds)evidenceIds.add(id);
+                    }
+                }
+                const allowCurrentReadd=evidenceIds.size>0;
+                if(allowCurrentReadd&&typeof controller.readdWorkbookStop==="function"&&
+                    expectedJobs.every(s=>imported.stops.some(n=>n.id===s.id))){
+                    const originalIds=new Set(expectedJobs.map(s=>s.id));
+                    const returning=[];
+                    for(const stop of imported.stops){
+                        if(!originalIds.has(stop.id)&&await controller.wasDeleted(stop))returning.push(stop);
+                    }
+                    for(const stop of returning){
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox))||
+                            jobs!==expectedJobs||routeProjectionBusyReason()||
+                            (typeof pendingAddressDeletion!=="undefined"&&pendingAddressDeletion)||
+                            (typeof sharedCorrectionQueue!=="undefined"&&sharedCorrectionQueue?.count()))return review();
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,
+                            imported.orderIdsByStopId[stop.id],{independent:true}))return review();
+                        expectedJobs=jobs;
+                    }
+                    if(returning.length)imported=applyAddressInbox(expectedJobs,inbox);
+                }
+                const currentReaddIds=allowCurrentReadd?imported.routeIds.filter(id=>{
+                    const ids=imported.orderIdsByStopId[id]||[];
+                    return ids.length>0&&ids.every(orderId=>evidenceIds.has(orderId));
+                }):[];
+                const changed=JSON.stringify(imported.stops)!==JSON.stringify(expectedJobs);
+                const pending=typeof controller.inspect==="function"?await controller.inspect():[];
+                const needsWrite=changed||pending.length>1;
+                const commit=async verifiedStops=>{
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                            return review();
+                        if ((verifiedStops?JSON.stringify(jobs)!==JSON.stringify(verifiedStops):jobs!==expectedJobs) || routeProjectionBusyReason() ||
+                            (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) ||
+                            (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count()) ||
+                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt)!=="newer")
+                            return review();
+                        // Rebuild exact Order IDs against the acknowledged
+                        // local identities, including interrupted creates.
+                        const accepted=verifiedStops?applyAddressInbox(verifiedStops,inbox):imported;
+                        if(verifiedStops&&JSON.stringify(accepted.stops)!==JSON.stringify(verifiedStops))return review();
+                        const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
+                            localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
+                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null);
+                        if(staged.result!=="newer")return review();
+                        routeHistory=staged.history;
+                        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+                        // Pending availability only: do not render over a Home
+                        // draft or unrelated editor awaiting review.
+                        renderNewRouteAvailable();
+                        if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                            formatInboxImportStatus(inbox,accepted.importedCount)+" New Route Available. Existing routes kept; unrelated shared data still needs review.";
+                        return staged.result;
+                    };
+                if(needsWrite){
+                    if(typeof controller.withVerifiedWorkbookWrites!=="function")return review();
+                    return await controller.withVerifiedWorkbookWrites(expectedJobs,imported.stops,imported.routeIds,commit,{currentReaddIds});
+                }
+                return await controller.withVerifiedWorkbookReferences(expectedJobs,imported.routeIds,commit,{currentReaddIds});
+            } catch { return review(); }
+        }
         if (sharedAddressController) {
             const existingIds = new Set(expectedJobs.map(stop => stop.id));
             const proposedIds = new Set(imported.stops.map(stop => stop.id));
@@ -3788,23 +3887,46 @@ async function syncWorkbookInboxFrom(
                         return review("Previously deleted addresses require a new workbook export. Saved work kept.");
                     if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
                         return review("Returning deleted addresses need review. Connect and tap Check Workbook Route. Saved work kept.");
-                    if (!confirm("This new workbook route includes " + returning.length +
-                        " previously deleted address(es):\n\n" +
-                        returning.map(stop => stop.address).join("\n") +
+                    const controller=sharedAddressController;
+                    const connection=globalThis.FMRRouteConnection;
+                    const sameInbox=async()=>typeof connection?.request==="function"&&
+                        JSON.stringify(await connection.request("workbookInbox"))===JSON.stringify(JSON.parse(rawInbox));
+                    const fallback=[];
+                    const hasEvidence=JSON.parse(rawInbox).addresses.some(row=>Array.isArray(row.assignmentEvidence));
+                    for(const stop of returning){
+                        if(!hasEvidence||typeof controller.readdWorkbookStop!=="function"||
+                            !(imported.orderIdsByStopId[stop.id]||[]).length){
+                            fallback.push(stop);continue;
+                        }
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed. Check Workbook Route again.");
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,imported.orderIdsByStopId[stop.id])){
+                            fallback.push(stop);continue;
+                        }
+                        const result=await (controller.resumeAddresses?.()??controller.resume());
+                        if(!result||result.paused||result.status==="paused"||result.pending||result.count||
+                            !jobs.some(saved=>saved.addressKey===stop.addressKey))
+                            return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
+                    }
+                    if(fallback.length&&!confirm("This new workbook route includes "+fallback.length+
+                        " previously deleted address(es) without verified new-assignment evidence:\n\n"+
+                        fallback.map(stop=>stop.address).join("\n")+
                         "\n\nRestore these addresses to shared data and load the workbook route?"))
                         return review("Returning addresses were not restored. Saved work kept.");
-                    if (jobs !== expectedJobs)
-                        return review("Saved addresses changed during review. Check Workbook Route again.");
-                    // Re-add through the existing generation/receipt owner.
-                    // Keep the projection guard released until each receipt is applied.
-                    const controller = sharedAddressController;
-                    for (const stop of returning) {
+                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check Workbook Route again.");
+                    for(const stop of fallback){
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed during review. Check Workbook Route again.");
                         await controller.readdStop(stop);
-                        const result = await (controller.resumeAddresses?.() ?? controller.resume());
-                        if (!result || result.paused || result.status === "paused" || result.pending || result.count ||
-                            !jobs.some(saved => saved.addressKey === stop.addressKey))
+                        const result=await (controller.resumeAddresses?.()??controller.resume());
+                        if(!result||result.paused||result.status==="paused"||result.pending||result.count||
+                            !jobs.some(saved=>saved.addressKey===stop.addressKey))
                             return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
                     }
+                    if(!await sameInbox()||jobs!==expectedJobs)
+                        return review("Workbook export changed during import. Saved addresses kept; check Workbook Route again.");
                     // The receipt assigns a new local ID. Rebuild all exact
                     // workbook order/pay mappings against the acknowledged IDs.
                     expectedJobs = jobs;

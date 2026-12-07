@@ -104,9 +104,50 @@
                     "SYNC_DELETION_REVIEW");
             }
         }
-        function checkMappedGenerations(state,snapshot){
-            for(const v of Object.values(state.mapping))if(!state.snapshot.record.stops[v]&&snapshot.record.stops[v])
-                throw fail("SYNC_DELETION_REVIEW");
+        // A skipped generation is a deletion of the old local identity, not
+        // an edit or a remap of its route/work references. Only the normal
+        // projection owner may apply that verified retirement.
+        function verifyRetiredChain(before,after,serverId,firstGeneration,firstRevision,priorKeys,previousKeys=null){
+            const next=after.stops[serverId];
+            requireOk(next&&next.generation>firstGeneration&&next.generation-firstGeneration<=10000,
+                "SYNC_DELETION_REVIEW");
+            let lastRevision=firstRevision;
+            for(let generation=firstGeneration;generation<next.generation;generation++){
+                const tomb=after.tombstones[serverId+":"+generation];
+                requireOk(tomb&&tomb.id===serverId&&tomb.generation===generation&&
+                    tomb.deletedRevision>lastRevision&&
+                    (generation!==firstGeneration||priorKeys.every(k=>tomb.addressKeys.includes(k)))&&
+                    (!previousKeys||previousKeys.some(k=>tomb.addressKeys.includes(k))),
+                    "SYNC_DELETION_REVIEW");
+                lastRevision=tomb.deletedRevision;
+                previousKeys=tomb.addressKeys;
+            }
+            requireOk(FIELDS.every(f=>next[f].revision>lastRevision)&&
+                keys(next.identity.value).some(k=>previousKeys.includes(k)),"SYNC_DELETION_REVIEW");
+            // All older tombstones must remain immutable (also checked by
+            // checkProgress); never treat a different server ID as this one.
+            requireOk(Object.entries(before.tombstones).every(([k,t])=>
+                t.id!==serverId||equal(after.tombstones[k],t)),"SYNC_DELETION_REVIEW");
+            return true;
+        }
+        function checkMappedGenerations(state,snapshot,allowRetirement=false){
+            for(const [localId,v] of Object.entries(state.mapping)){
+                if(state.snapshot.record.stops[v]||!snapshot.record.stops[v])continue;
+                requireOk(allowRetirement,"SYNC_DELETION_REVIEW");
+                const before=state.snapshot.record,after=snapshot.record;
+                const prior=Object.values(before.tombstones).filter(t=>t.id===v)
+                    .sort((a,b)=>b.generation-a.generation)[0];
+                requireOk(prior&&equal(after.tombstones[v+":"+prior.generation],prior)&&
+                    Object.values(before.tombstones).some(t=>t.id===v&&
+                        keys(state.applied.stops[localId]).every(k=>t.addressKeys.includes(k))),
+                    "SYNC_DELETION_REVIEW");
+                const next=after.stops[v];
+                requireOk(next.generation>prior.generation,"SYNC_DELETION_REVIEW");
+                if(next.generation===prior.generation+1){
+                    requireOk(FIELDS.every(f=>next[f].revision>prior.deletedRevision)&&
+                        keys(next.identity.value).some(k=>prior.addressKeys.includes(k)),"SYNC_DELETION_REVIEW");
+                }else verifyRetiredChain(before,after,v,prior.generation+1,before.revision,[],prior.addressKeys);
+            }
         }
         async function persist(state){authorized();await store.replace(key,clone(state));}
         const assertUnique=(stops,stop,exclude)=>requireOk(!stops.some(s=>s.id!==exclude&&
@@ -190,6 +231,11 @@
             const state=await baseline();
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
             requireOk(snapshot.record.epoch===envelope.operation.epoch&&snapshot.record.revision>=receipt.revision,"SYNC_BASELINE_REQUIRED");
+            if(envelope.proof.workbook){
+                // The proof-bearing readd receipt installs only its new
+                // generation; never project unrelated pending edits.
+                return applyWorkbookReaddReceipt(state,snapshot,envelope,receipt);
+            }
             if(isRemoval(envelope.operation)){
                 const onlyConfirmedRemovals=hasRemovalOwner&&envelope.operation.changes.every(c=>c.kind==="delete");
                 if(onlyConfirmedRemovals)
@@ -232,6 +278,51 @@
             // Keep the acknowledged local values separate from the latest
             // server snapshot, which may include other devices' changes.
             await persist({version:3,snapshot,mapping,applied,journal:null});
+            return true;
+        }
+        function workbookReaddRow(envelope){
+            const change=envelope.operation.changes[0];
+            requireOk(envelope.proof.workbook&&envelope.operation.changes.length===1&&change.kind==="readd",
+                "SYNC_OPERATION_INVALID");
+            // This ID is durable in the original operation, and is not the
+            // retired local ID or the canonical server ID. Replays use it.
+            const row=contract.normalizeStop({id:"job_"+envelope.operation.operationId,...flatten(change)});
+            requireOk(row&&equal(groups(row),Object.fromEntries(FIELDS.map(f=>[f,change[f]]))),"SYNC_LOCAL_CONFLICT");
+            return row;
+        }
+        async function applyWorkbookReaddReceipt(state,snapshot,envelope,receipt){
+            const c=envelope.operation.changes[0],row=workbookReaddRow(envelope),remote=snapshot.record.stops[c.id];
+            checkProgress(state.snapshot,snapshot);checkMappedGenerations(state,snapshot);
+            requireOk(state.journal===null&&remote?.generation===c.generation+1&&
+                snapshot.record.tombstones[c.id+":"+c.generation]?.deletedRevision===c.deletedRevision&&
+                FIELDS.every(f=>remote[f].revision===receipt.revision&&equal(remote[f].value,c[f]))&&
+                (!findLocal(state,c.id)||findLocal(state,c.id)===row.id)&&
+                (!Object.hasOwn(state.mapping,row.id)||state.mapping[row.id]===c.id),
+                "SYNC_DELETION_REVIEW");
+            requireOk(!Object.values(snapshot.record.tombstones).some(t=>
+                (t.id!==c.id&&t.addressKeys.some(k=>keys(row).includes(k)))||
+                (t.id===c.id&&t.generation>c.generation))&&
+                Object.values(snapshot.record.stops).filter(s=>keys(s.identity.value).some(k=>keys(row).includes(k))).length===1,
+                "SYNC_DELETION_REVIEW");
+            const before=local.readStops(),current=before.find(s=>s.id===row.id);
+            assertUnique(before,row,row.id);
+            requireOk(!current||equal(current,row),"SYNC_LOCAL_CONFLICT");
+            requireOk(!Object.hasOwn(state.applied.stops,row.id)||equal(state.applied.stops[row.id],row),"SYNC_LOCAL_CONFLICT");
+            const mapping={...state.mapping,[row.id]:c.id},applied=clone(state.applied);
+            applied.stops[row.id]=row;
+            validateMappings(mapping,snapshot,true);checkDeletedMappings(mapping,snapshot,applied);
+            const projection={changedLocalIds:[row.id],homeChanged:false,preferenceChanged:false};
+            if(!current){
+                authorized();
+                requireOk(isConnected()&&local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
+                requireOk(local.writeStops([...before,row])===true,"SYNC_LOCAL_APPLY_REQUIRED");
+            }
+            // A crash between this local write and baseline persistence is
+            // recoverable via the durable receipt and deterministic ID.
+            const expected=current?before:[...before,row];
+            requireOk(equal(local.readStops(),expected),"SYNC_LOCAL_APPLY_REQUIRED");
+            await persist({version:3,snapshot,mapping,applied,journal:null});
+            if(typeof local.onProjection==="function")local.onProjection(projection);
             return true;
         }
         async function applyResolution(envelope,snapshot){
@@ -439,6 +530,251 @@
         // Verify only referenced route/gig identities against the current
         // authorized snapshot. Never project, dispatch, clear or rebase the
         // permanent-data queue during the exclusive route restore.
+        // Read-only inbox staging while an unrelated shared field conflict is
+        // awaiting review. No queue dispatch, baseline rewrite or new address.
+        // Hold the same controller lock through the synchronous route commit.
+        function verifiedLiveWorkbookGeneration(snapshot,sid,stop,{currentReaddIds=[]}={}){
+            const row=snapshot.record.stops[sid];
+            if(!row)return false;
+            const tombs=Object.values(snapshot.record.tombstones).filter(t=>t.id===sid||
+                t.addressKeys.some(k=>keys(stop).includes(k)));
+            if(row.generation===1)return tombs.length===0;
+            // A current, already mapped, unambiguously live generation is
+            // a reference, not resurrection. Never authorize an edit or
+            // a generation jump using this condition.
+            return currentReaddIds.includes(stop.id)&&tombs.length>0&&tombs.every(t=>t.id===sid&&t.generation<row.generation)&&
+                tombs.some(t=>t.generation===row.generation-1&&t.addressKeys.some(k=>keys(stop).includes(k)));
+        }
+        function withVerifiedWorkbookReferences(expectedStops,referencedIds,commit,{currentReaddIds=[]}={}){
+            const expected=clone(expectedStops),ids=clone(referencedIds);
+            return serial(async()=>{
+                const state=await baseline();
+                requireOk(isConnected()&&state.journal===null&&typeof commit==="function"&&
+                    Array.isArray(ids)&&ids.length>0&&ids.every(id)&&new Set(ids).size===ids.length,
+                    "SYNC_WORKBOOK_REVIEW");
+                const pending=await queue.inspect(),current=byId(local.readStops());
+                requireOk(equal(current,byId(expected)),"SYNC_LOCAL_CONFLICT");
+                const fresh=validateSnapshot(await request("sharedSync"),scope);
+                checkProgress(state.snapshot,fresh);
+                checkMappedGenerations(state,fresh);
+                requireOk(isConnected()&&equal(byId(local.readStops()),current),"SYNC_WORKBOOK_REVIEW");
+                for(const localId of ids){
+                    const stop=current[localId],sid=state.mapping[localId],prior=state.snapshot.record.stops[sid],
+                        next=fresh.record.stops[sid],applied=state.applied.stops[localId];
+                    requireOk(stop&&applied&&prior&&next&&prior.generation===next.generation&&
+                        verifiedLiveWorkbookGeneration(fresh,sid,stop,{currentReaddIds})&&
+                        ["identity","pin","source"].every(f=>equal(groups(stop)[f],groups(applied)[f])&&
+                            equal(groups(stop)[f],prior[f].value)&&equal(groups(stop)[f],next[f].value))&&
+                        Object.values(fresh.record.stops).filter(s=>keys(flatten(remoteGroups(s)))
+                            .some(k=>keys(stop).includes(k))).length===1&&
+                        !pending.some(e=>e.envelope.operation.changes.some(c=>c.id===sid||c.localId===localId||
+                            ((c.kind==="create"||c.kind==="readd")&&keys(c.identity).some(k=>keys(stop).includes(k))))),
+                        "SYNC_WORKBOOK_REVIEW");
+                }
+                authorized();
+                requireOk(isConnected()&&equal(byId(local.readStops()),current),"SYNC_WORKBOOK_REVIEW");
+                return commit();
+            });
+        }
+        function withVerifiedWorkbookWrites(expectedStops,proposedStops,referencedIds,commit,options={}){
+            return serial(()=>verifiedWorkbookWrites(expectedStops,proposedStops,referencedIds,commit,options));
+        }
+        async function verifiedWorkbookWrites(expectedStops,proposedStops,referencedIds,commit,{currentReaddIds=[]}={}){
+            const expected=clone(expectedStops),proposed=clone(proposedStops),ids=clone(referencedIds);
+            const state=await baseline(),pending=await queue.inspect(),current=byId(local.readStops());
+            // A prior durable create owns its local ID, including if
+            // interruption preceded the first local write. Match only
+            // its complete exact intent, never merely the address.
+            const retry=pending.length===2?pending[1]:null;
+            for(const c of retry?.envelope.operation.changes||[]){
+                if(c.kind!=="create"||current[c.localId]||proposed.some(s=>s.id===c.localId))continue;
+                const candidates=proposed.filter(s=>!current[s.id]&&ids.includes(s.id)&&
+                    equal(groups(s),Object.fromEntries(FIELDS.map(f=>[f,c[f]]))));
+                requireOk(candidates.length===1,"SYNC_PENDING_REVIEW");
+                const stop=candidates[0],index=ids.indexOf(stop.id);
+                stop.id=c.localId;ids[index]=c.localId;
+            }
+            const target=byId(proposed);
+            requireOk(isConnected()&&state.journal===null&&typeof commit==="function"&&
+                equal(current,byId(expected))&&Array.isArray(ids)&&ids.length>0&&ids.every(id)&&
+                new Set(ids).size===ids.length&&ids.every(k=>Object.hasOwn(target,k))&&
+                Object.keys(current).every(k=>Object.hasOwn(target,k))&&
+                Object.keys(target).every(k=>ids.includes(k)||equal(target[k],current[k]))&&
+                pending.length<=2,"SYNC_WORKBOOK_REVIEW");
+            const head=pending[0],tail=pending[1];
+            requireOk(!head||(head.intentApplied&&!head.receipt&&!head.resolution&&
+                head.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")),"SYNC_PENDING_REVIEW");
+            requireOk(!tail||(!tail.resolution&&tail.independentWorkbook===true&&tail.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")),
+                "SYNC_PENDING_REVIEW");
+            const fresh=validateSnapshot(await request("sharedSync"),scope);
+            checkProgress(state.snapshot,fresh);checkMappedGenerations(state,fresh);
+            const claimed=new Set(),built=[],matchedTail=new Set();
+            for(const stop of proposed){
+                requireOk(equal(contract.normalizeStop(stop),stop),"SYNC_OPERATION_INVALID");
+                for(const key of keys(stop)){requireOk(!claimed.has(key),"SYNC_DUPLICATE_REVIEW");claimed.add(key);}
+            }
+            function overlapsHead(localId,stop){
+                const sid=state.mapping[localId],stopKeys=new Set(keys(stop));
+                return Boolean(head?.envelope.operation.changes.some(c=>
+                    (c.kind==="edit"&&(c.id===sid||
+                        (c.fields.identity&&keys(c.fields.identity.value).some(k=>stopKeys.has(k)))||
+                        (fresh.record.stops[c.id]&&keys(fresh.record.stops[c.id].identity.value).some(k=>stopKeys.has(k)))))));
+            }
+            for(const localId of ids){
+                const stop=target[localId],old=current[localId],sid=state.mapping[localId],prior=state.snapshot.record.stops[sid],
+                    remote=fresh.record.stops[sid],applied=state.applied.stops[localId],stopKeys=keys(stop);
+                const currentReadd=Boolean(old&&prior&&remote&&prior.generation===remote.generation&&
+                    remote.generation>1&&equal(old,stop)&&verifiedLiveWorkbookGeneration(fresh,sid,stop,{currentReaddIds}));
+                requireOk(!overlapsHead(localId,stop)&&(currentReadd||!Object.values(fresh.record.tombstones).some(t=>t.id===sid||
+                    t.addressKeys.some(k=>stopKeys.includes(k)))),"SYNC_WORKBOOK_REVIEW");
+                const matches=Object.values(fresh.record.stops).filter(s=>keys(s.identity.value).some(k=>stopKeys.includes(k)));
+                const queued=tail?.envelope.operation.changes.find(c=>c.kind==="create"?c.localId===localId:c.id===sid);
+                if(queued){
+                    matchedTail.add(queued);
+                    // Recover the exact durable tail, never manufacture a
+                    // replacement request or discard an uncertain receipt.
+                    if(queued.kind==="create"){
+                        requireOk(equal(groups(stop),Object.fromEntries(FIELDS.map(f=>[f,queued[f]])))&&
+                            (!old||equal(old,stop))&&matches.length<=1&&
+                            (!matches.length||matches[0].generation===1&&equal(remoteGroups(matches[0]),groups(stop)))&&
+                            (!sid||matches[0]?.id===sid),"SYNC_WORKBOOK_REVIEW");
+                    }else{
+                        requireOk(old&&prior&&remote&&prior.generation===1&&remote.generation===1&&
+                            queued.generation===1&&matches.length===1&&matches[0].id===sid&&
+                            Object.entries(queued.fields).every(([f,d])=>equal(groups(stop)[f],d.value)&&
+                                (remote[f].revision===d.baseFieldRevision||equal(remote[f].value,d.value)))&&
+                            FIELDS.filter(f=>!Object.hasOwn(queued.fields,f)).every(f=>
+                                equal(groups(stop)[f],groups(old)[f])&&equal(groups(stop)[f],remote[f].value)),
+                            "SYNC_WORKBOOK_REVIEW");
+                    }
+                    continue;
+                }
+                if(old){
+                    requireOk(applied&&prior&&remote&&(currentReadd||prior.generation===1&&remote.generation===1)&&
+                        matches.length===1&&matches[0].id===sid&&
+                        ["identity","pin","source"].every(f=>equal(groups(old)[f],groups(applied)[f])&&
+                            equal(groups(old)[f],prior[f].value)&&equal(groups(old)[f],remote[f].value)),
+                        "SYNC_WORKBOOK_REVIEW");
+                }else requireOk(!sid&&!matches.length,"SYNC_WORKBOOK_REVIEW");
+                if(!equal(old??null,stop)){
+                    requireOk(!tail,"SYNC_PENDING_REVIEW");
+                    const change=buildStop(stop,old??null,state,pending,Object.values(current));
+                    requireOk(change&&(change.change.kind==="create"||
+                        Object.keys(change.change.fields).every(f=>prior[f].revision===remote[f].revision&&
+                            equal(prior[f].value,remote[f].value))),"SYNC_WORKBOOK_REVIEW");
+                    built.push(change);
+                }
+            }
+            requireOk(!tail||matchedTail.size===tail.envelope.operation.changes.length,"SYNC_PENDING_REVIEW");
+            requireOk(equal(byId(local.readStops()),current)&&equal(await queue.inspect(),pending)&&isConnected(),"SYNC_WORKBOOK_REVIEW");
+            authorized();
+            let operationId=tail?.envelope.operation.operationId;
+            if(built.length){
+                requireOk(built.length<=100,"SYNC_IMPORT_LIMIT");
+                const changed=ids.filter(k=>!equal(current[k]??null,target[k]));
+                requireOk(local.canProject({changedLocalIds:changed,homeChanged:false,preferenceChanged:false})===true,
+                    "SYNC_ROUTE_REVIEW");
+                const {record:r,proofs:p}=state.snapshot;
+                operationId=crypto.randomUUID();
+                await queue.enqueue({operation:{schemaVersion:1,epoch:r.epoch,operationId,baseRevision:r.revision,
+                    changes:built.map(x=>x.change)},proof:{root:p.root,changes:built.map(x=>x.proof)}},
+                    {independentWorkbook:Boolean(head)});
+            }
+            if(operationId){
+                if(head){
+                    const result=await queue.resumeIndependent(operationId,async(h,e)=>
+                        equal(h,head)&&e.envelope.operation.operationId===operationId&&
+                        e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")&&
+                        isConnected()&&canUseLocal()===true);
+                    requireOk(result.independentApplied===true,"SYNC_PENDING_REVIEW");
+                }else{
+                    const result=await queue.resume();
+                    requireOk(!result.pending&&!result.paused,"SYNC_PENDING_REVIEW");
+                }
+            }
+            // A confirmed receipt updates the existing baseline without
+            // pulling over the rejected head. Re-read exact references
+            // and all other pending entries before staging.
+            const after=await baseline(),remaining=await queue.inspect(),actual=byId(local.readStops());
+            const verified=validateSnapshot(await request("sharedSync"),scope);
+            checkProgress(after.snapshot,verified);checkMappedGenerations(after,verified);
+            requireOk(equal(remaining,head?[head]:[])&&equal(actual,target)&&isConnected()&&
+                ids.every(k=>{
+                    const sid=after.mapping[k],remote=verified.record.stops[sid],base=after.snapshot.record.stops[sid];
+                    return remote&&base&&remote.generation===base.generation&&
+                        verifiedLiveWorkbookGeneration(verified,sid,actual[k],{currentReaddIds})&&
+                        ["identity","pin","source"].every(f=>equal(groups(actual[k])[f],remote[f].value)&&
+                            equal(groups(actual[k])[f],base[f].value));
+                })&&equal(byId(local.readStops()),actual),"SYNC_WORKBOOK_REVIEW");
+            authorized();
+            return commit(Object.values(actual));
+        }
+        // Recovery depends on the exact durable tail, not on whichever
+        // workbook export is now current. Never stage a route from recovery.
+        // A proved readd may follow one disjoint, definitively rejected
+        // edit/private head. Never apply that head's shared projection here.
+        async function verifyIndependentReadd(head,entry){
+            const state=await baseline(),envelope=entry.envelope,c=envelope.operation.changes[0],row=workbookReaddRow(envelope);
+            requireOk(isConnected()&&state.journal===null&&head.intentApplied&&!head.receipt&&!head.resolution&&
+                head.envelope.operation.changes.every(x=>x.kind==="edit"||x.kind==="private")&&
+                envelope.operation.epoch===state.snapshot.record.epoch,"SYNC_PENDING_REVIEW");
+            const fresh=validateSnapshot(await request("sharedSync"),scope);
+            checkProgress(state.snapshot,fresh);checkMappedGenerations(state,fresh);
+            requireOk(fresh.record.tombstones[c.id+":"+c.generation]?.deletedRevision===c.deletedRevision&&
+                !Object.values(fresh.record.tombstones).some(t=>
+                    t.id===c.id?t.generation>c.generation:t.addressKeys.some(k=>keys(row).includes(k)))&&
+                !head.envelope.operation.changes.some(x=>x.kind==="edit"&&(x.id===c.id||
+                    (x.fields.identity&&keys(x.fields.identity.value).some(k=>keys(row).includes(k)))||
+                    (fresh.record.stops[x.id]&&keys(fresh.record.stops[x.id].identity.value).some(k=>keys(row).includes(k))))),
+                "SYNC_WORKBOOK_REVIEW");
+            const live=fresh.record.stops[c.id],mapped=findLocal(state,c.id),current=local.readStops(),existing=current.find(s=>s.id===row.id);
+            requireOk((!live||live.generation===c.generation+1&&FIELDS.every(f=>equal(live[f].value,c[f])))&&
+                (!mapped||mapped===row.id&&Boolean(entry.receipt))&&
+                (!existing||Boolean(entry.receipt)&&equal(existing,row))&&
+                !Object.values(fresh.record.stops).some(s=>s.id!==c.id&&keys(s.identity.value).some(k=>keys(row).includes(k))),
+                "SYNC_DELETION_REVIEW");
+            assertUnique(current,row,row.id);
+            requireOk(equal(local.readStops(),current)&&isConnected()&&
+                (existing||local.canProject({changedLocalIds:[row.id],homeChanged:false,preferenceChanged:false})===true),
+                "SYNC_ROUTE_REVIEW");
+            authorized();return true;
+        }
+        async function resumeIndependentReadd(head,entry){
+            return queue.resumeIndependent(entry.envelope.operation.operationId,async(h,e)=>
+                equal(h,head)&&equal(e.envelope,entry.envelope)&&await verifyIndependentReadd(h,e));
+        }
+        async function recoverIndependentWorkbookTail(){
+            const entries=await queue.inspect(),head=entries[0],tail=entries[1];
+            if(entries.length!==2||tail.independentWorkbook!==true||head.receipt||head.resolution)return false;
+            if(tail.envelope.proof.workbook){
+                const result=await resumeIndependentReadd(head,tail);
+                return result.independentApplied===true||result.independentRejected===true;
+            }
+            const state=await baseline(),before=local.readStops(),target=byId(before),ids=[];
+            requireOk(state.journal===null&&isConnected(),"SYNC_PENDING_REVIEW");
+            for(const change of tail.envelope.operation.changes){
+                if(change.kind==="create"){
+                    const expected=contract.normalizeStop({id:change.localId,...flatten(change)});
+                    requireOk(!target[change.localId]||equal(target[change.localId],expected),"SYNC_LOCAL_CONFLICT");
+                    target[change.localId]=expected;ids.push(change.localId);
+                }else{
+                    const localId=findLocal(state,change.id),old=target[localId],applied=state.applied.stops[localId];
+                    requireOk(old&&applied,"SYNC_MAPPING_REQUIRED");
+                    const values=groups(old);
+                    for(const [f,d] of Object.entries(change.fields)){
+                        requireOk(equal(values[f],d.value)||equal(values[f],groups(applied)[f]),"SYNC_LOCAL_CONFLICT");
+                        values[f]=d.value;
+                    }
+                    target[localId]=contract.normalizeStop({id:localId,...flatten(values)});ids.push(localId);
+                }
+            }
+            // Recheck local busy/protected-reference guard before retry.
+            const changed=ids.filter(k=>!equal(byId(before)[k]??null,target[k]));
+            if(changed.length)requireOk(local.canProject({changedLocalIds:changed,homeChanged:false,preferenceChanged:false})===true,
+                "SYNC_ROUTE_REVIEW");
+            await verifiedWorkbookWrites(before,Object.values(target),ids,()=>true);
+            return true;
+        }
         async function verifyRouteRestore(stops,home,referencedIds=stops.map(s=>s.id),provenance=null,reviewLegacy=null){
             return serial(async()=>{
                 const state=await baseline(),pending=await queue.inspect();
@@ -635,7 +971,39 @@
                 return {change,proof:{removal:state.snapshot.proofs.removals.readds[tomb.id+":"+tomb.generation]}};
             });
         }
-        function checkProgress(before,after){
+        async function readdWorkbookStop(stop,rawInbox,updatedAt,orderIds,{independent=false}={}){
+            stop=clone(stop);orderIds=clone(orderIds);
+            return serial(async()=>{
+                const state=await recoverProjection(),pending=await queue.inspect();
+                requireOk(isConnected()&&state.journal===null&&pending.length===(independent?1:0),"SYNC_PENDING_REVIEW");
+                const tomb=deletedMatch(state,stop);
+                requireOk(tomb,"SYNC_DELETION_REVIEW");
+                const change={kind:"readd",id:tomb.id,generation:tomb.generation,deletedRevision:tomb.deletedRevision,...groups(stop)};
+                checkRemoval(state,change);
+                const {record:r,proofs:p}=state.snapshot;
+                const digestBytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(canonical(JSON.parse(rawInbox)))));
+                const digest=Array.from(new Uint8Array(digestBytes),b=>b.toString(16).padStart(2,"0")).join("");
+                const envelope={operation:{schemaVersion:1,epoch:r.epoch,operationId:crypto.randomUUID(),baseRevision:r.revision,changes:[change]},
+                    proof:{root:p.root,changes:[{removal:p.removals.readds[tomb.id+":"+tomb.generation]}],
+                        workbook:{digest,updatedAt,orderIds}}};
+                if(independent)await verifyIndependentReadd(pending[0],{envelope,receipt:null});
+                const check=await request("sharedSync",{workbookCheck:envelope});
+                requireOk(exact(check,["eligible"])&&typeof check.eligible==="boolean","SYNC_WORKBOOK_REVIEW");
+                if(!check.eligible)return false;
+                authorized();requireOk(isConnected(),"SYNC_WORKBOOK_REVIEW");
+                if(independent){
+                    requireOk(equal(await queue.inspect(),pending),"SYNC_PENDING_REVIEW");
+                    await queue.enqueue(envelope,{independentWorkbook:true});
+                    const tail=(await queue.inspect())[1];
+                    const result=await resumeIndependentReadd(pending[0],tail);
+                    if(result.independentRejected===true)return false;
+                    requireOk(result.independentApplied===true,"SYNC_PENDING_REVIEW");
+                    return true;
+                }
+                await queue.enqueue(envelope);return true;
+            });
+        }
+        function checkProgress(before,after,allowRetirement=false){
             const a=before.record,b=after.record;
             requireOk(a.epoch===b.epoch&&b.revision>=a.revision,"SYNC_EPOCH_REVIEW");
             requireOk(b.revision!==a.revision||equal(a,b),"SYNC_SNAPSHOT_CONFLICT");
@@ -647,9 +1015,11 @@
                         keys(flatten(remoteGroups(old))).every(key=>tomb.addressKeys.includes(key)),"SYNC_DELETION_REVIEW");
                     continue;
                 }
-                // A delete followed by re-add before this device sees the
-                // deletion must be reviewed; never reuse its old local ID.
-                requireOk(next.generation===old.generation,"SYNC_DELETION_REVIEW");
+                if(next.generation!==old.generation){
+                    requireOk(allowRetirement,"SYNC_DELETION_REVIEW");
+                    verifyRetiredChain(a,b,k,old.generation,a.revision,keys(flatten(remoteGroups(old))));
+                    continue;
+                }
                 for(const f of FIELDS)requireOk(next[f].revision>=old[f].revision&&
                     (next[f].revision!==old[f].revision||equal(next[f].value,old[f].value)),"SYNC_SNAPSHOT_CONFLICT");
             }
@@ -722,8 +1092,18 @@
             // Progress and mapped-generation checks precede this helper.
             return Object.keys(state.mapping).filter(k=>{
                 const serverId=state.mapping[k];
-                if(Object.hasOwn(snapshot.record.stops,serverId))return false;
-                const old=state.snapshot.record.stops[serverId];
+                const old=state.snapshot.record.stops[serverId],next=snapshot.record.stops[serverId];
+                if(next&&old&&next.generation===old.generation)return false;
+                // A verified newer generation retires this local ID exactly
+                // like canonical absence. The subsequent normal projection
+                // allocates a fresh local ID, never inheriting old work.
+                if(next){
+                    requireOk(hasRemovalOwner,"SYNC_DELETION_REVIEW");
+                    if(old)verifyRetiredChain(state.snapshot.record,snapshot.record,serverId,
+                        old.generation,state.snapshot.record.revision,keys(flatten(remoteGroups(old))));
+                    else checkMappedGenerations(state,snapshot,true);
+                    return true;
+                }
                 const candidates=old?[snapshot.record.tombstones[serverId+":"+old.generation]]:
                     Object.values(snapshot.record.tombstones).filter(t=>t.id===serverId);
                 requireOk(candidates.some(t=>t&&t.id===serverId&&
@@ -752,14 +1132,15 @@
                 deletionsOnly&&hasRemovalOwner&&exact(j,["snapshot","mapping","target","deletionsOnly"]))&&
                 exact(j.target,["stops","home","homeByEnabled"])&&typeof j.target.homeByEnabled==="boolean","SYNC_PROJECTION_REVIEW");
             validateSnapshot(j.snapshot,scope);validateMappings(j.mapping,j.snapshot);
-            checkProgress(state.snapshot,j.snapshot);
-            checkMappedGenerations(state,j.snapshot);
+            checkProgress(state.snapshot,j.snapshot,hasRemovalOwner);
+            checkMappedGenerations(state,j.snapshot,hasRemovalOwner);
             const removed=confirmedRemovedIds(state,j.snapshot);
             if(deletionsOnly){
                 const expected=deletionTarget(state,removed);
                 requireOk(removed.length>0&&equal(j.mapping,expected.mapping)&&equal(j.target,expected.target),
                     "SYNC_PROJECTION_REVIEW");
-            }else requireOk(Object.keys(j.mapping).length===Object.keys(j.snapshot.record.stops).length&&
+            }else requireOk((!hasRemovalOwner||removed.length===0)&&
+                Object.keys(j.mapping).length===Object.keys(j.snapshot.record.stops).length&&
                 exact(j.target.stops,Object.keys(j.mapping))&&
                 Object.keys(state.mapping).every(k=>j.snapshot.record.stops[state.mapping[k]]
                     ? j.mapping[k]===state.mapping[k] : !Object.hasOwn(j.mapping,k))&&
@@ -818,8 +1199,8 @@
             return projectSnapshot(state,snapshot);
         }
         async function projectSnapshot(state,snapshot,{onlyConfirmedRemovals=false}={}){
-            authorized();checkProgress(state.snapshot,snapshot);
-            checkMappedGenerations(state,snapshot);
+            authorized();checkProgress(state.snapshot,snapshot,hasRemovalOwner);
+            checkMappedGenerations(state,snapshot,hasRemovalOwner);
             const current=local.readStops(),before=state.applied;
             requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home)&&
                 local.readPreference()===before.homeByEnabled,"SYNC_LOCAL_CONFLICT");
@@ -918,7 +1299,15 @@
                         if(pending)return {pending,paused:false};
                     }
                     await recoverProjection();
-                    if(!incomingOnly)result=await queue.resume();
+                    if(!incomingOnly){
+                        result=await queue.resume();
+                        if(result.code==="FIELD_CONFLICT"&&result.pending===2&&isConnected()&&
+                            await recoverIndependentWorkbookTail()){
+                            // The original conflict still exists; only the
+                            // independent durable tail has been acknowledged.
+                            return {pending:1,paused:true,code:"FIELD_CONFLICT"};
+                        }
+                    }
                     if(result.pending||result.paused||!isConnected())return result;
                     return {...result,...await pull()};
                 }catch(e){
@@ -928,7 +1317,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,verifyRestore,verifyRouteRestore,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

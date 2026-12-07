@@ -1885,8 +1885,9 @@
                 );
             }
             const timestamps = [
-                normalized.google?.sourceUpdatedAt,
-                normalized.basic?.sourceUpdatedAt,
+                ...(normalized.activePlan?.days || []).flatMap(day => [
+                    day.google?.sourceUpdatedAt, day.basic?.sourceUpdatedAt,
+                ]),
                 normalized.pending?.sourceUpdatedAt,
             ]
                 .filter(Boolean)
@@ -1945,6 +1946,29 @@
                 ),
                 result,
             };
+        }
+
+        // The verified read-only inbox path owns the pending slot only.
+        // Read the exact persisted plan, reject invalid references/corruption,
+        // and do not rebase or touch the active Day merely to stage an inbox.
+        function writeVerifiedPendingWorkbookRoute(storage,routeIds,sourceUpdatedAt,validIds,
+            orderIdsByStopId,workbookPayByStopId,planningDate=null) {
+            const raw=storage.getItem(STORAGE_KEY);
+            const parsed=raw!==null?JSON.parse(raw):null;
+            const current=normalizeRouteHistory(parsed);
+            const filtered=normalizeRouteHistory(current,validIds);
+            if((raw!==null&&JSON.stringify(parsed)!==JSON.stringify(canonicalStoredHistory(current)))||
+                JSON.stringify(filtered)!==JSON.stringify(current))
+                throw new Error("Saved route references need review. No workbook route staged.");
+            const staged=stageWorkbookRoute(current,routeIds,sourceUpdatedAt,validIds,
+                orderIdsByStopId,workbookPayByStopId,planningDate);
+            if(staged.result!=="newer")return {history:current,result:staged.result};
+            const target=attachCompatibility({activePlan:current.activePlan,pending:staged.history.pending});
+            const saved=writeRouteHistory(storage,target,validIds);
+            if(JSON.stringify(saved)!==JSON.stringify(target)||
+                JSON.stringify(readRouteHistory(storage))!==JSON.stringify(target))
+                throw new Error("Pending workbook route could not be verified.");
+            return {history:saved,result:"newer"};
         }
 
         function startPendingRoute(history, validIds = null, initialDayContext = null) {
@@ -2421,6 +2445,7 @@
             setGigRouteMembership,
             setRouteOptimizationStatus,
             stageWorkbookRoute,
+            writeVerifiedPendingWorkbookRoute,
             startPendingRoute,
             summarizeRouteExpectedPay,
             validateDayContext,

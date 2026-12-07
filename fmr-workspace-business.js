@@ -219,7 +219,7 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
             sharedSync = createSharedSyncService({ workspaceId, subject: env.FMR_WORKSPACE_SHARED_SYNC_OWNER_SUBJECT,
                 folderId, fileId: env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID, existingFileIds: pins,
                 key: env.FMR_WORKSPACE_SHARED_SYNC_KEY, workspaceStore, grant, fetchImpl, request, clock,
-                store:syncGuard.store,protectedCheck:syncGuard.protectedCheck });
+                store:syncGuard.store,protectedCheck:syncGuard.protectedCheck,workbookEnabled:on("FMR_AUTH_WORKBOOK_INBOX") });
         }
     }
     if (!Object.keys(operations).length && !sharedSync) throw Error("At least one explicitly configured business operation required.");
