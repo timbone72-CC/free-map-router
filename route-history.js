@@ -1334,24 +1334,26 @@
             return normalized;
         }
 
-        // Pin changes affect derived route facts, not work or route identity.
-        // Save the invalidation before publishing the changed coordinates.
-        // Replaying the same journal is harmless once those facts are cleared.
-        function invalidateStopPinTiming(storage, stopIds) {
+        // Invalidate only derived route facts before publishing changed inputs.
+        // Home is the common destination for every Day/slot; the general
+        // Home By constraint affects Google only, not Basic ordering.
+        function invalidateSharedTiming(storage, { stopIds=[], homeChanged=false, preferenceChanged=false }={}) {
             const ids = new Set(stopIds);
             const raw = storage.getItem(STORAGE_KEY);
             const current = normalizeRouteHistory(raw ? JSON.parse(raw) : null);
-            if (!current.activePlan || !ids.size) return current;
+            if (!current.activePlan || (!ids.size && !homeChanged && !preferenceChanged)) return current;
             const plan = current.activePlan;
             const now = nextTimestamp();
-            const invalidate = snapshot => {
-                if (!snapshot?.routeIds.some(id => ids.has(id)) ||
+            const invalidate = (snapshot, slot) => {
+                if (!snapshot?.routeIds.length ||
+                    !(homeChanged || (preferenceChanged && slot === "google") ||
+                        snapshot.routeIds.some(id => ids.has(id))) ||
                     (snapshot.optimizationStatus === "not_optimized" && !snapshot.schedule)) return snapshot;
                 return { ...snapshot, optimizationStatus: "not_optimized", schedule: null };
             };
             let changed = false;
             const days = plan.days.map(day => {
-                const google = invalidate(day.google), basic = invalidate(day.basic);
+                const google = invalidate(day.google, "google"), basic = invalidate(day.basic, "basic");
                 if (google === day.google && basic === day.basic) return day;
                 changed = true;
                 return { ...day, google, basic, revision: day.revision + 1, updatedAt: now };
@@ -1368,8 +1370,12 @@
             const saved = writeRouteHistory(storage, next);
             if (JSON.stringify(saved.activePlan) !== JSON.stringify(next.activePlan) ||
                 JSON.stringify(readRouteHistory(storage)) !== JSON.stringify(saved))
-                throw new Error("Route timing invalidation could not be verified. Pin not saved.");
+                throw new Error("Route timing invalidation could not be verified. Shared change not saved.");
             return saved;
+        }
+
+        function invalidateStopPinTiming(storage, stopIds) {
+            return invalidateSharedTiming(storage, { stopIds });
         }
 
         function writeDayContext(storage, dayContext, validIds = null) {
@@ -2397,6 +2403,7 @@
             commitRemainingReplan,
             initializeEmptyRouteVersion,
             invalidateStopPinTiming,
+            invalidateSharedTiming,
             prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,

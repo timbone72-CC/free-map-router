@@ -2987,6 +2987,13 @@ function routeProjectionBusyReason() {
     return null;
 }
 function routeProjectionBusy() { return Boolean(routeProjectionBusyReason()); }
+function homeDraftChanged() {
+    return Boolean(els.homeAddress &&
+        (els.homeAddress.value !== (home?.address || "") ||
+        homeDraftLatitude !== (home?.latitude ?? null) ||
+        homeDraftLongitude !== (home?.longitude ?? null) ||
+        homeDraftPinStatus !== (home?.pinStatus || "unverified")));
+}
 function currentProtectedRouteIds(history, activeIds=routeIds) {
     const protectedIds = new Set(activeIds);
     for (const snapshot of [history.google, history.basic, history.pending]) {
@@ -3128,30 +3135,48 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         readHome: () => readHome(localStorage),
         writeStops(next) {
             // Shared local intents and incoming journal projection use this
-            // same owner. Clear only stale derived facts before the pin write.
+            // same owner. Clear stale derived facts before any changed
+            // route location is persisted, including a corrected address.
             const previous = new Map(readStops(localStorage).stops.map(s => [s.id,s]));
-            const changedPins = next.filter(s => {
+            const changedLocations = next.filter(s => {
                 const old = previous.get(s.id);
-                return old && ["latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
+                return old && ["address","latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
             }).map(s => s.id);
-            if (changedPins.length) {
-                routeHistory = globalThis.FMRRouteHistory.invalidateStopPinTiming(localStorage, changedPins);
+            if (changedLocations.length) {
+                routeHistory = globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage, {stopIds:changedLocations});
             }
             jobs = writeStops(localStorage, next);
             return true;
         },
         writeHome(next) {
+            const previous=readHome(localStorage);
+            if (["address","latitude","longitude","pinStatus","placeId"].some(k=>previous?.[k]!==next?.[k])) {
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{homeChanged:true});
+            }
             home = writeHome(localStorage, next);
+            if (JSON.stringify(readHome(localStorage))!==JSON.stringify(home))
+                throw Error("Shared Home could not be verified.");
+            // Keep the accepted draft aligned even if a later journal write
+            // fails and recovery must revisit the remaining fields.
+            renderHome();
+            renderRouteList();
             return true;
         },
         readPreference() {
             return globalThis.FMRWorkdayContext.readHomeByPreference(localStorage);
         },
         writePreference(value) {
-            globalThis.FMRWorkdayContext.writeHomeByPreference(localStorage, value);
+            if (typeof value!=="boolean") throw Error("Invalid Home By preference.");
+            const workday=globalThis.FMRWorkdayContext;
+            if (workday.readHomeByPreference(localStorage)!==value) {
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{preferenceChanged:true});
+            }
+            workday.writeHomeByPreference(localStorage, value);
+            workday.refreshHomeByPreference(document, localStorage);
+            renderRouteList();
             return true;
         },
-        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[] }) {
+        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[], verifiedHomeChange=false, verifiedPreferenceChange=false }) {
             // Keep navigation targets and all saved plan-day references
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
@@ -3175,8 +3200,9 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             // Missing classification retains the existing conservative guard.
             const displayOnly=new Set(metadataOnlyIds);
             const pinOnly=new Set(verifiedPinOnlyIds);
-            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id)&&!pinOnly.has(id));
-            const routeBlocked=affected.length || ((homeChanged || preferenceChanged) && protectedIds.size);
+            const correctionOnly=new Set(verifiedCorrectionIds);
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id)&&!pinOnly.has(id)&&!correctionOnly.has(id));
+            const routeBlocked=affected.length || (((homeChanged&&!verifiedHomeChange) || (preferenceChanged&&!verifiedPreferenceChange)) && protectedIds.size);
             if (routeBlocked) {
                 const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
                 sharedProjectionBlock={
@@ -3186,11 +3212,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                 };
                 return false;
             }
-            if (homeChanged && els.homeAddress &&
-                (els.homeAddress.value !== (home?.address || "") ||
-                homeDraftLatitude !== (home?.latitude ?? null) ||
-                homeDraftLongitude !== (home?.longitude ?? null) ||
-                homeDraftPinStatus !== (home?.pinStatus || "unverified"))) {
+            if (homeChanged && homeDraftChanged()) {
                 sharedProjectionBlock={reason:"Finish the Home address edit before synchronizing.",addresses:[],canClearPlan:false};
                 return false;
             }
@@ -3202,22 +3224,23 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             const gigs = readGigs(localStorage);
             return !gigs.some(gig => gig.stopId === stop.id);
         },
-        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], verifiedPinOnlyIds=[] }) {
+        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[] }) {
             if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);
             // Also refresh in-memory state after recovery of an already
             // committed local write; no route/history writes here.
             if (homeChanged) {
+                const draftChanged=homeDraftChanged();
                 home = readHome(localStorage);
-                renderHome();
+                if (!draftChanged) renderHome();
             }
             if (changedLocalIds.length) {
                 jobs = readStops(localStorage).stops;
                 globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
                 renderJobsList();
-                if(confirmedRemovedIds.length||verifiedPinOnlyIds.length){
-                    renderRouteList();renderRouteChoice();renderNewRouteAvailable();
-                }
                 refreshAddressSuggestions();
+            }
+            if(homeChanged||preferenceChanged||confirmedRemovedIds.length||verifiedPinOnlyIds.length||verifiedCorrectionIds.length){
+                renderRouteList();renderRouteChoice();renderNewRouteAvailable();
             }
         },
     }),

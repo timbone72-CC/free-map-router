@@ -342,3 +342,30 @@ test("pin timing invalidation targets affected slots and days, preserving exact 
     api.invalidateStopPinTiming(storage,["a","unrelated"]);
     assert.equal(storage.getItem(api.STORAGE_KEY),saved);
 });
+
+test("shared Home and Home By changes invalidate only relevant derived facts across Days",()=>{
+    const api=require("../route-history.js"),storage=memoryStorage(),time="2026-12-06T14:00:00Z";
+    const day=(dayId,stopId,date)=>({dayId,revision:1,updatedAt:time,
+        dayContext:{routeDate:date,departureTime:"08:00",preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"},
+        google:{routeIds:[stopId],optimizationStatus:"google_optimized"},basic:{routeIds:[stopId],optimizationStatus:"basic_optimized"}});
+    const before=api.writeRouteHistory(storage,api.normalizeRouteHistory({version:7,activePlan:{planId:"home-plan",revision:1,updatedAt:time,
+        activeDayId:"d1",workItems:[],standaloneStops:[{stopId:"a",assignedDate:"2026-12-06"},{stopId:"b",assignedDate:"2026-12-07"}],
+        days:[day("d1","a","2026-12-06"),day("d2","b","2026-12-07")]},pending:{routeIds:["pending"],sourceUpdatedAt:time}}));
+    const preference=api.invalidateSharedTiming(storage,{preferenceChanged:true});
+    for(const [i,d] of preference.activePlan.days.entries()){
+        assert.equal(d.google.optimizationStatus,"not_optimized");
+        assert.deepEqual(d.basic,before.activePlan.days[i].basic);
+        assert.deepEqual(d.dayContext,before.activePlan.days[i].dayContext);
+        assert.deepEqual(d.google.routeIds,before.activePlan.days[i].google.routeIds);
+    }
+    const home=api.invalidateSharedTiming(storage,{homeChanged:true});
+    for(const [i,d] of home.activePlan.days.entries()){
+        assert.equal(d.basic.optimizationStatus,"not_optimized");assert.equal(d.google.optimizationStatus,"not_optimized");
+        assert.deepEqual(d.basic.routeIds,before.activePlan.days[i].basic.routeIds);
+        assert.deepEqual(d.dayContext,before.activePlan.days[i].dayContext);
+    }
+    assert.deepEqual(home.activePlan.standaloneStops,before.activePlan.standaloneStops);
+    assert.deepEqual(home.pending,before.pending);
+    const raw=storage.getItem(api.STORAGE_KEY);api.invalidateSharedTiming(storage,{homeChanged:true,preferenceChanged:true});
+    assert.equal(storage.getItem(api.STORAGE_KEY),raw);
+});
