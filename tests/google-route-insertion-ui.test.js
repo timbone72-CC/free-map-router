@@ -212,7 +212,25 @@ test("the existing Google optimize action is separate and the new saved-stop con
     assert.match(html, /id="googleOptimizeRoute"/);
     assert.match(html, /id="googleInsertStopChoice"/);
     assert.match(html, /id="googleInsertStop"/);
-    assert.ok(html.indexOf('id="googleInsertStopChoice"') < html.indexOf('id="routeOptimizeFeedback"'));
+    const driving = html.indexOf('<section class="plannerActionSection"');
+    const panelStart = html.indexOf('<details id="manualRouteInsertion">', driving);
+    const panelEnd = html.indexOf("</details>", panelStart);
+    const drivingEnd = html.indexOf("</section>", driving);
+    assert.ok(driving >= 0 && driving < panelStart && panelStart < panelEnd && panelEnd < drivingEnd);
+    const panel = html.slice(panelStart, panelEnd);
+    assert.match(panel, /Add Job to Current Route/);
+    assert.match(panel, /Select Google Route above/);
+    assert.match(panel, /Continue or Cancel/);
+    assert.match(panel, /Addresses → Add \/ Edit/);
+    assert.match(panel, /Manual Gigs and Include in Route/);
+    for (const id of ["googleInsertStopSearch", "googleInsertStopCity", "googleInsertStopCounty", "googleInsertStopChoice", "googleInsertStop"]) {
+        assert.match(panel, new RegExp('id="' + id + '"'));
+        assert.equal(html.split('id="' + id + '"').length - 1, 1);
+    }
+    assert.match(panel, /id="googleInsertStop"[^>]*disabled/);
+    assert.ok(html.indexOf('id="routeStatus"', panelEnd) < drivingEnd);
+    assert.ok(html.indexOf('id="googleOptimizeRoute"') < driving);
+    assert.ok(html.indexOf('id="routeOptimizeFeedback"') < driving);
     assert.match(app, /function googleInsertionContext\(newStopId, fieldOrigin = null\)/);
     assert.match(app, /commitGoogleInsertion\(/);
     assert.match(app, /function renderGoogleInsertionChoices\(/);
