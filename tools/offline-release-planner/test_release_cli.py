@@ -44,7 +44,12 @@ class Inputs(FakeCloud):
         if '/check-runs?' in path:
             return dict(total_count=1, check_runs=[deepcopy(checks['verify_check'])])
         if '/status?' in path:
-            return dict(total_count=1, sha=pr['head_sha'], statuses=deepcopy(checks['statuses']))
+            rows = [dict(s, id=60939658450) for s in deepcopy(checks['statuses'])]
+            for row in rows:
+                del row['creator']
+            return dict(total_count=len(rows), sha=pr['head_sha'], statuses=rows)
+        if '/statuses?' in path:
+            return [dict(s, id=60939658450) for s in deepcopy(checks['statuses'])]
         if path == 'compare/'+COMMIT+'...main':
             return dict(status='ahead', merge_base_commit=dict(sha=COMMIT))
         raise AssertionError(path)
@@ -120,3 +125,20 @@ class CliTests(unittest.TestCase):
             p[key]['enabled'] = not p[key]['enabled']
             with self.assertRaises(ValueError):
                 verify_protection(p)
+
+    def test_current_status_requires_matching_detailed_publisher(self):
+        cloud = Inputs()
+        def gh(path):
+            r = cloud.gh(path)
+            if '/statuses?' in path:
+                r[0]['id'] += 1
+            return r
+        with self.assertRaisesRegex(ValueError, 'status identity missing'):
+            fresh_identity(299, cloud.scope['buildId'], cloud.read, gh)
+
+    def test_detailed_status_publisher_cannot_be_substituted(self):
+        cloud = Inputs()
+        cloud.i['checks']['statuses'][0]['creator']['id'] = 1
+        with self.assertRaisesRegex(ValueError, 'Wrong preservation publisher'):
+            self.invoke(cloud)
+        self.assertEqual(cloud.writes, [])
