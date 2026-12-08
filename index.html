@@ -663,8 +663,12 @@
                 </div>
                 <details id="manualRouteInsertion">
                     <summary class="btn" style="box-sizing:border-box;">Add Job to Current Route</summary>
-                    <p class="tiny">1. Select Google Route above. 2. Search for and choose a saved address. 3. Tap Optimize New Stop Only, review the placement, then Continue or Cancel.</p>
-                    <p class="tiny muted">New address? Save it under Addresses → Add / Edit, then return here. This inserts an address-only stop. For paid work, use Addresses → Manual Gigs and Include in Route. Already routed or assigned addresses may not be eligible here.</p>
+                    <p class="tiny">1. Select Google Route above. 2. Enter a new address or choose a saved address below. 3. Tap Optimize New Stop Only, review the placement, then Continue or Cancel.</p>
+                    <div class="btnRow">
+                        <button id="manualRouteNewAddress" type="button" class="btn">Enter New Address</button>
+                    </div>
+                    <p class="tiny muted">This inserts an address-only stop. For paid work, use Addresses → Manual Gigs and Include in Route. Already routed or assigned addresses may not be eligible here.</p>
+                    <p id="manualRouteInsertionStatus" class="tiny" role="status" aria-live="polite"></p>
                 <div class="btnRow" aria-label="Search insertable saved addresses">
                     <label for="googleInsertStopSearch" class="tiny">Search saved addresses</label>
                     <input
@@ -808,6 +812,13 @@
                     <button id="googleInsertionUseGps" type="button" class="btn btnSmall">Use GPS</button>
                     <button id="googleInsertionOriginCancel" type="button" class="btn btnSmall">Cancel</button>
                 </div>
+            </dialog>
+
+            <dialog id="manualRouteAddressDialog" class="panel" aria-labelledby="manualRouteAddressTitle" style="max-width: min(480px, 90vw); max-height: 85vh; overflow: auto; border-radius: 12px;">
+                <h3 id="manualRouteAddressTitle">Enter New Address</h3>
+                <p class="tiny muted">Save the address, then review where to add it. Saving alone does not change your route.</p>
+                <div id="manualRouteAddressFormHost"></div>
+                <button id="manualRouteAddressCancel" type="button" class="btn">Cancel</button>
             </dialog>
 
             <dialog id="googleInsertionPreviewDialog" class="panel" aria-labelledby="googleInsertionPreviewTitle" aria-describedby="googleInsertionPreviewBacktrack" style="max-width: min(480px, 90vw); border-radius: 12px;">
@@ -984,7 +995,7 @@
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
         <script src="remaining-replan.js?v=1.5.0"></script>
-        <script src="app.js?v=3.36.27"></script>
+        <script src="app.js?v=3.36.28"></script>
         <script src="google-route-browser.js?v=1.13.2"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
