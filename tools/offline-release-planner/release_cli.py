@@ -57,8 +57,23 @@ def fresh_identity(pr_number, build_id, read, gh=github_read):
     require(statuses['sha'] == head, 'Wrong status target')
     verify = [x for x in checks if x['name'] == 'verify']
     require(len(verify) == 1, 'Ambiguous CI check')
+    # The combined status API omits creator. Match its current status IDs
+    # to the detailed commit-status records, which include publisher identity.
+    current = bounded_rows(statuses, 'statuses')
+    detailed = gh(f'commits/{head}/statuses?per_page=100')
+    require(isinstance(detailed, list) and len(detailed) < 100,
+            'Incomplete detailed status result')
+    selected = []
+    for entry in current:
+        matches = [s for s in detailed if s['id'] == entry['id']]
+        require(len(matches) == 1, 'Current status identity missing or ambiguous')
+        match = matches[0]
+        require(all(match[k] == entry[k] for k in
+                    ('context', 'state', 'created_at', 'updated_at')),
+                'Current and detailed status disagree')
+        selected.append(match)
     evidence = dict(repository=REPO, queriedHead=head, workflow_runs=runs,
-                    statuses=bounded_rows(statuses, 'statuses'), verify_check=verify[0])
+                    statuses=selected, verify_check=verify[0])
     raw_build = read(['builds', 'describe', build_id])
     require(raw_build['id'] == build_id, 'Wrong build ID')
     build = dict(id=raw_build['id'], project=raw_build['projectId'], status=raw_build['status'],
