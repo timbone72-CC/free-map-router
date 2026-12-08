@@ -81,7 +81,11 @@ def plan(e):
     require(new not in (prod, old) and new not in before['revisions'], 'Candidate revision already exists')
     approved = config_hash(e['approvedConfiguration'])
     require(config_hash(before['serviceConfiguration']) == approved, 'Current service template differs from approved configuration')
-    prior = revision(before, old, fingerprint=approved, health=True)
+    # Service and revision specs differ. A verified adapter may supply a
+    # separate approved-template revision baseline; legacy fixtures use the
+    # service configuration for both. Neither baseline authenticates itself.
+    prior_configuration = config_hash(e.get('approvedRevisionConfiguration', e['approvedConfiguration']))
+    prior = revision(before, old, fingerprint=prior_configuration, health=True)
     production = revision(before, prod)
     production_image = production['image']
     production_config = config_hash(production['configuration'])
@@ -89,7 +93,7 @@ def plan(e):
         require(traffic(s) == (prod, expected_tag), 'Production traffic or candidate tag changed unexpectedly')
         require(config_hash(s['serviceConfiguration']) == approved, 'Service configuration drift')
         revision(s, prod, production_image, production_config)
-        revision(s, old, prior['image'], approved)
+        revision(s, old, prior['image'], prior_configuration)
     actions = [{'action':'create_named_revision_without_traffic', 'revision':new,'image':image}, {'action':'verify_named_revision_ready_image_configuration','revision':new}, {'action':'move_candidate_tag_only','tag':TAG,'from':old,'to':new}, {'action':'verify_exact_candidate_health_and_unchanged_production','revision':new}]
     rollback = [{'action':'verify_previous_candidate_and_unchanged_production','revision':old,'image':prior['image']}, {'action':'restore_candidate_tag_only','tag':TAG,'from':new,'to':old}, {'action':'verify_previous_candidate_health_and_unchanged_production','revision':old}]
     phase = e.get('phase','preflight')
@@ -98,15 +102,15 @@ def plan(e):
         staged = e['staged']
         check_snapshot(staged, old)
         # Never infer readiness from service-level latestReadyRevision.
-        revision(staged, new, image, approved)
+        revision(staged, new, image, prior_configuration)
     if phase in ('activated','rollbackNeeded','rolledBack'):
         activated = e['activated']
         check_snapshot(activated, new)
-        revision(activated, new, image, approved, health=phase == 'activated', ready=phase == 'activated')
+        revision(activated, new, image, prior_configuration, health=phase == 'activated', ready=phase == 'activated')
     if phase == 'rolledBack':
         restored = e['rolledBack']
         check_snapshot(restored, old)
-        revision(restored, old, prior['image'], approved, health=True)
+        revision(restored, old, prior['image'], prior_configuration, health=True)
     return {'mode':'offline-evidence-only','phase':phase,'target':e['target'],'commit':commit,'buildId':build['id'],'candidateImage':image,'productionRevision':prod,'productionPercent':100,'previousCandidate':old,'configurationFingerprint':approved,'releasePlan':actions,'rollbackPlan':rollback,'liveExecutionAuthorized':False}
 
 
