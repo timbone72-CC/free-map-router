@@ -668,7 +668,6 @@
                         <button id="manualRouteNewAddress" type="button" class="btn">Enter New Address</button>
                     </div>
                     <p class="tiny muted">This inserts an address-only stop. For paid work, use Addresses → Manual Gigs and Include in Route. Already routed or assigned addresses may not be eligible here.</p>
-                    <p id="manualRouteInsertionStatus" class="tiny" role="status" aria-live="polite"></p>
                 <div class="btnRow" aria-label="Search insertable saved addresses">
                     <label for="googleInsertStopSearch" class="tiny">Search saved addresses</label>
                     <input
@@ -702,6 +701,7 @@
                         Optimize New Stop Only
                     </button>
                 </div>
+                    <p id="manualRouteInsertionStatus" class="tiny" role="status" aria-live="polite" aria-atomic="true"></p>
                 </details>
                 <p id="assumedRouteLocationStatus" class="tiny" role="status" aria-live="polite" hidden></p>
                 <p class="tiny muted routeNavigationHint">
@@ -995,8 +995,8 @@
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
         <script src="remaining-replan.js?v=1.5.0"></script>
-        <script src="app.js?v=3.36.28"></script>
-        <script src="google-route-browser.js?v=1.13.2"></script>
+        <script src="app.js?v=3.36.29"></script>
+        <script src="google-route-browser.js?v=1.13.3"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
 </html>

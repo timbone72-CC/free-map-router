@@ -2019,6 +2019,15 @@ function renderHome() {
     homeDraftLongitude = home?.longitude ?? null;
     homeDraftPinStatus = home?.pinStatus || "unverified";
 
+    if (els.homeLocationStatus) {
+        const hasSavedPin = homeDraftLatitude != null && homeDraftLongitude != null;
+        els.homeLocationStatus.textContent = hasSavedPin
+            ? (homeDraftPinStatus === "manual"
+                ? "Manual Home pin saved on this device. Move the pin and save again only if you need to correct it."
+                : "Home location saved on this device. Check the exact property and correct the pin if needed.")
+            : "No saved Home pin. Find Home Location, then save the address.";
+    }
+
     if (homeDraftLatitude != null && homeDraftLongitude != null) {
         showHomeLocationMap(homeDraftLatitude, homeDraftLongitude);
     }
