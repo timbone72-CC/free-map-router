@@ -1,10 +1,25 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** IN PROGRESS — ROUTE PLANNER AND ROUTE-FOCUSED PHASE 6 ACTIVE / PHASES 3–5 PREPARE ONLY, IMPLEMENTATION DEFERRED
+**Status:** DEVELOPMENT HOLD — AUTHORIZED CONSISTENCY CLEANUP AND URGENT OPERATIONAL REPAIRS ONLY
 
-**Updated:** 2026-12-06
+**Updated:** 2026-12-08
 
 **Primary repo:** `timbone72-CC/free-map-router`
+
+## Temporary owner-directed hold — 2026-12-08
+
+The owner paused all ordinary FRN development following the
+[development process consistency audit](2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md).
+This hold overrides the execution status of every roadmap phase and previously
+authorized ordinary development task below, without removing any feature or
+changing the approved product direction. The earlier phase statuses are the
+retained plan for after the hold, not current implementation authorization.
+
+Only owner-authorized consistency cleanup and urgent operational repairs
+defined by the audit record may proceed. Do not block the owner's ordinary
+field use or necessary emergency repair while working or preparing to work.
+Existing safeguards and approval requirements remain. No automatic reopening:
+the owner must explicitly accept closure and lift the hold.
 
 ## Purpose
 
