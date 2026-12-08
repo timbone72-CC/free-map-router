@@ -884,6 +884,14 @@
             }
         }
 
+        function setInsertionStatus(message) {
+            const value = String(message || "");
+            const localStatus = document.getElementById("manualRouteInsertionStatus");
+            if (localStatus) localStatus.textContent = value;
+            // Preserve the existing optimizer and general route feedback.
+            setOptimizationStatus(value);
+        }
+
         function reviewGoogleInsertion(preview) {
             const dialog = document.getElementById("googleInsertionPreviewDialog");
             const continueButton = document.getElementById("googleInsertionPreviewContinue");
@@ -1196,7 +1204,7 @@
             newStopButton.addEventListener("click", async () => {
                 const newStopId = String(newStopSelect.value || "").trim();
                 if (!authorized() || !newStopId) {
-                    setOptimizationStatus(
+                    setInsertionStatus(
                         !authorized()
                             ? (sessionMode ? "Connect Google in Settings first." : "Sign in with the company Google account first.")
                             : "Choose one saved address to insert.",
@@ -1208,7 +1216,7 @@
                 newStopButton.disabled = true;
                 optimizeButton.disabled = true;
                 bridge.setGoogleInsertionBusy?.(true);
-                setOptimizationStatus("Preparing locked route order for the new stop…");
+                setInsertionStatus("Preparing locked route order for the new stop…");
                 try {
                     const workdayContext = runtimeRoot?.FMRWorkdayContext;
                     const homeByEnabled = () =>
@@ -1225,7 +1233,7 @@
                     });
                     const prepared = await prepareInsertion();
                     const expected = bridge.googleInsertionContext(newStopId, fieldOrigin);
-                    setOptimizationStatus("Google is finding the best place for the new stop. Existing stops are locked…");
+                    setInsertionStatus("Google is finding the best place for the new stop. Existing stops are locked…");
                     const result = await optimizeWithGoogle({
                         snapshot: prepared.snapshot,
                         idToken,
@@ -1272,9 +1280,9 @@
                         expected.originalIds.includes(assumed?.stopId) ? assumed.stopId : "",
                         runtimeRoot.FMRRouting,
                     );
-                    setOptimizationStatus("Review the proposed map and stop order. Your route has not changed.");
+                    setInsertionStatus("Review the proposed map and stop order. Your route has not changed.");
                     if (!await reviewGoogleInsertion(preview)) {
-                        setOptimizationStatus("New stop cancelled. Existing route unchanged.");
+                        setInsertionStatus("New stop cancelled. Existing route unchanged.");
                         return;
                     }
                     // Recheck the saved route on Continue; a stale preview must
@@ -1291,7 +1299,7 @@
                         schedule,
                     });
                     const metrics = formatMetrics(result.response);
-                    setOptimizationStatus(
+                    setInsertionStatus(
                         "New stop inserted. All previous stops kept their order." +
                             (metrics ? ` ${metrics}.` : "") +
                             (prepared.context.enforceHomeBy
@@ -1299,7 +1307,7 @@
                                 : " Home By limit off."),
                     );
                 } catch (error) {
-                    setOptimizationStatus(error?.message || "The new stop could not be inserted. Existing route kept.");
+                    setInsertionStatus(error?.message || "The new stop could not be inserted. Existing route kept.");
                     if (error?.statusCode === 401 || error?.statusCode === 403) {
                         rejectGoogleIdentity(error);
                     }
