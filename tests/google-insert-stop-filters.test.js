@@ -83,7 +83,10 @@ function setup() {
 }
 
 test("Build Route has compact searchable insert-only address, City, County and exact-stop controls", () => {
-    const region = html.slice(html.indexOf('aria-label="Search insertable saved addresses"'), html.indexOf('id="routeOptimizeFeedback"'));
+    const panelStart = html.indexOf('<details id="manualRouteInsertion">');
+    const panelEnd = html.indexOf("</details>", panelStart);
+    assert.ok(panelStart >= 0 && panelEnd > panelStart);
+    const region = html.slice(panelStart, panelEnd);
     for (const id of [
         "googleInsertStopSearch",
         "googleInsertStopCity",
