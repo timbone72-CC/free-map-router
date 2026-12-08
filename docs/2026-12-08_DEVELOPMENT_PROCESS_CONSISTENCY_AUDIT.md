@@ -136,11 +136,15 @@ in substance; resume the last approved scope only after release of the hold.
 ## Change record for adopting this audit and hold
 
 Level 1 documentation-only; owner requested documenting findings and blocking
-ordinary FRN work with an emergency exception. Files: this audit,
-AGENTS.md, docs/FIELD_WORK_EXPANSION_PLAN.md, and .github/pull_request_template.md.
+ordinary FRN work with an emergency exception. Owner-authorized split: PR #300
+contains this audit, docs/FIELD_WORK_EXPANSION_PLAN.md, and
+.github/pull_request_template.md. After its protected merge, the exact original
+AGENTS.md revision from b00d3f3405ca49abfa4e2970bcba552e84ecded1
+will be reviewed in a separate single-file PR with fresh exact-target protected
+document approval. The verifier requires that isolation; its rules are unchanged.
 No runtime, test, build, deployment, permissions, data, branch-protection or
 verification workflow changes. No workbook/router integration impact.
-Verify the exact four-file diff, binding hold and exceptions, roadmap
-precedence, and unchanged existing safeguards; normal protected PR checks
-still apply. Baseline rollback: `e8103e0afdc6ef2251b32eda190d2e86697e4b6f`. Do not revert or lift the hold
+Verify the three-file and separate single-file diffs, binding hold and
+exceptions, roadmap precedence, and unchanged existing safeguards; normal
+protected PR checks apply to each exact head. Baseline rollback: `e8103e0afdc6ef2251b32eda190d2e86697e4b6f`. Do not revert or lift the hold
 without owner direction. No live deployment is required for documentation.

@@ -3,35 +3,6 @@
 This repository publishes the live app from `main`. Every human or automated
 agent must use these guardrails before changing application behavior.
 
-## Active owner-directed development hold — 2026-12-08
-
-**STOP ordinary development before editing, starting or continuing a branch,
-merging a pending change, or deploying a new non-emergency release.** The owner
-has paused FRN roadmap and discretionary maintenance work until the
-[development process consistency audit and recovery hold](docs/2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md)
-is resolved and the owner explicitly lifts the hold.
-
-Only separately scoped, owner-authorized consistency cleanup and urgent
-operational repairs under that record are permitted. The owner may request
-an emergency repair while working in the field, preparing to leave for work,
-or otherwise needing existing FRN functionality to operate reliably for
-current work. Do not require cleanup completion or an additional hold-specific
-approval before addressing that emergency. Ordinary application use, navigation,
-synchronization, existing workbook handoff and access to current work are not
-paused.
-
-Existing risk classification, required approvals, independent preservation,
-tests, protected merges, security, data protection and release safeguards
-remain mandatory. Emergency scope is limited to restoring safe operation;
-no unrelated improvements or bypasses. An emergency does not lift the hold.
-
-This is a binding development instruction, not a new GitHub-enforced check or
-runtime lock. Do not represent it as automatic technical enforcement. Before
-any FRN change, identify the permitted work category and cite the owner's
-authorization in its change record. If neither category applies, stop the
-work. Prior approvals, open drafts, roadmap status, and a passing CI result
-do not override the hold. The audit record owns its closure conditions.
-
 ## Engineering signature v1.0 — controlled adoption pilot
 
 Owner-approved foundational principles (2026-12-05):
