@@ -1,0 +1,73 @@
+{
+  "pr": {
+    "head_sha": "a933731a97156512aaa18798912f9184f3dd506f",
+    "merge_commit_sha": "e8103e0afdc6ef2251b32eda190d2e86697e4b6f",
+    "merged": true,
+    "state": "closed",
+    "base": "main",
+    "head_repo_full_name": "timbone72-CC/free-map-router",
+    "number": 299,
+    "merged_at": "2026-12-08T05:08:50Z"
+  },
+  "checks": {
+    "repository": "timbone72-CC/free-map-router",
+    "queriedHead": "a933731a97156512aaa18798912f9184f3dd506f",
+    "workflow_runs": [
+      {
+        "workflow_id": 324498563,
+        "id": 47990911673,
+        "head_sha": "a933731a97156512aaa18798912f9184f3dd506f",
+        "event": "pull_request",
+        "status": "completed",
+        "conclusion": "success",
+        "created_at": "2026-12-08T05:00:55Z",
+        "updated_at": "2026-12-08T05:01:21Z"
+      }
+    ],
+    "statuses": [
+      {
+        "id": 60939658450,
+        "context": "frn/feature-preservation",
+        "state": "success",
+        "created_at": "2026-12-08T05:04:41Z",
+        "updated_at": "2026-12-08T05:04:41Z",
+        "creator": {
+          "login": "frn-preservation-verifier[bot]",
+          "id": 364872243
+        }
+      }
+    ],
+    "verify_check": {
+      "id": 147222660614,
+      "name": "verify",
+      "head_sha": "a933731a97156512aaa18798912f9184f3dd506f",
+      "status": "completed",
+      "conclusion": "success",
+      "started_at": "2026-12-08T05:00:58Z",
+      "completed_at": "2026-12-08T05:01:20Z",
+      "app": {
+        "id": 15368,
+        "slug": "github-actions"
+      }
+    }
+  },
+  "build": {
+    "project": "free-map-router",
+    "commit": "e8103e0afdc6ef2251b32eda190d2e86697e4b6f",
+    "status": "SUCCESS",
+    "id": "6cd6eedc-75ee-49b3-8dee-8cd58b6578a6",
+    "createTime": "2026-12-08T05:08:54.099540Z",
+    "finishTime": "2026-12-08T05:11:09.450817Z"
+  },
+  "provenance": {
+    "github": "Retrieved directly from GitHub connector on 2026-12-08: PR metadata, exact-head workflow run, exact-head check runs and full exact-head commit statuses.",
+    "build": "Historical fields from existing test_release_identity_adapter.py and 2026-12-08_PR299_RELEASE_EVIDENCE.md; not freshly queried.",
+    "chronology": "Both successful checks precede merge; build follows merge.",
+    "limitations": [
+      "Saved capture is not fresh authenticated evidence for future execution.",
+      "Existing adapter does not automatically enforce check publisher or check chronology.",
+      "Independent app installation binding, fresh Cloud evidence, revision-specific application health and controlled rollback remain unverified."
+    ],
+    "liveExecutionAuthorized": false
+  }
+}
