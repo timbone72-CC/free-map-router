@@ -66,3 +66,26 @@ class ProcedureTests(unittest.TestCase):
         for missing in ('', None, 'not-a-hash'):
             with self.subTest(expected=missing), self.assertRaises(ValueError):
                 prepare(bundle(), missing)
+
+
+class ApprovedReferenceTests(unittest.TestCase):
+    def test_exact_reference_and_synthetic_bundle_rejected(self):
+        from release_procedure import approved_hash
+        self.assertEqual(approved_hash(),
+                         '325beff4fb1358c1c582efb0b8871532e1538e4ce859d92983f6d454dcfb3820')
+        with self.assertRaises(ValueError):
+            prepare(bundle(), approved_hash())
+
+    def test_altered_or_missing_reference_rejected(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from release_procedure import approved_hash, REFERENCE_PATH
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'reference.json'
+            with patch('release_procedure.REFERENCE_PATH', path):
+                with self.assertRaises(FileNotFoundError):
+                    approved_hash()
+                path.write_bytes(REFERENCE_PATH.read_bytes() + b' ')
+                with self.assertRaises(ValueError):
+                    approved_hash()
