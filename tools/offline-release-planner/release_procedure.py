@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
 """Single offline release/rollback entry point; never executes cloud actions.
 
-The expected normalized configuration hash must come from outside the evidence
-bundle. The real approved private snapshot has not yet been bound to a hash.
+The command line loads the pinned owner-approved historical drift reference.
+The lower-level prepare function accepts a separate hash for offline tests.
 This entry point checks consistency, not authenticity or release authorization.
 """
 import argparse
+import hashlib
 import json
 import re
 import sys
+from pathlib import Path
 
 from candidate_release_plan import config_hash, plan, require
 from release_identity_adapter import normalize_identity
+
+
+REFERENCE_PATH = Path(__file__).with_name('approved_configuration_reference.json')
+REFERENCE_SHA256 = '2540140c082e515c893af69cd346b87111b451b66a6b4d575e2f00bd7a7e589e'
+
+
+def approved_hash():
+    raw = REFERENCE_PATH.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == REFERENCE_SHA256,
+            'Approved reference file changed')
+    ref = json.loads(raw)
+    return ref['normalizedConfigSha256']
 
 
 def prepare(bundle, expected_config_hash):
@@ -40,12 +54,10 @@ def prepare(bundle, expected_config_hash):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bundle', help='Offline identity and planner evidence JSON')
-    parser.add_argument('--expected-config-sha256', required=True,
-                        help='Expected normalized configuration hash from outside bundle')
     args = parser.parse_args()
     try:
         with open(args.bundle, encoding='utf-8') as f:
-            result = prepare(json.load(f), args.expected_config_sha256)
+            result = prepare(json.load(f), approved_hash())
         print(json.dumps(result, indent=2, allow_nan=False))
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         # Do not echo potentially private values from malformed evidence.
