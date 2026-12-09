@@ -900,8 +900,11 @@
                 const isolated=allowUnrelated===true&&online;
                 const current=byId(local.readStops());
                 const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
-                checkProgress(state.snapshot,fresh);
-                checkMappedGenerations(state,fresh);
+                // In the isolated route reader only, validate the entire
+                // retirement chain without projecting it. A changed generation
+                // is never a usable mapping until the address owner reconciles it.
+                checkProgress(state.snapshot,fresh,isolated&&hasRemovalOwner);
+                checkMappedGenerations(state,fresh,isolated&&hasRemovalOwner);
                 const expected=clone(state.applied.stops);
                 if(displayOnly){
                     // Reconstruct only the exact known local edit. No
@@ -931,7 +934,7 @@
                 for(const [localId,serverId] of Object.entries(state.mapping)){
                     const stop=current[localId],prior=state.snapshot.record.stops[serverId],
                         next=fresh.record.stops[serverId];
-                    const fields=displayOnly?["identity","pin","source"]:FIELDS;
+                    const fields=displayOnly||isolated?["identity","pin","source"]:FIELDS;
                     const verified=prior&&next&&prior.generation===next.generation&&
                         fields.every(f=>equal(groups(stop)[f],prior[f].value)&&
                             equal(groups(stop)[f],next[f].value));

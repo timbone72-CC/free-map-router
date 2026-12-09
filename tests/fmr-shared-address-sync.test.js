@@ -2414,3 +2414,41 @@ test("unified route mapping isolates exact pending display-only edit without tou
     assert.deepEqual(await c.inspect(),pending);
     assert.equal(f.calls.length,calls);
 });
+
+test("isolated route mapping excludes a verified skipped generation without retiring or remapping local work",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const old=h.remaining().find(s=>s.id==="route"),sid=h.mapping.route;
+        const keep=h.remaining().find(s=>s.id==="keep"),kid=h.mapping.keep;
+        const before=h.storage.getItem(routeHistory.STORAGE_KEY),previous=h.savedGigs(),local=h.remaining();
+        const other=await h.f.otherDevice(h.mapping);
+        await other.controller.deleteStop(other.local.readStops().find(s=>s.id==="other-route"));
+        assert.equal((await other.controller.resume()).pending,0);
+        await other.controller.readdStop(stop("new-route",old.address,{source:"DCFS",notes:"new generation"}));
+        assert.equal((await other.controller.resume()).pending,0);
+        h.f.remote([remoteEdit(h.f.record(),kid,"notes","remote display only")]);
+        const pending=await h.c.inspect(),calls=h.f.calls.length;
+        const read=()=>h.c.withVerifiedRouteMapping({online:true,allowUnrelated:true},(mapping,evidence)=>({mapping,evidence}));
+        await assert.rejects(h.c.withVerifiedRouteMapping({online:true},v=>v),{code:"SYNC_DELETION_REVIEW"});
+        const isolated=await read();
+        assert.ok(isolated.mapping.references.some(r=>r.localId===keep.id&&r.serverId===kid));
+        assert.ok(!isolated.mapping.references.some(r=>r.serverId===sid));
+        assert.ok(isolated.evidence.retired.some(t=>t.serverId===sid&&t.generation===1));
+        assert.deepEqual(h.remaining(),local);
+        assert.deepEqual(h.savedGigs(),previous);
+        assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),before);
+        assert.deepEqual(await h.c.inspect(),pending);
+        assert.equal(h.f.calls.length,calls);
+        h.f.snapshotTransform(s=>{delete s.record.tombstones[sid+":1"];delete s.proofs.removals.readds[sid+":1"];return s;});
+        await assert.rejects(read(),{code:"SYNC_DELETION_REVIEW"});
+        h.f.snapshotTransform(null);
+        assert.equal((await h.c.resume({incomingOnly:true})).paused,false);
+        const fresh=h.remaining().find(s=>s.address===old.address);
+        assert.notEqual(fresh.id,old.id);
+        const after=await read();
+        assert.ok(after.mapping.references.some(r=>r.localId===fresh.id&&r.serverId===sid&&r.generation===2));
+        assert.ok(!after.mapping.references.some(r=>r.localId===old.id));
+        assert.ok(!h.savedGigs().some(g=>g.stopId===old.id||g.stopId===fresh.id));
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+    }finally{h.restoreGlobal();}
+});

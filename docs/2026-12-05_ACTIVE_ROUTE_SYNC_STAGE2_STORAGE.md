@@ -1513,3 +1513,53 @@ acceptance still outstanding. No workbook handoff changes; retain
 existing producer/receiver evidence. Activation remains false.
 Rollback by a reviewed corrective commit on the inactive draft,
 preserving any unresolved recovery evidence.
+
+## Retired-generation and targeted mapping isolation — 2026-12-09 Central
+
+Level 3 inactive-draft continuation from b47090cb1cd225b8be5a9e955cdd4a581af4eef8.
+Owner directed retirement and unrelated-conflict reconciliation. Reuse
+the existing address-owner generation chain and deletion projection,
+canonical route retirement, exact signed save, and two-device evidence.
+
+The strict route mapping reader previously rejected a skipped address
+generation globally, even in its opt-in verified-subset mode. Only in
+the online isolated reader with the existing confirmed-removal owner,
+validate the complete retirement chain using the same address-owner
+checks as normal projection. Do not perform projection, remapping or
+deletion here. Omit old generations until normal address reconciliation
+has produced a fresh local identity. In this isolated reader, compare
+route-relevant identity, pin and source fields; remote display-only
+label/notes differences do not exclude an otherwise verified reference.
+Keep exact local snapshot and pending-intent checks, strict default
+mapping behavior and all route payload generation requirements.
+Missing/altered tombstone proof, affected identity/pin/source conflict,
+and unverified generations remain fail-closed. Update the exact affected
+workspace browser asset pin.
+
+Evidence: actual address controller skipped-delete/readd fixture now
+verifies read-only subset mapping before reconciliation, unchanged
+local route/gig/address data and queue, missing proof refusal, then
+normal address projection with fresh local ID and no inherited gig
+or library mutation. Existing exact pending display-conflict fixture
+and actual offline workspace shell passed. Extend existing two-device
+authenticated retirement fixture through canonical generation-2 readd,
+fresh device-local mappings, stale generation-1 signed-save rejection,
+and fresh exact Order ID pending reception on the second device with
+the surviving active route and gig unchanged. Initial test assertion
+expected rejection at intent preparation; corrected to exercise the
+authoritative save, which rejects the stale generation without a write.
+Four focused tests passed, syntax and diff checks passed. This combines
+actual address-controller fixtures with a signed route fixture using
+simulated verified mapping outcomes; not live device acceptance.
+
+Remaining limit: old queued route operations that depend on retired
+generations still pause with immutable bytes; no automatic discard,
+rewrite, rebase, or implicit approval. Broad isolation for arbitrary
+pending identity/pin/private-preference conflicts and partial route
+payload conflicts is not established. Do not weaken signed exact-base
+checks to force such a save. Historical local-only and field deferments
+remain governed. No workbook producer change, live write, deployment,
+new storage key, service or permission. Activation remains false.
+Rollback by reviewed corrective draft commit preserving any pending
+recovery evidence. Remaining UI/busy/quota/startup and final acceptance
+gates remain open.

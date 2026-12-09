@@ -2618,6 +2618,12 @@ test("verified address retirement reconciles two devices without accepting unrel
                 for(const [k,v] of structuredClone(checkpoint.values))values.set(k,v);
             },
             hideEvidence:()=>{const old=evidence;evidence=null;return()=>{evidence=old;};},
+            addFreshGeneration:(id,generation)=>{
+                const localId=name+"-fresh-"+generation;
+                assert.ok(!mapping.references.some(r=>r.serverId===id));
+                ids.add(localId);mapping.references.push({localId,serverId:id,generation});
+                return localId;
+            },
             retireLocal:(record,id)=>{
                 const ref=mapping.references.find(r=>r.serverId===id);
                 assert.ok(ref);assert.equal(record.stops[id],undefined);
@@ -2712,6 +2718,40 @@ test("verified address retirement reconciles two devices without accepting unrel
             assert.deepEqual(await d.run(()=>d.mounted.refresh()),{status:"unchanged"});
         }
         assert.equal(f.writes().filter(id=>id===fileId).length,2);
+        // Reuse the real canonical re-add owner. Each device's already
+        // reconciled address mapping binds only the new generation.
+        const tomb=deleted.tombstones[id+":1"];
+        await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:deleted.epoch,
+            baseRevision:deleted.revision,operationId:randomUUID(),changes:[{
+                kind:"readd",id,generation:1,deletedRevision:tomb.deletedRevision,...addressFields,
+                notes:"fresh assignment"}]});
+        const readded=(await f.addressStorage.read(f.addressAuth)).record;
+        assert.equal(readded.stops[id].generation,2);
+        const anew=a.addFreshGeneration(id,2),bnew=b.addFreshGeneration(id,2);
+        // Exact prior-generation route writes must still fail on the
+        // trusted server even when the canonical address ID is reused.
+        const latest=await a.call("activeRouteRead");
+        const stale={schemaVersion:1,epoch:latest.record.epoch,baseRevision:latest.record.revision,
+            operationId:latest.record.revision+":"+randomUUID(),payload:{
+                ...latest.record.payload,generations:{...latest.record.payload.generations,[id]:1},
+                history:routes.stageWorkbookRoute(latest.record.payload.history,[id],
+                    "2026-12-09T12:00:00Z",new Set([id,second]),{[id]:["WO-1"]}).history}};
+        const staleProof=await a.call("activeRouteIntent",{operation:stale,base:latest.base});
+        await assert.rejects(a.call("activeRouteSave",{operation:stale,proof:staleProof}),
+            {code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+        assert.equal(f.writes().filter(x=>x===fileId).length,2);
+        await a.run(async()=>{
+            routes.writeVerifiedPendingWorkbookRoute(a.storage,[anew],"2026-12-09T13:00:00Z",
+                a.ids,{[anew]:["WO-FRESH"]},null,"2026-12-09",{ownerAction:"workbook-pending"});
+            assert.equal((await a.mounted.events.notify({kind:"route",action:"workbook-pending"})).status,"synced");
+        });
+        const received=await b.run(()=>b.mounted.refresh());
+        assert.equal(received.status,"synced",JSON.stringify(received));
+        assert.deepEqual(b.read().pending.orderIdsByStopId,{[bnew]:["WO-FRESH"]});
+        assert.deepEqual(b.read().google.routeIds,[b.localIds[1]]);
+        assert.deepEqual(b.readGigs().map(g=>g.id),[retained.id]);
+        assert.equal((await b.call("activeRouteRead")).record.payload.generations[id],2);
+        assert.equal(f.writes().filter(x=>x===fileId).length,3);
         f.backupUnchanged();
         console.log("Verified exact retirement on both devices; missing evidence and unrelated changes rejected; pending queue preserved; unrelated work and backup unchanged.");
     }finally{a.mounted.dispose();b.mounted.dispose();}
