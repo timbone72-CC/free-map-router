@@ -1289,3 +1289,40 @@ conservatively review-blocked by the existing local-only mechanism;
 broader local-only recovery remains outstanding. No activation or live
 write occurred. ACTIVE_ROUTE_SYNC_ENABLED remains false. Rollback by a
 reviewed corrective commit on this draft; retain unresolved local evidence.
+
+## Implicit Google workday preparation — 2026-12-09 Central
+
+Level 3 inactive-draft continuation from d256214005533ce4fa65662db302e5a7264ba90f,
+owner directed reconciling the Google preparation boundary with reduced
+Desktop Commander use. No changed runtime base or new authorization.
+Prior explicit Google order/schedule and insertion owners remain intact.
+
+The actual timed snapshot preparation writes a default Day context only
+when none is saved. Both optimization and insertion use that preparation.
+Keep the existing default-save behavior, but request the canonical
+route-history owner's existing local-only fence before changing its bytes.
+Do not turn a preparation step into an authorized shared publication.
+Existing contexts require no new write. Legacy/dormant behavior stays
+available. Existing review is required before publishing local-only
+divergence, including later accepted optimization when the default was
+implicitly saved. No new marker, queue, service, notification or authority.
+Advance only the affected workspace Google browser cache pin to rs2;
+retain all other pins, digest and loading order checks.
+
+Focused evidence: existing default-workday test preserves Basic and
+pending; configured real preparation fixture verifies fence failure
+prevents history mutation, new default is fenced, exact work/route
+references remain, repeat preparation does not write, a later named
+write cannot replace the fence, and an already saved context introduces
+no new fence. Existing offline asset test verifies updated reference.
+Three focused tests passed; changed JavaScript syntax/diff checks passed.
+Reuse previous background-fence authenticated restart and immutable
+queue proof; no redundant full-suite run for this intermediate change.
+
+No workbook handoff contract change, provider call, live data, deployment
+or activation. Existing integration, field deferments, independent
+preservation and final Level 3 gates remain. Explicit creation of the
+other route version is a distinct owner action; review separately rather
+than changing it as part of implicit preparation. Broader local-only
+recovery and operator acceptance remain open. Rollback by a reviewed
+corrective commit on this draft, retaining unresolved local evidence.

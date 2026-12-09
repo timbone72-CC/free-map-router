@@ -479,9 +479,13 @@
                 options.now || new Date(),
             );
             dayContext = displayed.context;
+            // Preparation may save a local default, but does not authorize
+            // publishing that change to the shared active route.
             history = routeHistoryContract.writeDayContext(
                 storage,
                 dayContext,
+                null,
+                {localOnly:true},
             );
         }
         const validation = routeHistoryContract.validateDayContext(dayContext);

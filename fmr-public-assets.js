@@ -178,7 +178,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
         // Separate these revised workspace assets from older cached copies.
         html=html.replace(
             /(data-fmr-src="(?:app|manual-gigs|gig-contract|route-history|work-item-planning|google-route-browser|work-item-planning-runtime|fmr-shared-sync-ui|route-plan-controls|route-work-controls|workday-context)[.]js[?]v=)([^"]+)"/g,
-            (_,prefix,version)=>prefix+version+(/(?:app|route-history)[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
+            (_,prefix,version)=>prefix+version+(/(?:app|route-history|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
         );
     }
     if (workspace && offlinePublicKey !== null) {
