@@ -25,7 +25,8 @@
     const semantic=(a,b)=>equal(stable(a),stable(b));
     const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length,MAX=1024*1024;
     function createUnifiedWorkRuntime({scope,addressController,transport,store,locks,crypto,routeStorage,gigOwner,planningOwner,
-        canProject,canUseLocal=null,isConnected=null,timingContextForDay=null,writerGate=null}={}){
+        canProject,canUseLocal=null,isConnected=null,timingContextForDay=null,writerGate=null,
+        refreshPresentation=null}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
             typeof addressController?.withVerifiedRouteMapping==="function"&&typeof transport?.read==="function"&&
             typeof canProject==="function","UNIFIED_WORK_CONFIG");
@@ -57,9 +58,19 @@
             check(equal(history,copy(routes.normalizeRouteHistory(history))),"LOCAL_WORK_HISTORY");
             return {history,gigs:copy(gigOwner.readSyncGigs()),planning:copy(planningOwner.readSyncPlanning())};
         }
-        async function remote(mapping){
+        async function remote(mapping,{retire=false}={}){
             online();
-            const r=await transport.read(),record=r?.record,b=r?.base;
+            let r;
+            try{r=await transport.read();}
+            catch(error){
+                if(retire!==true||error?.code!=="ROUTE_SYNC_REFERENCE_CONFLICT"||
+                    typeof transport.retireDeletedReferences!=="function")throw error;
+                online();
+                await transport.retireDeletedReferences();
+                online();
+                r=await transport.read();
+            }
+            const record=r?.record,b=r?.base;
             online();
             check(exact(record,["schemaVersion","workspaceId","subject","epoch","addressEpoch","revision","payload"])&&
                 record.schemaVersion===1&&record.workspaceId===scope.workspaceId&&record.subject===scope.subject&&
@@ -80,11 +91,14 @@
                 bytes(s)<=3*MAX&&await digest(s.payload)===s.payloadDigest,"UNIFIED_WORK_STATE");
             if(s.pending){
                 const p=s.pending,o=p.operation;
-                check(exact(p,["operation","localDigest","expectedDigest","intentDigest","proof","receipt"])&&
+                check(exact(p,["operation","localDigest","expectedDigest","intentDigest","proof","receipt",
+                    ...(Object.hasOwn(p,"localWorkDigest")?["localWorkDigest"]:[])])&&
+                    (!Object.hasOwn(p,"localWorkDigest")||hash(p.localWorkDigest))&&
                     hash(p.localDigest)&&hash(p.expectedDigest)&&hash(p.intentDigest)&&o?.schemaVersion===1&&
                     o.epoch===s.base.epoch&&o.baseRevision===s.base.revision&&typeof o.operationId==="string"&&
                     o.operationId.startsWith(o.baseRevision+":")&&uuid(o.operationId.slice(String(o.baseRevision).length+1))&&
-                    bytes(o)<=MAX&&await digest({operation:o,localDigest:p.localDigest,expectedDigest:p.expectedDigest})===p.intentDigest&&
+                    bytes(o)<=MAX&&await digest({operation:o,localDigest:p.localDigest,expectedDigest:p.expectedDigest,
+                        ...(Object.hasOwn(p,"localWorkDigest")?{localWorkDigest:p.localWorkDigest}:{})})===p.intentDigest&&
                     (p.proof===null||exact(p.proof,["base","intent"])&&equal(p.proof.base,s.base)&&hash(p.proof.intent))&&
                     (p.receipt===null||p.proof!==null&&receiptValid(p.receipt,o)),"UNIFIED_WORK_STATE");
             }
@@ -127,6 +141,12 @@
 
             check(semantic(snapshot(),journal.snapshot),
                 "UNIFIED_WORK_LOCAL_CHANGED");
+
+            if(refreshPresentation!==null){
+                check(refreshPresentation(copy(journal.snapshot.history))===true,
+                    "LOCAL_WORK_PRESENTATION");
+                check(semantic(snapshot(),journal.snapshot),"UNIFIED_WORK_LOCAL_CHANGED");
+            }
 
             // Both records use the existing IndexedDB object store.
             // Neither may be committed independently.
@@ -313,10 +333,10 @@
                 const s=await noPending(p);
                 if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
                 const current=snapshot();
+                const r=await remote(m,{retire:true});
+                progress(s,r,m);
                 if(await digest(current)!==s.localDigest)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
-                const r=await remote(m);
-                progress(s,r,m);
                 if(r.base.revision===s.base.revision)
                     return {status:"unchanged"};
                 const review=await automaticReview(p,s,r,m);
@@ -371,7 +391,7 @@
         function inspectOperator(){
             return withProjection(async(p,m)=>{
                 const s=outbound?await noPending(p):null;
-                const current=snapshot(),r=await remote(m);
+                const current=snapshot(),r=await remote(m,{retire:outbound});
                 progress(s,r,m);
                 const projection=await p.inspect(reviewedTarget(s,r,m));
                 check(equal(snapshot(),current),"UNIFIED_WORK_LOCAL_CHANGED");
@@ -496,18 +516,33 @@
                 operationId:s.base.revision+":"+crypto.randomUUID(),...fields};
             check(bytes(operation)<=MAX&&bytes(expected)<=MAX,"UNIFIED_WORK_LIMIT");
             const localDigest=await digest(current),expectedDigest=await digest(expected);
-            const intentDigest=await digest({operation,localDigest,expectedDigest});
+            const localWorkDigest=await digest({gigs:current.gigs,planning:current.planning});
+            const intentDigest=await digest({operation,localDigest,expectedDigest,localWorkDigest});
             check(equal(snapshot(),current),"UNIFIED_WORK_LOCAL_CHANGED");
-            await persist({...s,pending:{operation,localDigest,expectedDigest,intentDigest,proof:null,receipt:null}});
+            await persist({...s,pending:{operation,localDigest,expectedDigest,localWorkDigest,intentDigest,proof:null,receipt:null}});
             return {pending:true};
         }
         // Explicit owner notification only. No inference of independent
         // creation/deletion from the entire saved-gig collection.
-        function captureRoute({retainSelection=false,clearIndependentSelections=false}={}){
+        function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false}={}){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
-                const s=await noPending(p);check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
+                const s=await state();check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
+                check(!await p.pending(),"LOCAL_WORK_PENDING");
                 const current=snapshot(),payload=await canonicalRoute(current,m);
+                if(s.pending){
+                    const queued=s.pending;
+                    check(coalesceUnsent===true&&isConnected()!==true&&
+                        !retainSelection&&!clearIndependentSelections&&
+                        queued.proof===null&&queued.receipt===null&&
+                        Object.hasOwn(queued.operation,"payload")&&
+                        !Object.hasOwn(queued.operation,"transfers")&&
+                        hash(queued.localWorkDigest)&&
+                        await digest({gigs:current.gigs,planning:current.planning})===queued.localWorkDigest&&
+                        semantic(payload.work,queued.operation.payload.work)&&
+                        membership.expectedTransfers(s.payload,payload).length===0,
+                        "ROUTE_DEVICE_PENDING");
+                }
                 if(Object.hasOwn(s.payload,"timing")&&!Object.hasOwn(payload,"timing"))payload.timing=[];
                 const transfers=membership.expectedTransfers(s.payload,payload).map(t=>{
                     if(t.direction!=="out")return t;
@@ -547,7 +582,7 @@
                             row.planning??null),"UNIFIED_WORK_LOCAL_CHANGED");
                     }
                 }
-                if(semantic(expected,s.payload))return {pending:false};
+                if(semantic(expected,s.payload)&&!s.pending)return {pending:false};
                 return stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected);
             },isConnected()===true);
         }

@@ -4478,7 +4478,19 @@ globalThis.FMRRouteBridge = Object.freeze({
         };
     },
     canProjectActiveRoute() {
-        return !routeProjectionBusy() && !homeDraftChanged();
+        return !routeProjectionBusy() && !homeDraftChanged() && !pendingAddressDeletion;
+    },
+    refreshProjectedRoute(expected) {
+        const stored=readRouteHistory(localStorage,savedJobIds());
+        if(JSON.stringify(stored)!==JSON.stringify(expected))
+            throw Error("Shared route presentation could not be verified.");
+        routeHistory=stored;
+        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+        renderJobsList();
+        renderNewRouteAvailable();
+        renderRouteList();
+        globalThis.FMRManualGigs?.render?.();
+        return true;
     },
     isCurrentRoutePlanning(kind,workItemId) {
         const api=globalThis.FMRRouteWorkSync;

@@ -157,7 +157,14 @@ test("acknowledged deletion protects local-only work and recovers interrupted pr
     let failAcknowledgment=true;
     let loseAcknowledgment=false;
 
+    let failPresentation=true,presentationCalls=0;
     const runtime=createUnifiedWorkRuntime({
+        refreshPresentation(history){
+            presentationCalls++;
+            assert.deepEqual(copy(routes.readRouteHistory(f.storage)),history);
+            if(failPresentation)throw Error("presentation interrupted");
+            return true;
+        },
         scope,
         transport:{
             read:async()=>{
@@ -199,10 +206,16 @@ test("acknowledged deletion protects local-only work and recovers interrupted pr
 
     const initialReview=await runtime.inspect();
 
-    await assert.rejects(
-        runtime.apply(initialReview),
-        /acknowledgment interrupted/
-    );
+    await assert.rejects(runtime.apply(initialReview),/presentation interrupted/);
+    assert.equal(presentationCalls,1);
+    assert.equal((await runtime.status()).joined,false);
+    assert.ok([...f.records.entries()].some(([key,value])=>
+        key.startsWith("active-route-local-work:")&&value));
+    const presentationWrites=f.writes.length;
+    failPresentation=false;
+    await assert.rejects(runtime.recover(),/acknowledgment interrupted/);
+    assert.equal(presentationCalls,2);
+    assert.equal(f.writes.length,presentationWrites);
 
     assert.equal((await runtime.status()).joined,false);
 

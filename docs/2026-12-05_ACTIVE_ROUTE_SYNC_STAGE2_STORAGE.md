@@ -723,3 +723,41 @@ parent above; use a reviewed corrective commit on the existing draft, not
 force push. No production rollback or private-resource deletion is needed
 for this unpublished checkpoint. Re-evaluate any later deployment and
 rollback against the current release contract before activation.
+
+## Runtime correctness follow-up — inactive draft
+
+Baseline `cfac1f017758acfd04c11c16e8c66e4fb066b8aa`; its Verify Contract
+and App CI run 48226526526 succeeded, but no independent preservation
+status was published. Owner authorized continuation, not merge/activation.
+
+- Rehydrate the actual route owner and render the verified stored target
+  while the projection guard is held, before the atomic acknowledgment
+  and journal clear. Presentation failure retains the journal; recovery
+  refreshes without repeating already committed owner writes. Address
+  deletion review now prevents concurrent route projection.
+- Ordinary incoming/review reads with no pending operation or journal may
+  invoke the existing authenticated canonical retirement operation once,
+  only on a definite ROUTE_SYNC_REFERENCE_CONFLICT. The trusted server
+  still proves exact tombstones under the existing reservation. No automatic
+  local adoption of changed work, pending operation replacement, or new
+  timer/service. Actual address-owner reconciliation of retired gig
+  generations remains incomplete; missing mapping evidence fails closed.
+- Consecutive eligible offline route-only changes may replace one UNSENT
+  operation only if proof and receipt are absent, its exact non-route
+  digest still matches, routed work metadata is unchanged and no membership
+  transfer is involved. The optional digest is bound into the durable
+  intent checksum. Previously stored intents without it remain readable
+  but cannot coalesce. Signed/possibly dispatched requests retain exact
+  replay bytes. Mixed gig/planning actions and changes after dispatch
+  still require a durable multi-action design; no silent upload claim.
+
+Focused tests: initial 44/44; expanded suite 45/46 with one test-only
+source-locator error; corrected locator passed 1/1. No outstanding observed
+focused failures. Authenticated storage fixtures exercise retirement and
+offline coalescing, and VM evaluates the actual bridge method. These are
+not browser/device acceptance or a new full exact-head CI result.
+
+Keep draft and activation constant false. All prior blockers, accepted
+field deferments and final integration/independent checks remain; no
+production data, resource, permission, workbook or release change.
+Rollback through a reviewed corrective commit on this draft only.

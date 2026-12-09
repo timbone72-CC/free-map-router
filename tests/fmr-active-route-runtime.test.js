@@ -200,7 +200,10 @@ test("existing refresh owner retries exact pending work and never auto-joins or 
             captureRoute:async()=>({pending:false}),
             resumeOutbound:async()=>{calls.push("retry");state={joined:true};return {pending:false};},
             localReviewStatus:async()=>state,
-            receiveNewer:async()=>{calls.push("receive");return {status:"synced",projected:true};},
+            receiveNewer:async()=>{
+                if(state.localChanged)return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
+                calls.push("receive");return {status:"synced",projected:true};
+            },
             recover:async()=>{calls.push("recover");return {applied:true};}
         },
         canRun:()=>true,isConnected:()=>connected,isRoutePlanning:()=>true
@@ -223,4 +226,29 @@ test("existing refresh owner retries exact pending work and never auto-joins or 
     events.dispose();
     await events.refresh();
     assert.equal(calls.length,3);
+});
+
+
+test("actual route bridge refreshes the durable route before rendering and rejects a stale target",()=>{
+    const vm=require("node:vm"),fs=require("node:fs");
+    const source=fs.readFileSync(require.resolve("../app.js"),"utf8");
+    const start=source.indexOf("    refreshProjectedRoute(expected) {");
+    const end=source.indexOf("    isCurrentRoutePlanning",start);
+    assert.ok(start>=0&&end>start);
+    const stored={google:{routeIds:["next"]},basic:null};
+    const renders=[];
+    const context={
+        localStorage:{},savedJobIds:()=>new Set(["next"]),
+        readRouteHistory:()=>stored,
+        activeRouteSlot:"google",routeHistory:{google:{routeIds:["old"]}},routeIds:["old"],
+        renderJobsList:()=>renders.push("jobs"),
+        renderNewRouteAvailable:()=>renders.push("pending"),
+        renderRouteList:()=>{assert.deepEqual(Array.from(context.routeIds),["next"]);renders.push("route");},
+        FMRManualGigs:{render:()=>renders.push("gigs")}
+    };
+    const bridge=vm.runInNewContext("({"+source.slice(start,end)+"})",context);
+    assert.throws(()=>bridge.refreshProjectedRoute({google:{routeIds:["wrong"]},basic:null}),/could not be verified/);
+    assert.deepEqual(context.routeIds,["old"]);
+    assert.equal(bridge.refreshProjectedRoute(stored),true);
+    assert.deepEqual(renders,["jobs","pending","route","gigs"]);
 });

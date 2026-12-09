@@ -138,7 +138,9 @@
                         :independentPlanning?await runtime.capturePlanningOwner(e)
                         :await runtime.captureRoute({
                         retainSelection:e.kind==="route"&&e.action==="clear-plan",
-                        ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{})
+                        ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{}),
+                        ...(e.kind==="route"&&["route-slot","complete-stop","map-complete","remaining-replan","day-context"].includes(e.action)
+                            ?{coalesceUnsent:true}:{})
                     });
                     if(disposed||canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                     if(!staged.pending)return emit({status:"unchanged"});
@@ -171,7 +173,6 @@
                         });
                         s=await runtime.localReviewStatus();
                     }
-                    if(s.localChanged)return emit({status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"});
                     return emit(await runtime.receiveNewer());
                 }catch(e){
                     return emit({status:"paused",code:e?.code??"ROUTE_RUNTIME_UNCONFIRMED"});
@@ -232,6 +233,7 @@
                 connection.isConnected()===true,
             timingContextForDay:(day,work)=>
                 bridge.timingContextForDay(day,work),
+            refreshPresentation:history=>bridge.refreshProjectedRoute(history),
             writerGate
         });
 
