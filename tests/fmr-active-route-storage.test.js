@@ -2199,6 +2199,43 @@ test("compound gig membership move and deletion recover exact partial owner writ
     assert.deepEqual(final.history.activePlan.days[0].google.orderIdsByStopId[f.stopId],["WO-1"]);
     assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
     assert.equal(f.writes().length,9);
+
+    // Keep an earlier authorized queue head immutable while a separate
+    // local-only compound transition is recovered. It must never be staged.
+    online=false;
+    actual(()=>routes.writeVerifiedPendingWorkbookRoute(routeStorage,["local-a"],
+        "2026-12-09T12:00:00Z",ids,{"local-a":["WO-NEW"]},null,"2026-12-09",
+        {ownerAction:"workbook-pending"}));
+    globalThis.FMRLocalWorkWriterGate=writerGate;
+    try{await create().recoverRouteWrite();}finally{delete globalThis.FMRLocalWorkWriterGate;}
+    const priorQueued=copy(records.get(key));
+    writerGate.markLocalOnly();
+    const priorRoute=routes.readRouteHistory(routeStorage);
+    const localSelected={...unselected,routeIncluded:true,updatedAt:"2026-12-09T15:00:00.000Z"};
+    const localEvent={kind:"gig",action:"membership",before:unselected,after:localSelected};
+    const localChange=prepare([localSelected],routes.setGigRouteMembership(priorRoute,localSelected,true,ids),localEvent);
+    assert.equal(localChange.marker.localOnly,true);
+    assert.throws(()=>actual(()=>writerGate.finishCompound(localChange.marker,{
+        ...localChange.writers,history:()=>{throw Error("interrupted local-only membership");}
+    })),/interrupted local-only membership/);
+    assert.equal(writerGate.boundaryState(localChange.marker),"partial");
+    await reopen();
+    await assert.rejects(create().recoverWorkWrite({kind:"route",action:"clear-manual-work"}),
+        {code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    await recover();
+    assert.deepEqual(writerGate.readBoundary(),{version:1,kind:"local-only"});
+    assert.deepEqual(records.get(key),priorQueued);
+    assert.deepEqual(gigs.readGigs(routeStorage),[localSelected]);
+    assert.deepEqual(routes.readRouteHistory(routeStorage).pending,priorRoute.pending);
+    assert.equal(f.writes().length,9);
+    online=true;
+    assert.equal((await create().resumeOutbound()).localChanged,true);
+    assert.equal(f.writes().length,10);
+    const stillRemote=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(stillRemote.work.gigs,[]);
+    assert.equal(stillRemote.independentGigs[0].gig.routeIncluded,false);
+    assert.deepEqual(await create().receiveNewer(),{status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    assert.deepEqual(writerGate.readBoundary(),{version:1,kind:"local-only"});
     f.backupUnchanged();
 });
 
@@ -2658,4 +2695,117 @@ test("background route fence is not created for unchanged bytes and fails closed
         assert.equal(storage.getItem(routes.STORAGE_KEY),raw);
         assert.equal(gate.readBoundary(),null);
     }finally{delete globalThis.FMRLocalWorkWriterGate;}
+});
+
+test("local-only compound owners recover exact interrupted work without dropping the original fence",async()=>{
+    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js"),
+        days=require("../route-plan-days.js"),{createWriterGate}=require("../fmr-local-work-writer-gate.js");
+    const ids=new Set(["local-a","local-b"]),copy=v=>JSON.parse(JSON.stringify(v));
+    const stamp="2026-12-09T15:00:00.000Z";
+    const day={routeDate:"2026-12-09",departureTime:"08:00",
+        preferredFinishTime:"15:00",homeByTime:"17:00",timeZone:"America/Chicago"};
+    const initial=routes.startPendingRoute(routes.stageWorkbookRoute(routes.normalizeRouteHistory(null),
+        ["local-a","local-b"],stamp,ids,{"local-a":["WO-A"],"local-b":["WO-B"]}).history,ids,day).history;
+    const initialGig=gigs.createGig({stopId:"local-a",source:"HNP",expectedPay:18,routeIncluded:false},
+        {now:stamp,idFactory:()=>"local-occurrence"});
+    const selected={...initialGig,routeIncluded:true,updatedAt:"2026-12-09T15:01:00.000Z"};
+    const active=routes.setGigRouteMembership(initial,selected,true,ids);
+    const moved={...selected,stopId:"local-b",updatedAt:"2026-12-09T15:02:00.000Z"};
+    const cleared={...selected,routeIncluded:false,updatedAt:"2026-12-09T15:03:00.000Z"};
+    const assigned=days.upsertPlanningAssignments([],initial.activePlan,
+        {"local-a":day.routeDate,"local-b":"2026-12-10"},{now:stamp});
+    const nextPlan=days.planFromAssignments({plan:initial.activePlan,dayContexts:days.buildDayContexts(day,2),
+        assignmentByStopId:{"local-a":day.routeDate,"local-b":"2026-12-10"},
+        activeRouteDate:day.routeDate,replaceIdentity:true,identitySeed:"local-only-days",now:stamp});
+    const cases=[
+        {before:initial,rows:[initialGig],afterRows:[selected],after:active,
+            event:{kind:"gig",action:"membership",before:initialGig,after:selected}},
+        {before:active,rows:[selected],afterRows:[moved],
+            after:routes.prepareRoutedGigMove(active,selected,moved,{now:moved.updatedAt,validIds:ids}),
+            event:{kind:"gig",action:"edit",before:selected,after:moved,beforeHistory:copy(active)}},
+        {before:active,rows:[selected],afterRows:[],after:routes.setGigRouteMembership(active,selected,false,ids),
+            event:{kind:"gig",action:"delete",before:selected,after:null}},
+        {before:active,rows:[selected],afterRows:[cleared],
+            after:require("../route-work-clear.js").clearManualGigRouteWork(active,ids).history,
+            event:{kind:"route",action:"clear-manual-work"}},
+        {before:initial,rows:[],afterRows:[],after:{version:initial.version,activePlan:nextPlan,pending:initial.pending},
+            assignments:assigned}
+    ];
+    for(const c of cases){
+        for(const interruption of ["prepared","partial","committed","none"]){
+            const values=new Map();let rejectKey=null;
+            const storage={getItem:k=>values.get(k)??null,removeItem:k=>values.delete(k),
+                setItem:(k,v)=>{if(k===rejectKey){rejectKey=null;throw Error("fixture interruption");}values.set(k,String(v));}};
+            routes.writeRouteHistory(storage,routes.markRestoreReplacement(c.before),ids);
+            gigs.writeGigs(storage,c.rows,ids);planning.writePlanningRecords(storage,[]);
+            const unrelated="fmr_v1_manual_work_library";
+            storage.setItem(unrelated,"unchanged-library");
+            const boundaryKey="local-compound-boundary";
+            const make=()=>createWriterGate({storage,boundaryKey,ownsStorage:()=>true,readPending:async()=>false});
+            let gate=make();await gate.start();gate.markLocalOnly();
+            const history=routes.prepareRouteHistoryWrite(storage,c.after,ids);
+            const marker=c.assignments?gate.preparePlan(JSON.stringify(c.assignments),JSON.stringify(history)):
+                gate.prepareCompound(JSON.stringify(c.afterRows),JSON.stringify(history),c.event);
+            assert.equal(marker.localOnly,true);
+            assert.equal(gate.canWrite(),false);
+            const writers={gigs:()=>gigs.writeGigs(storage,c.afterRows,ids),
+                planning:()=>planning.writePlanningRecords(storage,c.assignments),
+                history:()=>routes.writeRouteHistory(storage,routes.markRestoreReplacement(history),ids)};
+            const actual=fn=>{globalThis.FMRLocalWorkWriterGate=gate;
+                try{return fn();}finally{delete globalThis.FMRLocalWorkWriterGate;}};
+            if(interruption==="partial"){
+                rejectKey=routes.STORAGE_KEY;
+                assert.throws(()=>actual(()=>gate.finishCompound(marker,writers)),/fixture interruption/);
+                assert.equal(gate.boundaryState(marker),"partial");
+            }else if(interruption==="committed"){
+                rejectKey=boundaryKey;
+                assert.throws(()=>actual(()=>gate.finishCompound(marker,writers)),/fixture interruption/);
+                assert.equal(gate.boundaryState(marker),"committed");
+            }else if(interruption==="none"){
+                actual(()=>gate.finishCompound(marker,writers));
+                assert.equal(gate.readBoundary().kind,"local-only");
+            }
+            if(interruption!=="none"){
+                assert.equal(gate.readBoundary().kind,marker.kind);
+                if(interruption!=="committed")assert.throws(()=>gate.clearBoundary(marker),
+                    {code:"LOCAL_WRITER_BOUNDARY_CHANGED"});
+                await assert.rejects(gate.runProjection(()=>assert.fail("no projection over interrupted local work")),
+                    {code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+                gate=make();await gate.start();
+                // A third value in an untouched owner must prevent recovery.
+                const other=c.assignments?gigs.GIGS_STORAGE_KEY:planning.PLANNING_STORAGE_KEY;
+                const old=storage.getItem(other);
+                storage.setItem(other,"fixture-divergence");
+                assert.throws(()=>actual(()=>gate.recoverLocalCompound(ids)),
+                    {code:"LOCAL_WRITER_BOUNDARY_CHANGED"});
+                storage.setItem(other,old);
+                if(interruption==="prepared"){
+                    const vm=require("node:vm"),fs=require("node:fs");
+                    const src=fs.readFileSync(require.resolve("../manual-gigs.js"),"utf8");
+                    const start=src.indexOf("    function initialize() {");
+                    const end=src.indexOf("        installBackupRestoreHook();",start);
+                    assert.ok(start>=0&&end>start);
+                    const context={root:{FMRLocalWorkWriterGate:gate},localStorage:storage,
+                        routeHistoryContract:routes,routeHistory:routes.readRouteHistory(storage),
+                        activeRouteSlot:"google",routeIds:[],currentStopIds:()=>ids,
+                        manualGigs:[],manualWorkLibrary:null,readSyncGigs:()=>gigs.readGigs(storage),
+                        readGigs:gigs.readGigs,readManualWork:()=>({}),setManualWorkStatus:msg=>assert.fail(msg),
+                        persistManualGigs:()=>assert.fail("no extra startup gig write"),
+                        captureGigProperties:()=>assert.fail("no unrelated library write")};
+                    vm.runInNewContext(src.slice(start,end)+"}\n",context);
+                    actual(()=>context.initialize());
+                    assert.deepEqual(JSON.parse(JSON.stringify(context.routeHistory)),JSON.parse(JSON.stringify(history)));
+                    assert.deepEqual(context.routeIds,history.google?.routeIds??[]);
+                }else assert.equal(actual(()=>gate.recoverLocalCompound(ids)),true);
+            }
+            assert.deepEqual(gate.readBoundary(),{version:1,kind:"local-only"});
+            assert.equal(actual(()=>gate.recoverLocalCompound(ids)),false);
+            assert.equal(gate.canWrite(),true);
+            assert.deepEqual(gigs.readGigs(storage),c.afterRows);
+            assert.deepEqual(planning.readPlanningRecords(storage),c.assignments??[]);
+            assert.deepEqual(routes.readRouteHistory(storage),history);
+            assert.equal(storage.getItem(unrelated),"unchanged-library");
+            assert.deepEqual(routes.readRouteHistory(storage).pending,c.before.pending);
+        }
+    }
 });

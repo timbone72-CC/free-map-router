@@ -1307,11 +1307,24 @@
     }
 
     function initialize() {
-        const recovering=root.FMRLocalWorkWriterGate?.canWrite()===false;
+        const gate=root.FMRLocalWorkWriterGate;
+        const pending=gate?.readBoundary();
+        const localCompound=pending?.localOnly===true&&["compound-gig","compound-plan"].includes(pending.kind);
+        if(localCompound){
+            try{
+                if(gate.recoverLocalCompound(currentStopIds())){
+                    routeHistory=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
+                    routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+                }
+            }catch(error){
+                setManualWorkStatus(error?.message||"Interrupted local work needs review. Saved work is kept.");
+            }
+        }
+        const recovering=gate?.canWrite()===false;
         manualGigs = recovering?readSyncGigs():readGigs(localStorage, currentStopIds());
-        if(!recovering)persistManualGigs(manualGigs);
+        if(!recovering&&!localCompound)persistManualGigs(manualGigs);
         manualWorkLibrary = readManualWork(localStorage);
-        if(!recovering)captureGigProperties({ touch: false });
+        if(!recovering&&!localCompound)captureGigProperties({ touch: false });
         const scheduled=root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled";
         if(scheduled){
             try{finishScheduledLocal(root.FMRLocalWorkWriterGate.readBoundary());}

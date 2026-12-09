@@ -504,6 +504,8 @@
         // exact local and shared work, not a silent last-writer choice.
         async function localJoinReview(p,m){
             const b=boundary();
+            check(!(b?.localOnly===true&&["compound-gig","compound-plan"].includes(b.kind)),
+                "ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(b?.kind==="compound-scheduled")check(!b.localOnly&&gigOwner.verifyScheduledLocal?.(b)===true&&
                 writerGate.verifyScheduledCommit(b)===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
             check(!await noPending(p),"ROUTE_DEVICE_JOINED");
@@ -549,6 +551,8 @@
 
         async function pristineMigrationReview(p,m){
             const b=boundary();
+            check(!(b?.localOnly===true&&["compound-gig","compound-plan"].includes(b.kind)),
+                "ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(b?.kind==="compound-scheduled")check(!b.localOnly&&gigOwner.verifyScheduledLocal?.(b)===true&&
                 writerGate.verifyScheduledCommit(b)===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
             check(!await noPending(p),"ROUTE_DEVICE_JOINED");
@@ -626,7 +630,10 @@
         }
 
         async function uncapturedRouteReview(p,m){
-            check(boundary()?.kind!=="compound-scheduled","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            const b=boundary();
+            check(b?.kind!=="compound-scheduled"&&
+                !(b?.localOnly===true&&["compound-gig","compound-plan"].includes(b.kind)),
+                "ROUTE_DEVICE_LOCAL_BOUNDARY");
             const s=await noPending(p);
             check(s,"ROUTE_DEVICE_JOIN");
             const current=snapshot(),r=await remote(m);
@@ -1008,25 +1015,25 @@
             const phase=writerGate.boundaryState(b);
             const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
             const current=snapshot();
-            const scheduled=b.kind==="compound-scheduled";
+            const scheduled=b.kind==="compound-scheduled",localOnly=b.localOnly===true;
             if(scheduled)check(gigOwner.verifyScheduledLocal?.(b)===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
-            if(phase==="prepared"&&!scheduled){
+            if(phase==="prepared"&&!scheduled&&!localOnly){
                 check(await digest(current)===await digest(boundaryBefore(b)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
                 writerGate.clearBoundary(b);
                 return {done:true,current};
             }
-            check(phase==="partial"||phase==="committed"||scheduled&&phase==="prepared","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(phase==="partial"||phase==="committed"||(scheduled||localOnly)&&phase==="prepared","ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(phase==="committed"&&!b.localOnly&&await digest(current)===acknowledged){
                 writerGate.clearBoundary(b);
                 return {done:true,current};
             }
-            check(scheduled&&b.localOnly||await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(localOnly||await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
             const ids=new Set(m.references.map(r=>r.localId));
             const history=JSON.parse(b.after.history),gigs=JSON.parse(b.after.gigs??"[]"),
                 planning=JSON.parse(b.after.planning??"[]");
             check(semantic(history,copy(routes.normalizeRouteHistory(history,ids)))&&
                 (b.kind==="compound-plan"||gigs.every(g=>ids.has(g.stopId))),"ROUTE_DEVICE_GENERATION");
-            if(scheduled||phase==="partial")writerGate.finishCompound(b,{
+            if(scheduled||localOnly||phase==="partial")writerGate.finishCompound(b,{
                 gigs:()=>gigOwner.applySyncGigs(current.gigs,gigs),
                 planning:()=>planningOwner.applySyncPlanning(current.planning,planning),
                 history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(history),ids),
@@ -1036,7 +1043,11 @@
             check(writerGate.boundaryState(b)==="committed"&&semantic(next.history,history)&&
                 semantic(next.gigs,gigs)&&semantic(next.planning,planning),"ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(refreshPresentation)check(refreshPresentation(history)===true,"LOCAL_WORK_PRESENTATION");
-            if(scheduled&&b.localOnly){writerGate.clearBoundary(b);return {done:true,current:next};}
+            if(localOnly){
+                if(scheduled)writerGate.clearBoundary(b);
+                check(boundary()?.kind==="local-only","ROUTE_DEVICE_LOCAL_BOUNDARY");
+                return {done:true,current:next};
+            }
             return {done:false,current:next};
         }
         async function resolveRowBoundary(root,current,event){

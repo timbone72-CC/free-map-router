@@ -168,7 +168,9 @@
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     ["gigs","planning"].includes(b.field)&&typeof b.after==="string"&&
                     b.event?.kind===(b.field==="gigs"?"gig":"planning")||
-                b.kind==="compound-gig"&&exact(b,["version","kind","before","after","event"])&&
+                b.kind==="compound-gig"&&exact(b,["version","kind","before","after","event",
+                    ...(Object.hasOwn(b,"localOnly")?["localOnly"]:[])])&&
+                    (!Object.hasOwn(b,"localOnly")||b.localOnly===true)&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     exact(b.after,Object.keys(keys))&&Object.values(b.after).every(textOrNull)&&
                     typeof b.after.history==="string"&&typeof b.after.gigs==="string"&&
@@ -184,7 +186,9 @@
                     typeof b.libraryAfter==="string"&&typeof b.localOnly==="boolean"&&
                     exact(b.event,["kind","action","templateId","gigId","at","date"])&&
                     b.event.kind==="route"&&b.event.action==="scheduled-gig"||
-                b.kind==="compound-plan"&&exact(b,["version","kind","before","after","event"])&&
+                b.kind==="compound-plan"&&exact(b,["version","kind","before","after","event",
+                    ...(Object.hasOwn(b,"localOnly")?["localOnly"]:[])])&&
+                    (!Object.hasOwn(b,"localOnly")||b.localOnly===true)&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     exact(b.after,Object.keys(keys))&&Object.values(b.after).every(textOrNull)&&
                     typeof b.after.history==="string"&&typeof b.after.planning==="string"&&
@@ -319,9 +323,9 @@
         function prepareCompound(gigs,history,event){
             if(!boundaryKey)return null;
             check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
-            if(readBoundary()?.kind==="local-only")return null;
+            const localOnly=readBoundary()?.kind==="local-only";
             const before=rawWork(),after={...before,gigs,history};
-            const b={version:1,kind:"compound-gig",before,after,event};
+            const b={version:1,kind:"compound-gig",before,after,event,...(localOnly?{localOnly:true}:{})};
             validateCompound(b);
             if(Object.keys(keys).every(f=>before[f]===after[f]))return null;
             writeBoundary(b);
@@ -330,9 +334,10 @@
         function preparePlan(planning,history){
             if(!boundaryKey)return null;
             check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
-            if(readBoundary()?.kind==="local-only")return null;
+            const localOnly=readBoundary()?.kind==="local-only";
             const before=rawWork(),after={...before,planning,history};
-            const b={version:1,kind:"compound-plan",before,after,event:{kind:"route",action:"day-assignment"}};
+            const b={version:1,kind:"compound-plan",before,after,event:{kind:"route",action:"day-assignment"},
+                ...(localOnly?{localOnly:true}:{})};
             validateCompound(b);
             if(Object.keys(keys).every(f=>before[f]===after[f]))return null;
             writeBoundary(b);
@@ -368,6 +373,29 @@
                 }finally{permit=null;}
             }
             check(boundaryState(b)==="committed","LOCAL_WRITER_BOUNDARY_CHANGED");
+            // Local-only compound writes can finish without any shared
+            // acknowledgment. Restore their original fence, never authorize
+            // capture of the accumulated local divergence.
+            if(b.localOnly===true&&!scheduled)clearBoundary(b);
+        }
+        function recoverLocalCompound(validIds){
+            const b=readBoundary();
+            if(!b?.localOnly||!["compound-gig","compound-plan"].includes(b.kind))return false;
+            const routes=globalThis.FMRRouteHistory,gigs=globalThis.FMRGigContract,
+                planning=globalThis.FMRWorkItemPlanning;
+            const history=JSON.parse(b.after.history),rows=JSON.parse(b.after.gigs??"[]"),
+                assignments=JSON.parse(b.after.planning??"[]");
+            check(validIds instanceof Set&&
+                JSON.stringify(routes.normalizeRouteHistory(history,validIds))===b.after.history&&
+                JSON.stringify(gigs.normalizeGigList(rows,{validStopIds:validIds}))===JSON.stringify(rows)&&
+                JSON.stringify(planning.normalizePlanningList(assignments))===JSON.stringify(assignments),
+                "LOCAL_WRITER_BOUNDARY_CHANGED");
+            finishCompound(b,{
+                gigs:()=>gigs.writeGigs(storage,rows,validIds),
+                planning:()=>planning.writePlanningRecords(storage,assignments),
+                history:()=>routes.writeRouteHistory(storage,routes.markRestoreReplacement(history),validIds)
+            });
+            return true;
         }
         function boundaryState(b){
             if(["compound-gig","compound-plan","compound-scheduled"].includes(b?.kind)){
@@ -405,6 +433,12 @@
                 verifyScheduledCommit(expected);
                 if(expected.localOnly){writeBoundary({version:1,kind:"local-only"});return;}
             }
+            if(expected.localOnly===true&&["compound-gig","compound-plan"].includes(expected.kind)){
+                check(boundaryState(expected)==="committed","LOCAL_WRITER_BOUNDARY_CHANGED");
+                validateCompound(expected);
+                writeBoundary({version:1,kind:"local-only"});
+                return;
+            }
             storage.removeItem(boundaryKey);
             check(storage.getItem(boundaryKey)===null,"LOCAL_WRITER_BOUNDARY_INVALID");
         }
@@ -438,7 +472,10 @@
         }
 
         async function runProjection(fn){
-            check(readBoundary()?.kind!=="compound-scheduled","LOCAL_WRITER_RECOVERY_REQUIRED");
+            const b=readBoundary();
+            check(b?.kind!=="compound-scheduled"&&
+                !(b?.localOnly===true&&["compound-gig","compound-plan"].includes(b.kind)),
+                "LOCAL_WRITER_RECOVERY_REQUIRED");
             check(started&&owns()&&!running&&!capturing,
                 "LOCAL_WRITER_NOT_OWNER");
 
@@ -460,7 +497,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
-            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,assertLibraryWrite,finishCompound,boundaryState,verifyScheduledCommit,clearBoundary,
+            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,assertLibraryWrite,finishCompound,recoverLocalCompound,boundaryState,verifyScheduledCommit,clearBoundary,
             runProjection,writeProjection,dispose
         });
     }

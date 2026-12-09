@@ -1403,3 +1403,61 @@ CI, independent preservation, explicit Level 3 approval and candidate
 acceptance remain open. ACTIVE_ROUTE_SYNC_ENABLED remains false. No
 live writes or deployment. Rollback by reviewed corrective commit on
 this inactive draft, retaining unresolved local recovery evidence.
+
+## Local-only compound recovery — 2026-12-09 Central
+
+Level 3 inactive-draft continuation from 49ed958066fb574f0ba66d308ee27762d86adfc9.
+Owner directed reconciliation of remaining local-only compound recovery.
+Scope resynchronized against the existing Phase 2K acceptance ledger,
+current AGENTS.md and ownership boundaries. No new writer, resource,
+authority, queue, or release authorization.
+
+The two existing compound preparations previously returned no marker
+inside a local-only fence, leaving gig membership, routed moves/deletion,
+bulk manual-work clearing and Day assignment/lock changes vulnerable to
+interruption between owner writes. The same compound marker now records
+the existing local-only scope, using an optional true-only flag; ordinary
+compound markers retain their prior format. The existing byte-specific
+owner permits and exact before/after checks are retained. Completion
+restores the original fence rather than deleting it or staging an outbound
+save. A prepared, partial or fully committed local-only compound transition
+can finish using its exact recorded intended bytes; an unrelated third
+value or invalid saved reference stops recovery. No new change is inferred.
+Explicit join, uncaptured route review and remote projection cannot
+consume an unresolved local-only compound marker.
+
+The manual-gig initialization owner completes the exact local recovery
+through the existing canonical storage owners before ordinary gig/library
+initialization writes, including when a device reopens offline or before
+joining synchronization. Route presentation state is reread and planning
+initialization uses its existing stored-value read. The unified runtime
+also recognizes the local-only marker, returns after restoring its fence
+and does not stage a new outbound operation. Already authorized pending
+head bytes are retained; only the preexisting queued save may drain. The
+scheduled-gig compound mechanism from the preceding batch is preserved.
+
+Focused evidence: five owner transitions exercised at four interruption
+states (before either write, between writes, after both writes but before
+fence restoration, and uninterrupted). Exact saved identities, route
+history, pending workbook state and unrelated library bytes were retained.
+Actual manual-gig initialization prefix was exercised with canonical local
+storage contracts; incomplete marker deletion and projection blocked,
+third-value divergence refused, reopen restored the original fence.
+Authenticated simulated transport verified interrupted local membership
+behind an immutable pending operation, wrong notification rejection,
+no new outbound entry, prior queue drain, and continued remote/local review
+separation. Changed asset pins verified through the offline workspace shell.
+
+Affected suite result: 58/58 passed, zero failures or skips. Changed
+JavaScript syntax and diff checks passed.
+This is local recovery and simulated transport evidence, not actual
+browser power-loss or field acceptance. Local-only changes still require
+their existing explicit review; this batch does not broaden publication
+eligibility, address generation authority, or recovery of older changes
+already interrupted without a marker. Selected-but-unrouted transitions,
+retirement/broader conflict isolation, busy/quota/presentation and actual
+browser/device acceptance remain to be reconciled. No workbook/router
+handoff impact; retain existing integration evidence and accepted field
+deferments. Activation remains false. No live writes or deployment.
+Rollback by a reviewed corrective commit on this draft, retaining any
+unresolved local recovery evidence.
