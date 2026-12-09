@@ -82,6 +82,7 @@
             const message={
                 synced:"Route and gig save verified.",
                 offline:"Offline — changes remain on this device.",
+                queued:"Shared saves still queued; synchronization will continue when available.",
                 review:"Route or gig changes need review.",
                 paused:"Route and gig synchronization paused.",
                 unchanged:"No shared change was needed."
@@ -192,7 +193,9 @@
                     invalidate();
                     await runtime.joinLocal(review);
                     const result=await runtime.resumeOutbound();
-                    status.textContent=result.localChanged
+                    status.textContent=result.pending
+                        ?"Reviewed route save is queued."
+                        :result.localChanged
                         ?"Shared route saved; newer local work needs review."
                         :"Local route published and verified.";
                 }));
@@ -215,7 +218,9 @@
                     invalidate();
                     await runtime.joinPristineMigration(review);
                     const result=await runtime.resumeOutbound();
-                    status.textContent=result.localChanged
+                    status.textContent=result.pending
+                        ?"Reviewed initial work is queued; remaining saves have not been verified yet."
+                        :result.localChanged
                         ?"Initial work saved; newer local changes need review."
                         :"Reviewed initial work published and verified.";
                 }));
@@ -234,7 +239,9 @@
                 }
                 const result=await runtime[method]();
                 root.FMRRouteBridge?.setRouteStatus?.("Route synchronization checked.");
-                status.textContent=result?.localChanged
+                status.textContent=result?.pending
+                    ?"More shared saves remain queued."
+                    :result?.localChanged
                     ?"Save verified; newer local changes still need review."
                     :"Recovery or save checked. Review again if needed.";
             })));

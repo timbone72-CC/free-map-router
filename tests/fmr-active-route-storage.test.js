@@ -1283,19 +1283,19 @@ test("durable mixed offline tail preserves signed head, exact local evidence and
     assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
     assert.equal(records.get(stateKey).tail,undefined);
 
-    // Bounded queue: a ninth tail entry never replaces earlier evidence.
+    // Bounded queue: a 64th tail entry never replaces earlier evidence.
     // All already captured actions remain durable; the excess local edit
     // is honestly reported as not acknowledged.
     online=false;
     let old=copy(savedGigs[0]);
-    for(let n=0;n<9;n++){
+    for(let n=0;n<64;n++){
         const next={...old,notes:"bounded "+n};
         savedGigs[0]=next;
         await create().captureGigOwner({kind:"gig",action:"edit",before:old,after:next});
         old=next;
     }
     const bounded=copy(records.get(stateKey));
-    assert.equal(bounded.tail.length,8);
+    assert.equal(bounded.tail.length,63);
     const excess={...old,notes:"over the limit"};
     savedGigs[0]=excess;
     await assert.rejects(create().captureGigOwner({kind:"gig",action:"edit",before:old,after:excess}),
@@ -1303,10 +1303,16 @@ test("durable mixed offline tail preserves signed head, exact local evidence and
     assert.deepEqual(records.get(stateKey),bounded);
     assert.equal((await create().localReviewStatus()).localChanged,true);
     online=true;
+    for(const remaining of [48,32,16]){
+        const batch=await create().resumeOutbound();
+        assert.deepEqual(batch,{pending:true,remaining,localChanged:true});
+        assert.equal((await create().localReviewStatus()).queuedCount,remaining);
+        assert.equal(savedGigs[0].notes,"over the limit");
+    }
     const drained=await create().resumeOutbound();
     assert.deepEqual(drained,{pending:false,localChanged:true});
     assert.equal(savedGigs[0].notes,"over the limit");
-    assert.equal((await call("activeRouteRead",null)).record.payload.independentGigs[0].gig.notes,"bounded 8");
+    assert.equal((await call("activeRouteRead",null)).record.payload.independentGigs[0].gig.notes,"bounded 63");
     assert.equal((await create().receiveNewer()).code,"ROUTE_DEVICE_LOCAL_CHANGED");
     f.backupUnchanged();
 });
@@ -1596,5 +1602,35 @@ test("signed routed gig move retains workbook work, locked planning, Day and rec
     assert.deepEqual(savedPlanning,[plan]);
     assert.deepEqual(copy(routes.readRouteHistory(routeStorage)),movedHistory);
     assert.equal(f.writes().length,3);
+
+    // Defer a routed address move behind another exact offline owner
+    // event. The previous history is bound to the queued tip evidence.
+    online=false;
+    const independentGig=gigs.createGig({id:"offline-independent",stopId:"local-a",routeIncluded:false},
+        {now:"2026-12-07T14:00:00Z"});
+    savedGigs=[moved,independentGig];
+    await create().captureGigOwner({kind:"gig",action:"create",before:null,after:independentGig});
+    const head=copy(records.get(key).pending);
+    const movedBack={...moved,stopId:"local-a",updatedAt:"2026-12-07T15:00:00.000Z"};
+    const historyBefore=copy(routes.readRouteHistory(routeStorage));
+    const back=routes.prepareRoutedGigMove(historyBefore,moved,movedBack,{
+        now:"2026-12-07T15:00:00.000Z",validIds:ids});
+    savedGigs=[movedBack,independentGig];
+    routes.writeRouteHistory(routeStorage,back,ids);
+    const event={kind:"gig",action:"edit",before:moved,after:movedBack};
+    await assert.rejects(create().captureGigOwner(event),{code:"ROUTE_DEVICE_PENDING"});
+    const wrong=copy(historyBefore);wrong.activePlan.revision++;
+    await assert.rejects(create().captureGigOwner({...event,beforeHistory:wrong}),{code:"GIG_SYNC_ROUTE_REVIEW"});
+    assert.deepEqual(records.get(key).pending,head);
+    await create().captureGigOwner({...event,beforeHistory:historyBefore});
+    assert.deepEqual(records.get(key).pending,head);
+    assert.deepEqual(records.get(key).tail[0].operation.transfers,[{id:gig.id,direction:"move"}]);
+    online=true;
+    await create().resumeOutbound();
+    const final=(await call("activeRouteRead",null)).record.payload;
+    assert.equal(final.work.gigs[0].stopId,f.stopId);
+    assert.deepEqual(final.independentGigs.map(r=>r.gig.id),[independentGig.id]);
+    assert.deepEqual(final.work.planning,[plan]);
+    assert.equal(f.writes().length,5);
     f.backupUnchanged();
 });

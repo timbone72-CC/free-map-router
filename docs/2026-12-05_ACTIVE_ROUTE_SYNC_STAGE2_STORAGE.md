@@ -910,3 +910,54 @@ rapid capture, retired-generation, integration, independent preservation,
 and field acceptance blockers and accepted deferments. Keep draft and
 activation false. No live data, workbook, deployment or infrastructure
 change. Rollback through reviewed corrective commit on draft only.
+
+## Offline capacity, capture and recovery integration — inactive draft
+
+Baseline `29041619b546801100d94b30964792c0e942fed1`. Owner requested
+continuation, not activation or merge.
+
+- Increase the existing scoped device record's queue capacity from nine
+  to 64 operations (one head and up to 63 unsigned entries), retaining
+  the existing 3 MiB record and 1 MiB operation bounds. A single drain
+  processes at most 16 operations, retaining acknowledged progress and
+  the next exact head atomically. Existing refresh/reconnect owner retries
+  remaining work; no timer or second queue. Report partial drains as
+  pending, not synchronized. Actual available count depends on payload
+  size; 64 is a development bound, not a guarantee for every route.
+- The existing writer gate now reserves a synchronous capture boundary
+  on an explicit owner notification until its exact intent is durably
+  staged (or capture fails). Competing ordinary writes and projection are
+  refused during that boundary. Release before that event's outbound
+  transmission. A new capture can still wait behind an existing network
+  operation or busy address owner; a user may need to retry a blocked
+  action. Do not characterize this as unrestricted rapid-action support.
+  No new write-ahead queue: abrupt termination before intent staging can
+  leave unacknowledged local changes, which remain saved and require review.
+- Restore boundary now compares the exact durable local work digest to
+  the acknowledged device digest as well as checking the pending head
+  and projection journal. Do not let a restore overwrite an unacknowledged
+  local commit merely because no pending intent exists. Startup check
+  uses canonical route-history version 7 and existing owner storage keys;
+  invalid/unknown evidence fails closed. No restore behavior change when
+  route sync is dormant.
+- Deferred routed move may include the actual owner's exact before-history.
+  Reconstruct and compare the previous local evidence to the queue tip;
+  derive the same deterministic move and exact canonical transfer. Reject
+  missing/tampered evidence, preserve the earlier signed/unsigned head,
+  and retain all existing Day/completion/generation safeguards. Other
+  deferred membership/clear/delete transitions still require exact proof.
+
+Focused verification: 62/62 passed, including 64 queued operations,
+capacity overflow retaining earlier work, four bounded drain passes,
+lost-response replay, deferred routed move and tampered prior-history
+rejection, synchronous capture exclusion and release before send, partial
+queue reporting, and restore rejection over uncaptured local work. These
+are local authenticated storage and owner fixtures, not actual browser
+or device acceptance. The capture boundary is deliberately conservative;
+verify all actual owner paths, busy lifecycles, user-facing retry behavior,
+crash boundary, capacity/byte-limit usability and automatic continuation
+before enabling. Established historical migration, broader conflict
+isolation and retired-generation reconciliation remain unresolved.
+Keep all prior accepted deferments and final gates. No activation,
+merge, workbook, private live data, resource or deployment changes.
+Rollback via reviewed corrective commit on the draft only.

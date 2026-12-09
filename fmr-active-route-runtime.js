@@ -106,7 +106,7 @@
     // Explicit owner notifications, not a global route-history watcher.
     // A configured unified mount must supply the scope/busy gates and
     // install/dispose this object; this batch does not install it globally.
-    function createOwnerEvents({runtime,canRun,isConnected,isRoutePlanning,onState=()=>{}}={}){
+    function createOwnerEvents({runtime,canRun,isConnected,isRoutePlanning,onState=()=>{},writerGate=null}={}){
         if(typeof runtime?.captureRoute!=="function"||typeof runtime?.resumeOutbound!=="function"||
             ![canRun,isConnected,isRoutePlanning,onState].every(f=>typeof f==="function"))
             throw fail("ROUTE_RUNTIME_CONFIG");
@@ -116,10 +116,16 @@
         function notify(event){
             const e=clone(event);
             if(disposed)return Promise.resolve({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
+            let release=()=>{};
+            try{
+                if(writerGate)release=writerGate.beginCapture();
+            }catch(error){
+                return Promise.resolve(emit({status:"paused",code:error?.code??"LOCAL_WRITER_CAPTURE_PENDING"}));
+            }
             tail=tail.catch(()=>{}).then(async()=>{
-                if(disposed)return;
-                if(canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                 try{
+                    if(disposed)return;
+                    if(canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                     let independentPlanning=false;
                     if(e.kind==="gig"){
                         if(typeof runtime.captureGigOwner!=="function")
@@ -142,12 +148,15 @@
                         ...(e.kind==="route"&&["route-slot","complete-stop","map-complete","remaining-replan","day-context"].includes(e.action)
                             ?{coalesceUnsent:true}:{})
                     });
+                    release(); // The exact intent is durable before the network phase.
                     if(disposed||canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                     if(!staged.pending)return emit({status:"unchanged"});
                     if(isConnected()!==true)return emit({status:"offline",pending:true});
                     const result=await runtime.resumeOutbound();
-                    return emit(result.localChanged?{status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"}:{status:"synced",...result});
+                    return emit(result.localChanged?{status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"}:
+                        {status:result.pending?"queued":"synced",...result});
                 }catch(error){return emit({status:"paused",code:error?.code??"ROUTE_RUNTIME_UNCONFIRMED"});}
+                finally{release();}
             });
             return tail;
         }
@@ -171,6 +180,7 @@
                         if(sent.localChanged)return emit({
                             status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"
                         });
+                        if(sent.pending)return emit({status:"queued",...sent});
                         s=await runtime.localReviewStatus();
                     }
                     return emit(await runtime.receiveNewer());
@@ -243,7 +253,7 @@
                 connection.isConnected()===true,
             isRoutePlanning:(kind,id)=>
                 bridge.isCurrentRoutePlanning(kind,id),
-            onState
+            onState,writerGate
         });
 
         root.FMRLocalWorkWriterGate=writerGate;

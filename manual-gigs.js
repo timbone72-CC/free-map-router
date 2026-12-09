@@ -444,12 +444,13 @@
         document.getElementById("gigAddress")?.focus();
     }
 
-    function notifyGigCommit(action,before,after) {
+    function notifyGigCommit(action,before,after,beforeHistory=null) {
         try {
             root.FMRActiveRouteOwnerEvents?.notify?.({
                 kind:"gig",action,
                 before:before?{...before}:null,
-                after:after?{...after}:null
+                after:after?{...after}:null,
+                ...(beforeHistory?{beforeHistory}: {})
             });
         } catch { /* keep committed local work */ }
     }
@@ -952,7 +953,7 @@
 
         if (gigMutationBusy) return;
         gigMutationBusy = true;
-        let committedGigEvent=null;
+        let committedGigEvent=null, committedBeforeHistory=null;
         try {
             const stop = await findOrCreateStop(address);
             const previous = editingGigId
@@ -993,6 +994,7 @@
                         if(JSON.stringify(actual)===JSON.stringify(priorHistory))persistManualGigs(priorGigs);
                         throw error;
                     }
+                    committedBeforeHistory=JSON.parse(JSON.stringify(priorHistory));
                     refreshActiveRouteFromHistory();
                 }else{
                 if (
@@ -1044,7 +1046,7 @@
             gigMutationBusy = false;
             if(committedGigEvent){
                 const {action,before,after}=committedGigEvent;
-                notifyGigCommit(action,before,after);
+                notifyGigCommit(action,before,after,committedBeforeHistory);
             }
         }
     }

@@ -164,7 +164,8 @@ test("additional explicit route owners use the existing capture queue",async()=>
 });
 test("startup gate checks the exact scoped journal before any owner write; restore cannot bypass pending work",async()=>{
     const guard=require("../fmr-local-work-writer-gate.js");
-    const f=fixture(),records=new Map(),storage={};
+    const f=fixture(),records=new Map(),values=new Map();
+    const storage={getItem:k=>values.get(k)??null};
     const reversed=Object.fromEntries(Object.entries(scope).reverse());
     const keys=guard.scopedKeys(reversed);
     assert.deepEqual(keys,guard.scopedKeys(scope));
@@ -175,7 +176,7 @@ test("startup gate checks the exact scoped journal before any owner write; resto
         FMRSharedSyncQueue:{createIndexedDBStore:()=>({
             read:async k=>records.get(k)??null
         })},
-        localStorage:storage,indexedDB:{}
+        localStorage:storage,indexedDB:{},crypto:require("node:crypto").webcrypto
     };
     const prepared=await guard.prepareLocalWriter(root);
     assert.equal(prepared.gate.canWrite(),false);
@@ -184,8 +185,14 @@ test("startup gate checks the exact scoped journal before any owner write; resto
     records.delete(keys.journal);
     records.set(keys.device,{version:2,pending:{operation:{}}});
     await assert.rejects(guard.verifyRestoreBoundary(prepared),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
-    records.set(keys.device,{version:2,pending:null});
+    const digest=require("node:crypto").createHash("sha256").update(JSON.stringify({
+        gigs:[],history:{activePlan:null,pending:null,version:7},planning:[]
+    })).digest("hex");
+    records.set(keys.device,{version:2,pending:null,localDigest:digest});
     assert.equal(await guard.verifyRestoreBoundary(prepared),true);
+    values.set("fmr_v1_gigs",JSON.stringify([{id:"uncaptured-local"}]));
+    await assert.rejects(guard.verifyRestoreBoundary(prepared),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+    values.clear();
     await prepared.gate.runProjection(async()=>{});
     assert.equal(prepared.gate.canWrite(),true);
     f.scope({...scope,deviceId:"other"});
@@ -251,4 +258,42 @@ test("actual route bridge refreshes the durable route before rendering and rejec
     assert.deepEqual(context.routeIds,["old"]);
     assert.equal(bridge.refreshProjectedRoute(stored),true);
     assert.deepEqual(renders,["jobs","pending","route","gigs"]);
+});
+
+
+test("capture barrier immediately protects local writes, releases after durable stage and reports partial drain",async()=>{
+    const {createWriterGate}=require("../fmr-local-work-writer-gate.js");
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    const storage={},gate=createWriterGate({storage,ownsStorage:()=>true,readPending:async()=>false});
+    await gate.start();
+    let finishCapture,finishSend,finishStarted;
+    const started=new Promise(resolve=>{finishStarted=resolve;});
+    const states=[];
+    const runtime={
+        captureRoute:()=>new Promise(resolve=>{finishCapture=resolve;}),
+        resumeOutbound:()=>new Promise(resolve=>{finishSend=resolve;finishStarted();}),
+        localReviewStatus:async()=>({joined:true,pending:true}),
+        receiveNewer:async()=>assert.fail("partial drain is not complete")
+    };
+    const events=createOwnerEvents({runtime,writerGate:gate,canRun:()=>true,
+        isConnected:()=>true,isRoutePlanning:()=>true,onState:s=>states.push(s)});
+    const first=events.notify({kind:"route",action:"complete-stop"});
+    assert.equal(gate.canWrite(),false);
+    assert.throws(()=>gate.assertWrite(storage,"fmr_route_history_v1"),{code:"LOCAL_WRITER_CAPTURE_PENDING"});
+    await assert.rejects(gate.runProjection(async()=>{}),{code:"LOCAL_WRITER_NOT_OWNER"});
+    assert.equal((await events.notify({kind:"route",action:"map-complete"})).code,"LOCAL_WRITER_CAPTURE_PENDING");
+    while(!finishCapture)await Promise.resolve();
+    finishCapture({pending:true});
+    await started;
+    assert.equal(gate.canWrite(),true);
+    finishSend({pending:true,remaining:32,localChanged:false});
+    assert.equal((await first).status,"queued");
+    assert.equal(states.at(-1).remaining,32);
+    const refresh=events.refresh();
+    const previous=finishSend;
+    while(finishSend===previous)await Promise.resolve();
+    finishSend({pending:true,remaining:16,localChanged:false});
+    assert.equal((await refresh).status,"queued");
+    assert.equal(gate.canWrite(),true);
+    events.dispose();
 });

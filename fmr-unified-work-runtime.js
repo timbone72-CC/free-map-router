@@ -83,7 +83,7 @@
             const target={...await portable.project(record.payload,mapping,timingContextForDay,crypto),base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
             return {target,base:copy(b),payload:copy(record.payload)};
         }
-        const MAX_TAIL=8;
+        const MAX_TAIL=63, DRAIN_LIMIT=16;
         function orderedWork(gigs,planning){
             return {
                 gigs:[...gigs].sort((a,b)=>a.id.localeCompare(b.id)),
@@ -747,7 +747,10 @@
             },isConnected()===true);
         }
         function captureGigOwner(event){
-            check(exact(event,["kind","action","before","after"])&&
+            check(exact(event,["kind","action","before","after",
+                    ...(Object.hasOwn(event??{},"beforeHistory")?["beforeHistory"]:[])])&&
+                (!Object.hasOwn(event,"beforeHistory")||event.action==="edit"&&
+                    event.before&&event.after&&event.before.stopId!==event.after.stopId)&&
                 event.kind==="gig"&&
                 ["create","edit","delete"].includes(event.action),
                 "GIG_SYNC_INVALID");
@@ -784,8 +787,14 @@
                 previous.gigs=previous.gigs.filter(g=>g.id!==id);
                 if(before)previous.gigs.push(before);
             }
-            // Deferred membership-changing actions need exact route-delta
-            // proof; until that exists require the route itself unchanged.
+            if(mode===true&&Object.hasOwn(event,"beforeHistory")){
+                const expected=routes.prepareRoutedGigMove(event.beforeHistory,event.before,event.after,
+                    {now:current.history.activePlan?.updatedAt});
+                check(semantic(expected,current.history),"GIG_SYNC_ROUTE_REVIEW");
+                previous.history=copy(event.beforeHistory);
+            }
+            // Other membership-changing actions still require a separate
+            // exact transition, not a guessed prior route.
             check(semantic(await localEvidence(previous),last.localEvidence),
                 "ROUTE_DEVICE_PENDING");
             return queueTip(root);
@@ -923,7 +932,7 @@
                 online();check(!await p.pending(),"LOCAL_WORK_PENDING");
                 let s=await state();check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 if(!s.pending)return {pending:false};
-                for(let n=0;n<=MAX_TAIL;n++){
+                for(let n=0;n<DRAIN_LIMIT;n++){
                     const pending=s.pending;
                     await device.dispatchPending(pending,s.base,{transport,online,receiptValid,
                         readBase:async()=>{const r=await remote(m);progress(s,r,m);return r.base;},persist:()=>persist(s)});
@@ -943,7 +952,8 @@
                     await persist(next);
                     s=next;
                 }
-                throw Object.assign(Error("ROUTE_DEVICE_QUEUE_LIMIT"),{code:"ROUTE_DEVICE_QUEUE_LIMIT"});
+                return {pending:true,remaining:1+(s.tail?.length??0),
+                    localChanged:await digest(snapshot())!==(s.tail?.at(-1)?.localDigest??s.pending.localDigest)};
             });
         }
         function localReviewStatus(){
