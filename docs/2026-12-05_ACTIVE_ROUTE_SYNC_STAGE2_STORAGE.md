@@ -1615,3 +1615,35 @@ workbook preflight test and accepted field deferments retained; no live
 requests, writes, new permission, deployment or activation. Rollback via
 reviewed corrective commit on this draft, preserving unresolved journals
 and prior authorized queue state. Activation remains false.
+
+## Readiness regression correction and main reconciliation — 2026-12-09 Central
+
+Owner approved the focused package following the readiness audit in PR
+#284 comment 7562746017. Level 3 inactive draft baseline
+15ce1be5a2dac71d23e6135f98fee629b6a787d7; merge current main
+35819881a83dbb821077104c9c629669bdf347f3 into draft without rewriting
+history. Main-side changes limited to 28 lines of AGENTS.md. Existing
+scope resynchronization, acceptance ledger, feature ownership map,
+contracts, accepted deferments and independent merge gates retained.
+
+Exact-head CI run 48382474708 passed 1384/1387 tests, failed three:
+background route fence, local-only compound recovery and Google default
+workday fence. Syntax step skipped. The new marker error wrapper masked
+existing fixture exceptions. Classify recognized browser quota and
+storage access errors; rethrow other errors unchanged. No alteration
+of marker bytes, write ordering, failure-stop, recovery validation,
+queued saves or publication authority. Leave all three previously
+failing tests unchanged, extend existing quota test for access failure
+and unknown error propagation, update writer gate asset pin and its
+existing offline-shell assertion.
+
+Focused verification: all three prior failures and both affected
+diagnostic/asset tests passed; changed JavaScript syntax and diff checks
+passed. Final exact-head CI and independent preservation are separate
+gates; no claim of real-device acceptance. No workbook/router integration
+impact from this error-contract correction. Previously outstanding
+receiver acceptance, broader conflict isolation, historical migration,
+cross-file recurrence limits and field deferments remain open.
+No live writes, new storage, permission, service, deployment, activation
+or merge to main. Both activation holds remain. Rollback by reviewed
+corrective draft commit preserving unresolved recovery evidence.

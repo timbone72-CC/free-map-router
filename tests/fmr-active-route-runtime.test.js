@@ -408,14 +408,22 @@ test("manual recovery selects exact recorded evidence without draining earlier q
 });
 test("quota before local marker preserves data; after marker preserves exact evidence",async()=>{
     const {createWriterGate}=require("../fmr-local-work-writer-gate.js");
-    const values=new Map([["fmr_route_history_v1","before"]]);let full=true;
+    const values=new Map([["fmr_route_history_v1","before"]]);let full=true,errorName="QuotaExceededError";
     const storage={getItem:k=>values.get(k)??null,setItem(k,v){
-        if(full)throw Object.assign(Error("full"),{name:"QuotaExceededError"});
+        if(full)throw Object.assign(Error("fixture failure"),{name:errorName});
         values.set(k,v);},removeItem:k=>values.delete(k)};
     const make=()=>createWriterGate({storage,ownsStorage:()=>true,readPending:async()=>false,boundaryKey:"marker"});
     const gate=make();await gate.start();
     assert.throws(()=>gate.prepareRouteWrite(storage,"fmr_route_history_v1","after"),{code:"SYNC_STORAGE_QUOTA"});
     assert.equal(values.get("fmr_route_history_v1"),"before");assert.equal(gate.readBoundary(),null);
+    for(errorName of ["SecurityError","InvalidStateError"]){
+        assert.throws(()=>gate.prepareRouteWrite(storage,"fmr_route_history_v1","after"),{code:"SYNC_STORAGE_UNAVAILABLE"});
+        assert.equal(values.get("fmr_route_history_v1"),"before");assert.equal(gate.readBoundary(),null);
+    }
+    errorName="Error";
+    assert.throws(()=>gate.prepareRouteWrite(storage,"fmr_route_history_v1","after"),/fixture failure/);
+    assert.equal(values.get("fmr_route_history_v1"),"before");assert.equal(gate.readBoundary(),null);
+    errorName="QuotaExceededError";
     full=false;gate.prepareRouteWrite(storage,"fmr_route_history_v1","after");
     const boundary=gate.readBoundary();full=true;
     assert.throws(()=>storage.setItem("fmr_route_history_v1","after"),{name:"QuotaExceededError"});

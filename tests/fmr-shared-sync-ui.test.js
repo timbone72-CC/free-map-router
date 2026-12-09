@@ -86,7 +86,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.3":file==="fmr-local-work-writer-gate.js"?"?v=1.0.3":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.3":file==="fmr-local-work-writer-gate.js"?"?v=1.0.4":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);
