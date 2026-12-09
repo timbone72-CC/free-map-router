@@ -2010,3 +2010,194 @@ test("single gig and planning write-ahead records recover exact committed rows a
     assert.equal(f.writes().length,4);
     f.backupUnchanged();
 });
+
+test("compound gig membership move and deletion recover exact partial owner writes without replacing pending head",async()=>{
+    const {webcrypto}=require("node:crypto");
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js");
+    const f=fixture({routeGuard:true}),ws={authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,
+        grantSubject:scope.subject,version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
+    const service=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const ctx={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>true};
+    const call=(kind,input)=>service.handle(kind,{...ctx,input});
+    const map={workspaceEpoch:f.addresses.epoch,references:[{localId:"local-a",serverId:f.stopId,generation:1}]};
+    const records=new Map(),values=new Map(),sent=[];
+    const boundaryKey="fixture-route-boundary";
+    const routeStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),
+        removeItem:k=>values.delete(k)};
+    const {createWriterGate}=require("../fmr-local-work-writer-gate.js");
+    const gate=()=>createWriterGate({storage:routeStorage,boundaryKey,
+        ownsStorage:()=>true,readPending:async()=>false});
+    let writerGate=gate();
+    await writerGate.start();
+    let savedGigs=[],savedPlanning=[],online=true,lose=false;
+    let afterReceipt=null;
+    const copy=v=>JSON.parse(JSON.stringify(v));
+    const create=()=>createUnifiedWorkRuntime({writerGate,scope:{environment:"candidate",...scope,deviceId},
+        addressController:{withVerifiedRouteMapping:async(o,fn)=>{assert.ok(!o.online||online);return fn(map);}},
+        transport:{read:()=>call("activeRouteRead",null),
+            retireDeletedReferences:()=>call("activeRouteRetire",{}),
+            prepareIntent:(operation,base)=>call("activeRouteIntent",{operation,base}),
+            save:async(operation,proof)=>{sent.push(JSON.stringify({operation,proof}));
+                const result=await call("activeRouteSave",{operation,proof});if(lose)throw Error("lost receipt");return result;}},
+        store:{read:async k=>copy(records.get(k)??null),replace:async(k,v)=>{
+            records.set(k,copy(v));
+            if(v?.pending?.receipt&&afterReceipt){
+                const next=afterReceipt;
+                afterReceipt=null;
+                await next();
+            }
+        },
+        replacePair:async(k1,v1,k2,v2)=>{
+            records.set(k1,copy(v1));
+            records.set(k2,copy(v2));
+        }},
+        locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,routeStorage,
+        gigOwner:{readSyncGigs:()=>gigs.readGigs(routeStorage),canProjectSyncGigs:()=>true,
+            applySyncGigs:(before,after)=>{
+                assert.deepEqual(before,gigs.readGigs(routeStorage));
+                gigs.writeGigs(routeStorage,after);
+            }},
+        planningOwner:{readSyncPlanning:()=>planning.readPlanningRecords(routeStorage),applySyncPlanning:(before,after)=>{
+            assert.deepEqual(before,savedPlanning);savedPlanning=after;}},
+        canProject:()=>true,canUseLocal:()=>true,isConnected:()=>online});
+
+
+
+
+
+
+
+    const added=await f.addressStorage.save(f.addressAuth,f.addressOp());
+    const other=added.receipt.idRemap["local-b"];
+    map.references.push({localId:"local-b",serverId:other,generation:1});
+    const ids=new Set(["local-a","local-b"]);
+    const initial=routes.startPendingRoute(routes.stageWorkbookRoute(
+        routes.normalizeRouteHistory(null),["local-a"],"2026-12-06T12:00:00Z",
+        ids,{"local-a":["WO-1"]}).history,ids).history;
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(initial),ids);
+    await create().joinLocal(await create().inspectLocalJoin());
+    await create().resumeOutbound();
+    const g=gigs.createGig({id:"compound-gig",stopId:"local-a",routeIncluded:false},
+        {now:"2026-12-07T12:00:00Z"});
+    const createEvent={kind:"gig",action:"create",before:null,after:g};
+    function actual(fn){
+        globalThis.FMRLocalWorkWriterGate=writerGate;
+        try{return fn();}finally{delete globalThis.FMRLocalWorkWriterGate;}
+    }
+    async function reopen(){writerGate=gate();await writerGate.start();}
+    async function recover(){
+        globalThis.FMRLocalWorkWriterGate=writerGate;
+        try{return await create().recoverWorkWrite();}
+        finally{delete globalThis.FMRLocalWorkWriterGate;}
+    }
+    function prepare(nextRows,nextHistory,event){
+        const prepared=routes.prepareRouteHistoryWrite(routeStorage,nextHistory,ids);
+        const rows=gigs.normalizeGigList(nextRows,{validStopIds:ids});
+        const marker=writerGate.prepareCompound(JSON.stringify(rows),JSON.stringify(prepared),event);
+        return {marker,writers:{
+            gigs:()=>gigs.writeGigs(routeStorage,rows,ids),
+            history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(prepared),ids)
+        }};
+    }
+    actual(()=>gigs.writeGigs(routeStorage,[g],ids,{ownerEvent:createEvent}));
+    online=false;
+    await recover();
+    const key=[...records.keys()].find(k=>k.startsWith("active-route-device:"));
+    const head=copy(records.get(key).pending);
+    const selected={...g,routeIncluded:true,updatedAt:"2026-12-07T13:00:00.000Z"};
+    const membershipEvent={kind:"gig",action:"membership",before:g,after:selected};
+    const history=routes.setGigRouteMembership(routes.readRouteHistory(routeStorage),selected,true,ids);
+
+    // Interruption before either write is not permission to publish.
+    const untouched=prepare([selected],history,membershipEvent);
+    assert.equal(writerGate.boundaryState(untouched.marker),"prepared");
+    await reopen();await recover();
+    assert.deepEqual(records.get(key).pending,head);
+    assert.equal(writerGate.readBoundary(),null);
+    assert.deepEqual(gigs.readGigs(routeStorage),[g]);
+
+    // Interrupt after the first real owner write. Exact bytes for both
+    // intended fields remain in the one existing boundary record.
+    const staged=prepare([selected],history,membershipEvent);
+    assert.throws(()=>actual(()=>writerGate.finishCompound(staged.marker,{
+        ...staged.writers,history:()=>{throw Error("interrupted history");}
+    })),/interrupted history/);
+    assert.equal(writerGate.boundaryState(staged.marker),"partial");
+    await reopen();
+    assert.equal(writerGate.canWrite(),false);
+    // Tamper with the unrelated planning owner: neither recovery nor
+    // earlier queue authority may silently acknowledge it.
+    const planKey="fmr_work_item_planning_v1";
+    const previousPlan=routeStorage.getItem(planKey);
+    routeStorage.setItem(planKey,"[]");
+    if(previousPlan!=="[]"){
+        await assert.rejects(recover(),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+        if(previousPlan===null)routeStorage.removeItem(planKey);else routeStorage.setItem(planKey,previousPlan);
+    }
+    await recover();
+    assert.equal(writerGate.readBoundary(),null);
+    assert.deepEqual(records.get(key).pending,head);
+    assert.deepEqual(records.get(key).tail[0].operation.transfers,[{id:g.id,direction:"in"}]);
+
+    // Move a routed gig while two earlier offline actions are pending.
+    const prior=copy(routes.readRouteHistory(routeStorage));
+    const moved={...selected,stopId:"local-b",updatedAt:"2026-12-07T14:00:00.000Z"};
+    const move=prepare([moved],routes.prepareRoutedGigMove(prior,selected,moved,{
+        now:moved.updatedAt,validIds:ids}),{kind:"gig",action:"edit",before:selected,after:moved,beforeHistory:prior});
+    assert.throws(()=>actual(()=>writerGate.finishCompound(move.marker,{
+        ...move.writers,history:()=>{throw Error("interrupted move");}
+    })),/interrupted move/);
+    await reopen();await recover();
+    assert.equal(records.get(key).tail.length,2);
+    assert.deepEqual(records.get(key).tail[1].operation.transfers,[{id:g.id,direction:"move"}]);
+    assert.deepEqual(records.get(key).pending,head);
+    // Exact deletion of the routed occurrence, retaining address/workbook.
+    const deletion=prepare([],routes.setGigRouteMembership(routes.readRouteHistory(routeStorage),moved,false,ids),
+        {kind:"gig",action:"delete",before:moved,after:null});
+    assert.throws(()=>actual(()=>writerGate.finishCompound(deletion.marker,{
+        ...deletion.writers,history:()=>{throw Error("interrupted deletion");}
+    })),/interrupted deletion/);
+    await reopen();await recover();
+    assert.equal(records.get(key).tail.length,3);
+    assert.deepEqual(records.get(key).tail[2].operation.transfers,[{id:g.id,direction:"delete"}]);
+    assert.deepEqual(records.get(key).pending,head);
+    online=true;await create().resumeOutbound();
+    const payload=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(payload.independentGigs,[]);
+    assert.deepEqual(payload.work.gigs,[]);
+    assert.deepEqual(payload.history.activePlan.days[0].google.orderIdsByStopId[f.stopId],["WO-1"]);
+    assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
+    assert.equal(f.writes().length,6); // one address + seed + four exact saves
+
+    // Bulk clear uses the same single marker and preserves the gig itself.
+    const retained=gigs.createGig({id:"retained-gig",stopId:"local-a",routeIncluded:false},
+        {now:"2026-12-07T16:00:00Z"});
+    actual(()=>gigs.writeGigs(routeStorage,[retained],ids,{ownerEvent:{
+        kind:"gig",action:"create",before:null,after:retained}}));
+    await recover();await create().resumeOutbound();
+    const attached={...retained,routeIncluded:true,updatedAt:"2026-12-07T17:00:00.000Z"};
+    const attach=prepare([attached],routes.setGigRouteMembership(routes.readRouteHistory(routeStorage),attached,true,ids),
+        {kind:"gig",action:"membership",before:retained,after:attached});
+    actual(()=>writerGate.finishCompound(attach.marker,attach.writers));
+    await recover();await create().resumeOutbound();
+    const unselected={...attached,routeIncluded:false,updatedAt:"2026-12-07T18:00:00.000Z"};
+    const clear=prepare([unselected],require("../route-work-clear.js").clearManualGigRouteWork(
+        routes.readRouteHistory(routeStorage),ids).history,{kind:"route",action:"clear-manual-work"});
+    assert.throws(()=>actual(()=>writerGate.finishCompound(clear.marker,{
+        ...clear.writers,history:()=>{throw Error("interrupted bulk clear");}
+    })),/interrupted bulk clear/);
+    await reopen();await recover();await create().resumeOutbound();
+    const final=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(final.work.gigs,[]);
+    assert.equal(final.independentGigs[0].gig.id,retained.id);
+    assert.equal(final.independentGigs[0].gig.routeIncluded,false);
+    assert.deepEqual(final.history.activePlan.days[0].google.orderIdsByStopId[f.stopId],["WO-1"]);
+    assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
+    assert.equal(f.writes().length,9);
+    f.backupUnchanged();
+});

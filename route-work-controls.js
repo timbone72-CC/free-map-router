@@ -135,18 +135,34 @@
         const previousHistory = routeHistory;
 
         try {
-            writeGigs(localStorage, gigChange.next, gigChange.validIds);
-            refreshRouteUi(routeChange.history);
+            const gate=root.FMRLocalWorkWriterGate;
+            if(gate){
+                const prepared=routeHistoryContract.prepareRouteHistoryWrite(
+                    localStorage,routeChange.history,gigChange.validIds);
+                const rows=gigContract.normalizeGigList(gigChange.next,{validStopIds:gigChange.validIds});
+                const marker=gate.prepareCompound(JSON.stringify(rows),JSON.stringify(prepared),
+                    {kind:"route",action:"clear-manual-work"});
+                if(marker)gate.finishCompound(marker,{
+                    gigs:()=>writeGigs(localStorage,rows,gigChange.validIds),
+                    history:()=>refreshRouteUi(routeHistoryContract.markRestoreReplacement(prepared))
+                });
+                else{
+                    writeGigs(localStorage,gigChange.next,gigChange.validIds);
+                    refreshRouteUi(routeChange.history);
+                }
+            }else{
+                writeGigs(localStorage,gigChange.next,gigChange.validIds);
+                refreshRouteUi(routeChange.history);
+            }
         } catch (error) {
             try {
-                writeGigs(localStorage, gigChange.current, gigChange.validIds);
-                routeHistory = writeRouteHistory(
-                    localStorage,
-                    previousHistory,
-                    gigChange.validIds,
-                );
-                routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
-                renderAll();
+                if(!root.FMRLocalWorkWriterGate?.readBoundary?.()){
+                    writeGigs(localStorage, gigChange.current, gigChange.validIds);
+                    routeHistory = writeRouteHistory(
+                        localStorage,previousHistory,gigChange.validIds);
+                    routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+                    renderAll();
+                }
             } catch {
                 // Preserve the original error. Existing backup remains the recovery path.
             }

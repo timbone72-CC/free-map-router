@@ -107,6 +107,21 @@
         return routeHistory;
     }
 
+    function commitCompoundGig(nextGigs,nextHistory,event){
+        const ids=currentStopIds(),gate=root.FMRLocalWorkWriterGate;
+        const normalized=gigContract.normalizeGigList(nextGigs,{validStopIds:ids});
+        const prepared=routeHistoryContract.prepareRouteHistoryWrite(localStorage,nextHistory,ids);
+        const b=gate?.prepareCompound(JSON.stringify(normalized),JSON.stringify(prepared),event);
+        const writers={
+            gigs:()=>persistManualGigs(normalized),
+            history:()=>{routeHistory=writeRouteHistory(localStorage,
+                routeHistoryContract.markRestoreReplacement(prepared),ids);}
+        };
+        if(b)gate.finishCompound(b,writers);
+        else{writers.gigs();writers.history();}
+        refreshActiveRouteFromHistory();
+    }
+
     function changeGigRouteMembership(gig, included) {
         return persistRouteHistory(
             setGigRouteMembership(
@@ -462,11 +477,17 @@
             return;
         }
 
-        if (gig.routeIncluded) {
-            changeGigRouteMembership(gig, false);
+        if(gig.routeIncluded&&root.FMRLocalWorkWriterGate){
+            try{
+                commitCompoundGig(deleteGig(manualGigs,gig.id,currentStopIds()),
+                    setGigRouteMembership(routeHistory,gig,false,currentStopIds()),
+                    {kind:"gig",action:"delete",before:gig,after:null});
+            }catch(error){alert(error?.message||"The saved gig removal needs recovery.");return;}
+        }else{
+            if (gig.routeIncluded) changeGigRouteMembership(gig, false);
+            persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()),
+                gig.routeIncluded?null:{kind:"gig",action:"delete",before:gig,after:null});
         }
-        persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()),
-            gig.routeIncluded?null:{kind:"gig",action:"delete",before:gig,after:null});
         if (editingGigId === gig.id) resetGigForm();
         notifyGigCommit("delete",gig,null);
         renderManualGigsList();
@@ -513,16 +534,24 @@
                 throw new Error("The manual gig is no longer saved.");
             }
 
-            persistManualGigs(nextGigs);
-            changeGigRouteMembership(nextGig, nextIncluded);
+            if(root.FMRLocalWorkWriterGate){
+                commitCompoundGig(nextGigs,setGigRouteMembership(routeHistory,nextGig,nextIncluded,currentStopIds()),
+                    {kind:"gig",action:"membership",before:previous,after:nextGig});
+            }else{
+                persistManualGigs(nextGigs);
+                changeGigRouteMembership(nextGig, nextIncluded);
+            }
             try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"gig-membership"}); }
             catch { /* keep local commit */ }
             renderManualGigsList();
             renderRouteList();
         } catch (error) {
             try {
-                persistManualGigs(previousGigs);
-                persistRouteHistory(previousHistory);
+                // Do not undo or overwrite the durable partial compound.
+                if(!root.FMRLocalWorkWriterGate?.readBoundary?.()){
+                    persistManualGigs(previousGigs);
+                    persistRouteHistory(previousHistory);
+                }
             } catch {
                 // Existing backup remains the recovery path.
             }
@@ -980,19 +1009,9 @@
                     const priorHistory=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
                     const movedHistory=root.FMRRouteHistory.prepareRoutedGigMove(
                         priorHistory,previous,nextGig,{validIds:currentStopIds()});
-                    const priorGigs=manualGigs.slice();
-                    persistManualGigs(nextGigs);
-                    try{
-                        routeHistory=writeRouteHistory(localStorage,movedHistory,currentStopIds());
-                    }catch(error){
-                        // No asynchronous handoff between the two writes.
-                        // Only undo the gig if the route write did not commit.
-                        const actual=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
-                        if(JSON.stringify(actual)===JSON.stringify(priorHistory))persistManualGigs(priorGigs);
-                        throw error;
-                    }
                     committedBeforeHistory=JSON.parse(JSON.stringify(priorHistory));
-                    refreshActiveRouteFromHistory();
+                    commitCompoundGig(nextGigs,movedHistory,{kind:"gig",action:"edit",
+                        before:previous,after:nextGig,beforeHistory:committedBeforeHistory});
                 }else{
                 if (
                     previous.routeIncluded &&

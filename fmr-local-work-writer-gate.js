@@ -119,11 +119,13 @@
             try{const b=readBoundary();return !b||b.kind==="local-only";}catch{return false;}
         }
 
-        function assertWrite(target,key){
+        function assertWrite(target,key,serialized){
             check(started&&owns()&&target===storage,
                 "LOCAL_WRITER_NOT_OWNER");
 
             if(permit&&permit.key===key&&!permit.used){
+                check(!Object.hasOwn(permit,"serialized")||permit.serialized===serialized,
+                    "LOCAL_WRITER_BOUNDARY_CHANGED");
                 permit.used=true;
                 return;
             }
@@ -152,7 +154,15 @@
                 b.kind==="work-row"&&exact(b,["version","kind","before","field","after","event"])&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     ["gigs","planning"].includes(b.field)&&typeof b.after==="string"&&
-                    b.event?.kind===(b.field==="gigs"?"gig":"planning")
+                    b.event?.kind===(b.field==="gigs"?"gig":"planning")||
+                b.kind==="compound-gig"&&exact(b,["version","kind","before","after","event"])&&
+                    exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
+                    exact(b.after,Object.keys(keys))&&Object.values(b.after).every(textOrNull)&&
+                    typeof b.after.history==="string"&&typeof b.after.gigs==="string"&&
+                    b.before.planning===b.after.planning&&(
+                        b.event?.kind==="gig"&&["edit","delete","membership"].includes(b.event.action)||
+                        b.event?.kind==="route"&&b.event.action==="clear-manual-work"&&
+                            exact(b.event,["kind","action"]))
             ),"LOCAL_WRITER_BOUNDARY_INVALID");
             return b;
         }
@@ -204,7 +214,67 @@
                 "LOCAL_WRITER_BOUNDARY_INVALID");
             writeBoundary({version:1,kind:"work-row",before,field,after,event});
         }
+        function validateCompound(b){
+            const before=JSON.parse(b.before.gigs??"[]"),after=JSON.parse(b.after.gigs);
+            const event=b.event,id=event.before?.id;
+            const same=(a,c)=>JSON.stringify(a)===JSON.stringify(c);
+            if(event.kind==="route"){
+                check(Array.isArray(before)&&Array.isArray(after)&&before.length===after.length&&
+                    before.every((g,i)=>same(after[i],g.routeIncluded?
+                        {...g,routeIncluded:false,updatedAt:after[i]?.updatedAt}:g)&&
+                        (!g.routeIncluded||typeof after[i]?.updatedAt==="string")),
+                    "LOCAL_WRITER_BOUNDARY_INVALID");
+                return;
+            }
+            check(id&&Array.isArray(before)&&Array.isArray(after)&&
+                same(before.find(g=>g.id===id),event.before)&&
+                same(after.find(g=>g.id===id)??null,event.after)&&
+                same(before.filter(g=>g.id!==id),after.filter(g=>g.id!==id))&&
+                (event.action==="delete"?event.after===null&&event.before.routeIncluded===true:
+                    event.after?.id===id&&event.after.createdAt===event.before.createdAt&&
+                    (event.action==="membership"?
+                        event.before.stopId===event.after.stopId&&event.before.routeIncluded!==event.after.routeIncluded:
+                        event.before.routeIncluded===true&&event.after.routeIncluded===true&&
+                        event.before.stopId!==event.after.stopId)),
+                "LOCAL_WRITER_BOUNDARY_INVALID");
+        }
+        function prepareCompound(gigs,history,event){
+            if(!boundaryKey)return null;
+            check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
+            if(readBoundary()?.kind==="local-only")return null;
+            const before=rawWork(),after={...before,gigs,history};
+            const b={version:1,kind:"compound-gig",before,after,event};
+            validateCompound(b);
+            if(Object.keys(keys).every(f=>before[f]===after[f]))return null;
+            writeBoundary(b);
+            return b;
+        }
+        function finishCompound(b,writers){
+            check(started&&owns()&&!blocked&&!running&&!permit&&
+                JSON.stringify(readBoundary())===JSON.stringify(b),"LOCAL_WRITER_BOUNDARY_CHANGED");
+            validateCompound(b);
+            check(boundaryState(b)!=="changed","LOCAL_WRITER_BOUNDARY_CHANGED");
+            for(const field of ["gigs","history"]){
+                if(rawWork()[field]===b.after[field])continue;
+                check(boundaryState(b)!=="changed"&&typeof writers[field]==="function",
+                    "LOCAL_WRITER_BOUNDARY_CHANGED");
+                permit={key:keys[field],serialized:b.after[field],used:false};
+                try{
+                    const result=writers[field]();
+                    check(!result?.then&&permit.used&&rawWork()[field]===b.after[field],
+                        "LOCAL_WRITER_BOUNDARY_CHANGED");
+                }finally{permit=null;}
+            }
+            check(boundaryState(b)==="committed","LOCAL_WRITER_BOUNDARY_CHANGED");
+        }
         function boundaryState(b){
+            if(b?.kind==="compound-gig"){
+                const now=rawWork(),fields=Object.keys(keys);
+                if(fields.some(f=>now[f]!==b.before[f]&&now[f]!==b.after[f]))return "changed";
+                if(fields.every(f=>now[f]===b.after[f]))return "committed";
+                if(fields.every(f=>now[f]===b.before[f]))return "prepared";
+                return "partial";
+            }
             check(["route-slot","work-row"].includes(b?.kind),"LOCAL_WRITER_BOUNDARY_INVALID");
             const field=b.kind==="route-slot"?"history":b.field;
             const after=b.kind==="route-slot"?b.afterHistory:b.after;
@@ -272,7 +342,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
-            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,boundaryState,clearBoundary,
+            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,finishCompound,boundaryState,clearBoundary,
             runProjection,writeProjection,dispose
         });
     }

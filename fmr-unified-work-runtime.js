@@ -765,15 +765,22 @@
             return withProjection(async(p,m)=>{
                 const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 check(!await p.pending(),"LOCAL_WORK_PENDING");
-                const current=snapshot(),b=boundary();
-                if(!b&&routeWrite===true&&writerGate?.readBoundary){
+                let current=snapshot();
+                const b=boundary(),compound=b?.kind==="compound-gig"&&
+                    b.event.kind==="route"&&b.event.action==="clear-manual-work";
+                if(!b&&(routeWrite===true||clearIndependentSelections===true)&&writerGate?.readBoundary){
                     // A slot notification without a write-ahead record is
                     // a no-op only if the exact acknowledged tip matches.
                     check(await digest(current)===(root.tail?.at(-1)?.localDigest??
                         root.pending?.localDigest??root.localDigest),"ROUTE_DEVICE_LOCAL_BOUNDARY");
                     return {pending:!!root.pending};
                 }
-                if(b){
+                if(compound){
+                    check(clearIndependentSelections===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    const result=await settleCompound(root,m,b);
+                    if(result.done)return {pending:!!root.pending};
+                    current=result.current;
+                }else if(b){
                     check(routeWrite===true&&b.kind==="route-slot","ROUTE_DEVICE_LOCAL_BOUNDARY");
                     const phase=writerGate.boundaryState(b);
                     const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
@@ -795,7 +802,9 @@
                 }
                 const payload=await canonicalRoute(current,m);
                 let s=root,queuedState=null;
-                if(root.pending){
+                if(root.pending&&compound){
+                    s=await queueTip(root);queuedState=root;
+                }else if(root.pending){
                     const head=root.pending,last=root.tail?.at(-1)??head;
                     check(coalesceUnsent===true&&!retainSelection&&!clearIndependentSelections&&
                         evidenceValid(last.localEvidence)&&
@@ -916,6 +925,36 @@
                 "ROUTE_DEVICE_PENDING");
             return queueTip(root);
         }
+        async function settleCompound(root,m,b){
+            check(b?.kind==="compound-gig","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            const phase=writerGate.boundaryState(b);
+            const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
+            const current=snapshot();
+            if(phase==="prepared"){
+                check(await digest(current)===await digest(boundaryBefore(b)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                writerGate.clearBoundary(b);
+                return {done:true,current};
+            }
+            check(phase==="partial"||phase==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            if(phase==="committed"&&await digest(current)===acknowledged){
+                writerGate.clearBoundary(b);
+                return {done:true,current};
+            }
+            check(await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            const ids=new Set(m.references.map(r=>r.localId));
+            const history=JSON.parse(b.after.history),gigs=JSON.parse(b.after.gigs);
+            check(semantic(history,copy(routes.normalizeRouteHistory(history,ids)))&&
+                gigs.every(g=>ids.has(g.stopId)),"ROUTE_DEVICE_GENERATION");
+            if(phase==="partial")writerGate.finishCompound(b,{
+                gigs:()=>gigOwner.applySyncGigs(current.gigs,gigs),
+                history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(history),ids)
+            });
+            const next=snapshot();
+            check(writerGate.boundaryState(b)==="committed"&&semantic(next.history,history)&&semantic(next.gigs,gigs),
+                "ROUTE_DEVICE_LOCAL_BOUNDARY");
+            if(refreshPresentation)check(refreshPresentation(history)===true,"LOCAL_WORK_PRESENTATION");
+            return {done:false,current:next};
+        }
         async function resolveRowBoundary(root,current,event){
             const b=boundary();
             if(!b)return {b:null,done:false};
@@ -941,8 +980,13 @@
             return withProjection(async(p,m)=>{
                 const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 check(!await p.pending(),"LOCAL_WORK_PENDING");
-                const current=snapshot();
-                const {b,done}=await resolveRowBoundary(root,current,intent);
+                let current=snapshot(),b,done;
+                const pendingBoundary=boundary();
+                if(pendingBoundary?.kind==="compound-gig"){
+                    check(semantic(intent,pendingBoundary.event),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    b=pendingBoundary;
+                    ({current,done}=await settleCompound(root,m,b));
+                }else({b,done}=await resolveRowBoundary(root,current,intent));
                 if(done)return {pending:!!root.pending};
                 const s=root.pending?(b?await queueTip(root):await deferredGigState(root,current,intent,ownerEvent)):root;
                 const queued=root.pending?root:null;
@@ -953,6 +997,18 @@
                 };
                 const route=await canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
                 if(Object.hasOwn(oldRoute,"timing")&&!Object.hasOwn(route,"timing"))route.timing=[];
+                if(b?.kind==="compound-gig"&&intent.action==="membership"){
+                    const id=intent.before.id;
+                    const transfers=membership.expectedTransfers(s.payload,route);
+                    check(transfers.length===1&&transfers[0].id===id&&
+                        transfers[0].direction===(intent.after.routeIncluded?"in":"out"),
+                        "GIG_SYNC_ROUTE_REVIEW");
+                    if(!intent.after.routeIncluded)transfers[0].updatedAt=intent.after.updatedAt;
+                    const rows=membership.apply(s.payload,route,transfers);
+                    for(const row of rows)localRow(current,m,row);
+                    const expected={...route,independentGigs:rows};
+                    return commit({payload:route,transfers},expected);
+                }
                 if(ownerEvent==="route-planning"){
                     check(b&&intent.kind==="planning"&&intent.action==="save","GIG_SYNC_PLANNING_REVIEW");
                     const {workItemKind:kind,workItemId:id,before,after}=intent;
@@ -1120,8 +1176,14 @@
         }
         async function recoverWorkWrite(event=null){
             const b=boundary();
-            check(b?.kind==="work-row"&&(!event||semantic(event,b.event)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(["work-row","compound-gig"].includes(b?.kind)&&
+                (!event||semantic(event,b.event)||b.kind==="compound-gig"&&
+                    b.event.action==="membership"&&semantic(event,{kind:"route",action:"gig-membership"})),
+                "ROUTE_DEVICE_LOCAL_BOUNDARY");
             const e=b.event;
+            if(b.kind==="compound-gig"&&e.kind==="route")
+                return captureRoute({clearIndependentSelections:true});
+            if(b.kind==="compound-gig"&&e.action==="membership")return captureGig(e,true);
             if(e.kind==="gig")return captureGigOwner(e);
             if(work.refs(snapshot().history).has(e.workItemKind+":"+e.workItemId))
                 return captureGig(e,"route-planning");

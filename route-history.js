@@ -1217,7 +1217,7 @@
             };
         }
 
-        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false}={}) {
+        function prepareRouteHistoryWrite(storage, history, validIds = null) {
             const replaceStoredDayContext = Boolean(
                 history?.[DAY_CONTEXT_REPLACE],
             );
@@ -1324,10 +1324,13 @@
                 );
             }
 
-            root.FMRLocalWorkWriterGate?.assertWrite(
-                storage, STORAGE_KEY
-            );
+            return normalized;
+        }
+
+        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false}={}) {
+            let normalized=prepareRouteHistoryWrite(storage,history,validIds);
             const serialized=JSON.stringify(canonicalStoredHistory(normalized));
+            root.FMRLocalWorkWriterGate?.assertWrite(storage,STORAGE_KEY,serialized);
             if(recordRouteSlot)root.FMRLocalWorkWriterGate?.prepareRouteWrite(
                 storage,STORAGE_KEY,serialized);
             storage?.setItem?.(STORAGE_KEY,serialized);
@@ -2521,6 +2524,7 @@
             workbookRouteRelation,
             writeDayContext,
             writeGoogleSchedule,
+            prepareRouteHistoryWrite,
             writeRouteHistory,
         };
     },

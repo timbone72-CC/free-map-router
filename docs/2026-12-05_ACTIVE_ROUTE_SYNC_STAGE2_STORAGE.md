@@ -1124,3 +1124,57 @@ field deferments and existing release/independent verification gates
 remain. No activation, merge, deployment or live data/workbook changes.
 Rollback via reviewed corrective commit on the draft, retaining any
 unresolved boundary evidence.
+
+## Compound gig and route write recovery — inactive draft
+
+Baseline `3cf3ea7edc7c93ab99f84548f2828ffe6d76e387`; prior draft push
+verified. Owner requested continuation, not merge or activation.
+
+Extend the same scoped local write-ahead metadata record with exact
+before/after bytes for gig and route-history owners, unchanged planning,
+and the explicit compound action. Extract the existing route-history
+normalization and revision checks into a nonwriting preparation function
+so the actual owners can prepare both intended values before either
+write. Reuse the existing writer gate with one-field, exact-byte permits;
+no extra queue, local storage key, cloud schema, service or permission.
+The configured manual owner and bulk manual-work clear use the marker
+for routed deletion, selected membership, routed moves and bulk clear.
+The bulk clear validates every gig's retained identity and attributes,
+allowing only the intended selection and timestamp changes. Ordinary
+writes remain blocked during unresolved partial commit. Do not attempt
+legacy rollback across the retained marker.
+
+On reopening, classify the exact stored fields as uncommitted, partial,
+committed, already staged or changed. A prepared but uncommitted action
+is not submitted. A partial action may finish through the actual owners
+only when its previous snapshot matches the acknowledged or queued tip,
+all required target generation mappings are available, and every current
+field is its exact recorded before or after value. Reuse the existing
+signed transfer and ordered queue; preserve previous pending head bytes.
+Clear the marker after exact durable staging or proved no-commit/already
+staged evidence. Do not treat local evidence as server authorization.
+The local-only fence remains separate: actions within that scope stay
+local and retain legacy local-write behavior; compound crash recovery
+for that local-only mode is not established by this change.
+
+Verification: initial focused 76/76; new authenticated partial-owner
+write scenario passed, including prepared/no-commit, membership entry,
+routed move and deletion behind an offline head, changed planning
+rejection, and bulk clear preserving gig and workbook work. Final
+combined affected-owner suite 133/133, no failures or skips; changed
+JavaScript syntax and diff checks passed. Tests use actual storage owner
+contracts and simulated restart/transport, not actual browser power loss,
+manual UI execution or device acceptance. This is recoverable multi-key
+local evidence, not a distributed or physically atomic transaction.
+
+Remaining gates: other explicit route-only owners (completion, workbook
+start/staging, Day changes, Google result and remaining replan) need an
+exact original write boundary; local-only compound crash recovery,
+selected-but-unrouted and other edge transitions, browser startup and
+quota/busy/presentation behavior still need review. Existing retirement
+and broad dependency isolation gaps, workbook reality gate, accepted
+field deferments, exact-head CI and independent preservation, Level 3
+pre-merge approval and candidate acceptance remain. Activation stays
+false. No live data, workbook, resources, configuration or deployment
+changes. Rollback via reviewed corrective commit on the draft only;
+retain any unresolved local recovery evidence.

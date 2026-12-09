@@ -139,7 +139,7 @@
                     }else if(e.kind!=="route"||!actions.has(e.action)){
                         return emit({status:"review",code:"ROUTE_OWNER_REVIEW"});
                     }
-                    const staged=writerGate?.readBoundary?.()?.kind==="work-row"&&
+                    const staged=["work-row","compound-gig"].includes(writerGate?.readBoundary?.()?.kind)&&
                         typeof runtime.recoverWorkWrite==="function"
                         ?await runtime.recoverWorkWrite(e)
                         :e.kind==="gig"
@@ -179,11 +179,11 @@
                         return emit({status:"synced",projected:!!recovered.applied});
                     }
                     if(!s.joined)return emit({status:"review",code:"ROUTE_DEVICE_JOIN"});
-                    if(s.boundary==="route-slot"||s.boundary==="work-row"){
+                    if(["route-slot","work-row","compound-gig"].includes(s.boundary)){
                         let release=()=>{};
                         try{
                             if(writerGate)release=writerGate.beginCapture();
-                            if(s.boundary==="work-row")await runtime.recoverWorkWrite();
+                            if(s.boundary!=="route-slot")await runtime.recoverWorkWrite();
                             else await runtime.recoverRouteWrite();
                         }finally{release();}
                         s=await runtime.localReviewStatus();

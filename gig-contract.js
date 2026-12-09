@@ -169,10 +169,8 @@
 
     function writeGigs(storage, records, validStopIds = null, {ownerEvent=null}={}) {
         const normalized = normalizeGigList(records, { validStopIds });
-        globalThis.FMRLocalWorkWriterGate?.assertWrite(
-            storage, GIGS_STORAGE_KEY
-        );
         const serialized=JSON.stringify(normalized);
+        globalThis.FMRLocalWorkWriterGate?.assertWrite(storage,GIGS_STORAGE_KEY,serialized);
         if(ownerEvent)globalThis.FMRLocalWorkWriterGate?.prepareRowWrite(
             storage,GIGS_STORAGE_KEY,serialized,ownerEvent);
         storage?.setItem?.(GIGS_STORAGE_KEY,serialized);
