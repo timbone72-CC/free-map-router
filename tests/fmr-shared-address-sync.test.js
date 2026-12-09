@@ -338,19 +338,38 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
         jobs:[],routeHistory:history.normalizeRouteHistory(null),routeIds:[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
         loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
         confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const boundaryKey="background-inbox-fence",notifications=[];
+    const gate=require("../fmr-local-work-writer-gate.js").createWriterGate({
+        storage:localStorage,boundaryKey,ownsStorage:()=>true,readPending:async()=>false});
+    await gate.start();
+    context.FMRActiveRouteOwnerEvents={notify:e=>notifications.push(e)};
+    const originalSet=localStorage.setItem;
+    localStorage.setItem=(k,v)=>{
+        if(k===history.STORAGE_KEY&&localStorage.getItem(k)!==String(v))
+            assert.equal(gate.readBoundary()?.kind,"local-only","fence must precede changed history bytes");
+        originalSet(k,v);
+    };
     const original=f.local.writeStops;
     f.local.writeStops=next=>{const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
     const saveStart=source.indexOf("async function saveSharedStopList("),saveEnd=source.indexOf("\nfunction blockSharedAddressDeletion",saveStart);
     const importStart=source.indexOf("async function syncWorkbookInboxFrom("),importEnd=source.indexOf("\nasync function checkWorkbookRouteFromDrive",importStart);
     vm.runInNewContext(source.slice(saveStart,saveEnd)+"\n"+source.slice(importStart,importEnd),context);
+    const sync=context.syncWorkbookInboxFrom;
+    context.syncWorkbookInboxFrom=async(...args)=>{
+        globalThis.FMRLocalWorkWriterGate=gate;
+        try{return await sync(...args);}finally{delete globalThis.FMRLocalWorkWriterGate;}
+    };
     const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",
         updatedAt:"2026-12-02T12:00:00.000Z",planningDate:"2026-12-03",addresses:[
             {address:"100 Example St, Elk City, OK 73644",source:"GIS",orderIds:["100001","100002"],expectedPay:0,expectedPayComplete:false}]};
     f.failLocal(true);
     await assert.rejects(context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)));
     assert.equal(context.routeHistory.pending,null);
+    assert.equal(gate.readBoundary(),null);
     f.failLocal(false);await c.resume();
     assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"newer");
+    assert.equal(gate.readBoundary().kind,"local-only");
+    assert.deepEqual(notifications,[]);
     const stored=history.readRouteHistory(localStorage,new Set(context.jobs.map(s=>s.id)));
     assert.equal(stored.pending.planningDate,payload.planningDate);
     assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[context.jobs[0].id]),["100001","100002"]);
@@ -1916,11 +1935,27 @@ test("unrelated queued field conflict permits only read-only verified workbook s
         routeProjectionBusyReason:()=>null,FMRRouteHistory:history,renderNewRouteAvailable(){},
         loadPermanentAddressCorrections:async()=>corrections.createCorrectionRecord([],new Date(0)),
         confirm:()=>true,renderAll(){},savedJobIds:()=>new Set(context.jobs.map(s=>s.id)),streetCorrectionRecord:null};
+    const boundaryKey="background-inbox-fence",notifications=[];
+    const gate=require("../fmr-local-work-writer-gate.js").createWriterGate({
+        storage:localStorage,boundaryKey,ownsStorage:()=>true,readPending:async()=>false});
+    await gate.start();
+    context.FMRActiveRouteOwnerEvents={notify:e=>notifications.push(e)};
+    const originalSet=localStorage.setItem;
+    localStorage.setItem=(k,v)=>{
+        if(k===history.STORAGE_KEY&&localStorage.getItem(k)!==String(v))
+            assert.equal(gate.readBoundary()?.kind,"local-only","fence must precede changed history bytes");
+        originalSet(k,v);
+    };
     const original=f.local.writeStops;
     let localWrites=0;f.local.writeStops=next=>{localWrites++;const ok=original(next);if(ok)context.jobs=f.local.readStops();return ok;};
     const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
     vm.runInNewContext(slice("async function saveSharedStopList(","\nfunction blockSharedAddressDeletion")+"\n"+
         slice("async function syncWorkbookInboxFrom(","\nasync function checkWorkbookRouteFromDrive"),context);
+    const sync=context.syncWorkbookInboxFrom;
+    context.syncWorkbookInboxFrom=async(...args)=>{
+        globalThis.FMRLocalWorkWriterGate=gate;
+        try{return await sync(...args);}finally{delete globalThis.FMRLocalWorkWriterGate;}
+    };
     const payload={app:"free-map-router",inboxVersion:1,source:"InspectorADE Repeat Job Predictor - LIVE",updatedAt:newTime,
         planningDate:"2026-12-03",addresses:[{address:a.address,source:"GIS",orderIds:["NEW-1","NEW-2"]}]};
     authoritativeInbox=payload;
@@ -1928,10 +1963,13 @@ test("unrelated queued field conflict permits only read-only verified workbook s
     replaceAfterRead={...payload,updatedAt:"2026-12-02T12:30:00.000Z"};
     assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"sync-review");
     assert.equal(localStorage.getItem(history.STORAGE_KEY),originalRoute);
+    assert.equal(gate.readBoundary(),null);
     assert.equal(localWrites,0);assert.deepEqual(await c.inspect(),pending);
     authoritativeInbox=payload;
     assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(payload)),"newer");
     assert.equal(localWrites,0);
+    assert.equal(gate.readBoundary().kind,"local-only");
+    assert.deepEqual(notifications,[]);
     const after=history.readRouteHistory(localStorage);
     assert.deepEqual(after.activePlan,savedActive.activePlan);
     assert.deepEqual(Array.from(after.pending.routeIds),[a.id]);

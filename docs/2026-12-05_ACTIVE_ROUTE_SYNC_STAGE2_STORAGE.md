@@ -1244,3 +1244,48 @@ claim all remaining route-owner paths closed. Activation remains false.
 No live data, workbook, configuration, deployment or resource changes.
 Rollback by reviewed corrective commit on draft only, retaining any
 unresolved local boundary evidence.
+
+## Background workbook staging boundary — 2026-12-09 Central
+
+Level 3 inactive-draft continuation, owner-directed exact checkpoint
+`10b335f7e6590bf4ada3536531d73d13b43cebb3`. Scope reconciled against
+main after #310: only the governing periodic resynchronization amendment
+changed since the draft's previous base; all accepted deferments and
+existing explicit merge, preservation, integration and release gates remain.
+
+Both ordinary background inbox staging and the verified independent-reference
+staging path now ask the canonical route-history owner for a local-only write.
+When the serialized history differs, that owner verifies write access and
+persists the existing local-only fence before committing history bytes.
+Identical bytes do not create a fence. A local-only write cannot also claim
+explicit owner authority. Failure to persist the fence stops the history
+write. No new queue, marker format, storage key, writer or publication
+authority is introduced. Explicit Check Workbook Route keeps its existing
+named write boundary; it cannot implicitly authorize earlier local-only
+divergence. Existing review/capture and pending-queue owners are reused.
+The two affected workspace asset references advance to rs2; other pins,
+loading order and digest checks are preserved.
+
+Focused evidence: actual ordinary and disjoint-conflict inbox handlers
+retain the local fence and emit no route-publication event; exact pending
+Order IDs and planning date survive, with the existing route kept.
+The authenticated runtime fixture stages a newer background inbox behind
+an immutable offline head, restarts, rejects unintended capture, drains
+the earlier head, and publishes the new pending route only through the
+existing explicit reviewed route path. The active plan and separate backup
+remain unchanged. A separate fence test checks unchanged bytes, conflicting
+authority flags and refusal before history mutation on fence-storage
+failure. The offline workspace asset test verifies both new pins.
+Five focused tests passed; changed runtime syntax and diff checks passed.
+No repeat of earlier complete CI, actual producer fixture or artifact
+recovery evidence merely for this correction.
+
+The workbook producer, inbox schema, proof checks, Drive identities and
+permissions are unchanged. Existing live workbook/Drive prerequisite and
+historical authorized-read evidence is retained. This is focused receiving
+side development evidence, not a new live export or field acceptance.
+A process loss after fencing but before a history commit remains
+conservatively review-blocked by the existing local-only mechanism;
+broader local-only recovery remains outstanding. No activation or live
+write occurred. ACTIVE_ROUTE_SYNC_ENABLED remains false. Rollback by a
+reviewed corrective commit on this draft; retain unresolved local evidence.

@@ -2349,6 +2349,39 @@ test("explicit route-owner history and compound Day assignment recover in order 
     assert.deepEqual(payload.work.planning,assigned);
     assert.equal(f.writes().length,6);
     assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
+    // A background export behind an immutable offline head must stay local
+    // across restart. Later explicit actions cannot borrow its authority.
+    online=false;
+    actual(()=>routes.writeVerifiedPendingWorkbookRoute(routeStorage,["local-a"],
+        "2026-12-08T12:00:00Z",ids,{"local-a":["WO-NEXT"]},null,
+        "2026-12-08",{ownerAction:"workbook-pending"}));
+    await recover();
+    const queued=copy(records.get(key).pending);
+    const activeBefore=copy(routes.readRouteHistory(routeStorage).activePlan);
+    const beforeCount=f.writes().length;
+    actual(()=>routes.writeVerifiedPendingWorkbookRoute(routeStorage,["local-b"],
+        "2026-12-09T12:00:00Z",ids,{"local-b":["WO-BACKGROUND"]},null,
+        "2026-12-09",{localOnly:true}));
+    assert.equal(writerGate.readBoundary().kind,"local-only");
+    assert.deepEqual(routes.readRouteHistory(routeStorage).activePlan,activeBefore);
+    await reopen();
+    await assert.rejects(create().captureRoute({routeWrite:true,ownerAction:"workbook-pending"}),
+        {code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    assert.deepEqual(records.get(key).pending,queued);
+    assert.equal(f.writes().length,beforeCount);
+    online=true;
+    assert.equal((await create().resumeOutbound()).localChanged,true);
+    assert.equal(f.writes().length,beforeCount+1);
+    assert.equal(writerGate.readBoundary().kind,"local-only");
+    assert.deepEqual(await create().receiveNewer(),{status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    const reviewed=await create().inspectUncapturedRoute();
+    await create().stageUncapturedRoute(reviewed);
+    assert.equal(writerGate.readBoundary(),null);
+    await create().resumeOutbound();
+    assert.equal(f.writes().length,beforeCount+2);
+    assert.deepEqual(routes.readRouteHistory(routeStorage).activePlan,activeBefore);
+    assert.deepEqual(routes.readRouteHistory(routeStorage).pending.orderIdsByStopId,{"local-b":["WO-BACKGROUND"]});
+    assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
     f.backupUnchanged();
 });
 
@@ -2526,4 +2559,32 @@ test("verified address retirement reconciles two devices without accepting unrel
         f.backupUnchanged();
         console.log("Verified exact retirement on both devices; missing evidence and unrelated changes rejected; pending queue preserved; unrelated work and backup unchanged.");
     }finally{a.mounted.dispose();b.mounted.dispose();}
+});
+
+test("background route fence is not created for unchanged bytes and fails closed before history write",async()=>{
+    const values=new Map(),key="fixture-background-fence",ids=new Set(["a"]);
+    let refuseFence=false;
+    const storage={getItem:k=>values.get(k)??null,removeItem:k=>values.delete(k),
+        setItem:(k,v)=>{if(k===key&&refuseFence)throw Error("fixture storage quota");values.set(k,v);}};
+    const initial=routes.normalizeRouteHistory(null);
+    const saved=routes.writeRouteHistory(storage,initial,ids);
+    const raw=storage.getItem(routes.STORAGE_KEY);
+    const gate=require("../fmr-local-work-writer-gate.js").createWriterGate({
+        storage,boundaryKey:key,ownsStorage:()=>true,readPending:async()=>false});
+    await gate.start();
+    globalThis.FMRLocalWorkWriterGate=gate;
+    try{
+        routes.writeRouteHistory(storage,saved,ids,{localOnly:true});
+        assert.equal(gate.readBoundary(),null);
+        assert.equal(storage.getItem(routes.STORAGE_KEY),raw);
+        const staged=routes.stageWorkbookRoute(saved,["a"],"2026-12-09T12:00:00Z",
+            ids,{a:["WO-FENCE"]},null,"2026-12-09").history;
+        assert.throws(()=>routes.writeRouteHistory(storage,staged,ids,
+            {localOnly:true,ownerAction:"workbook-pending"}),/Conflicting route write authority/);
+        refuseFence=true;
+        assert.throws(()=>routes.writeRouteHistory(storage,staged,ids,{localOnly:true}),
+            /fixture storage quota/);
+        assert.equal(storage.getItem(routes.STORAGE_KEY),raw);
+        assert.equal(gate.readBoundary(),null);
+    }finally{delete globalThis.FMRLocalWorkWriterGate;}
 });

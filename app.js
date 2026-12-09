@@ -3970,7 +3970,7 @@ async function syncWorkbookInboxFrom(
                         const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
                             localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
                             accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null,
-                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{});
+                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true});
                         if(staged.result!=="newer")return review();
                         routeHistory=staged.history;
                         routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
@@ -4076,7 +4076,7 @@ async function syncWorkbookInboxFrom(
             localStorage,
             stagedRoute.history,
             savedJobIds(),
-            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{},
+            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},
         );
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();

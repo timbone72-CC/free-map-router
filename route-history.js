@@ -1327,10 +1327,15 @@
             return normalized;
         }
 
-        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false,ownerAction=null}={}) {
+        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false,ownerAction=null,localOnly=false}={}) {
+            if(localOnly&&(recordRouteSlot||ownerAction))throw Error("Conflicting route write authority.");
             let normalized=prepareRouteHistoryWrite(storage,history,validIds);
             const serialized=JSON.stringify(canonicalStoredHistory(normalized));
             root.FMRLocalWorkWriterGate?.assertWrite(storage,STORAGE_KEY,serialized);
+            // A background stage is not an operator-authorized publication.
+            // Persist the existing fence before changed history bytes.
+            if(localOnly&&storage?.getItem?.(STORAGE_KEY)!==serialized)
+                root.FMRLocalWorkWriterGate?.markLocalOnly();
             if(recordRouteSlot||ownerAction)root.FMRLocalWorkWriterGate?.prepareRouteWrite(
                 storage,STORAGE_KEY,serialized,ownerAction??"route-slot");
             storage?.setItem?.(STORAGE_KEY,serialized);
