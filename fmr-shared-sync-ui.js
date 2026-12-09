@@ -175,6 +175,27 @@
             r=>runtime.acceptRemote(r),"conflict");
         reviewButton("Review newer recovery target",()=>runtime.inspectSuperseded(),
             r=>runtime.acceptSuperseded(r),"superseded");
+        if(typeof runtime.inspectUncapturedRoute==="function"){
+            buttons.push(addButton(section,"Review unsynchronized local route",()=>run(async()=>{
+                invalidate();
+                const generation=sequence,review=await runtime.inspectUncapturedRoute();
+                if(disposed||generation!==sequence)return;
+                addLine(doc,details,"A local route differs from the acknowledged shared route. Nothing will be published unless you approve this exact replacement. Gig and planning changes need separate review.");
+                show("Acknowledged shared route",review.shared);
+                show("Proposed route",review.payload);
+                addButton(details,"Publish reviewed route changes",()=>run(async()=>{
+                    if(disposed||generation!==sequence)return;
+                    if(!root.confirm("Replace the shared route with these exact local route changes? This affects your other approved devices."))return;
+                    invalidate();
+                    await runtime.stageUncapturedRoute(review);
+                    const result=await runtime.resumeOutbound();
+                    status.textContent=result.pending?"Reviewed route changes queued.":
+                        result.localChanged?"Reviewed route saved; newer local work needs review.":
+                        "Reviewed route changes saved and verified.";
+                }));
+                status.textContent="Review ready. Nothing has been sent.";
+            })));
+        }
         if(typeof runtime.inspectLocalJoin==="function"){
             buttons.push(addButton(section,"Review publishing this device's route",()=>run(async()=>{
                 invalidate();

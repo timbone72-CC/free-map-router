@@ -396,7 +396,7 @@ function savedJobIds() {
     return new Set(jobs.map((job) => job.id));
 }
 
-function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
+function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null, {publish=false}={}) {
     routeHistory = replaceRoute(
         routeHistory,
         slot,
@@ -417,17 +417,19 @@ function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
         routeHistory,
         savedJobIds(),
     );
-    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"route-slot"}); } catch { /* keep committed local work */ }
     if (activeRouteSlot === slot) {
         routeIds = routeHistory[slot]?.routeIds.slice() || [];
         if (els?.workbookRouteOrderStatus) {
             els.workbookRouteOrderStatus.textContent = "";
         }
     }
+    if(publish){
+        try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"route-slot"}); } catch { /* keep committed local work */ }
+    }
 }
 
-function persistActiveRoute(optimizationStatus = null) {
-    persistRouteSlot(activeRouteSlot, routeIds, optimizationStatus);
+function persistActiveRoute(optimizationStatus = null, options) {
+    persistRouteSlot(activeRouteSlot, routeIds, optimizationStatus, options);
 }
 
 function markRouteManuallyChanged() {
@@ -448,7 +450,7 @@ function reverseSelectedRoute() {
     const previousRouteIds = routeIds.slice();
     routeIds = routeIds.slice().reverse();
     try {
-        persistActiveRoute("manually_changed");
+        persistActiveRoute("manually_changed",{publish:true});
     } catch (error) {
         routeIds = previousRouteIds;
         renderRouteList();
@@ -1060,6 +1062,7 @@ function ensureSelectionControls() {
         routeIds = Array.from(set);
         persistActiveRoute(
             selectionChanged ? markRouteManuallyChanged() : null,
+            {publish:selectionChanged},
         );
         renderJobsList();
         renderRouteList();
@@ -1516,7 +1519,7 @@ function renderJobsList() {
             } else {
                 routeIds = routeIds.filter((id) => id !== job.id);
             }
-            persistActiveRoute(markRouteManuallyChanged());
+            persistActiveRoute(markRouteManuallyChanged(),{publish:true});
             renderRouteList();
         });
 
@@ -1650,7 +1653,7 @@ function renderRouteList() {
                 const tmp = routeIds[i - 1];
                 routeIds[i - 1] = routeIds[i];
                 routeIds[i] = tmp;
-                persistActiveRoute("manually_changed");
+                persistActiveRoute("manually_changed",{publish:true});
                 renderRouteList();
             });
 
@@ -1663,7 +1666,7 @@ function renderRouteList() {
                 const tmp = routeIds[i + 1];
                 routeIds[i + 1] = routeIds[i];
                 routeIds[i] = tmp;
-                persistActiveRoute("manually_changed");
+                persistActiveRoute("manually_changed",{publish:true});
                 renderRouteList();
             });
 
@@ -1672,7 +1675,7 @@ function renderRouteList() {
             removeBtn.style.width = "auto";
             removeBtn.addEventListener("click", () => {
                 routeIds = routeIds.filter((id) => id !== jobId);
-                persistActiveRoute(markRouteManuallyChanged());
+                persistActiveRoute(markRouteManuallyChanged(),{publish:true});
                 renderRouteList();
                 renderJobsList();
             });
@@ -2920,6 +2923,7 @@ async function optimizeSelectedRoute() {
         "basic",
         optimizedBasicRouteIds,
         "basic_optimized",
+        {publish:true},
     );
     activeRouteSlot = "basic";
     routeIds = routeHistory.basic?.routeIds.slice() || [];
@@ -3163,7 +3167,6 @@ function clearEntireLocalRoutePlan() {
         currentProtectedRouteIds(persisted,[]).size)
         throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
     routeHistory=persisted;
-    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"clear-plan"}); } catch { /* keep committed local work */ }
     activeRouteSlot="google";
     routeIds=[];
     renderAll();
@@ -5485,7 +5488,7 @@ function plannerCard(card, index, timeZone) {
         const tmp = routeIds[index - 1];
         routeIds[index - 1] = routeIds[index];
         routeIds[index] = tmp;
-        persistActiveRoute("manually_changed");
+        persistActiveRoute("manually_changed",{publish:true});
         renderRouteList();
     });
     const downBtn = document.createElement("button");
@@ -5498,7 +5501,7 @@ function plannerCard(card, index, timeZone) {
         const tmp = routeIds[index + 1];
         routeIds[index + 1] = routeIds[index];
         routeIds[index] = tmp;
-        persistActiveRoute("manually_changed");
+        persistActiveRoute("manually_changed",{publish:true});
         renderRouteList();
     });
     const removeBtn = document.createElement("button");
@@ -5507,7 +5510,7 @@ function plannerCard(card, index, timeZone) {
     removeBtn.addEventListener("click", (event) => {
         event.stopPropagation();
         routeIds = routeIds.filter((id) => id !== card.stopId);
-        persistActiveRoute(markRouteManuallyChanged());
+        persistActiveRoute(markRouteManuallyChanged(),{publish:true});
         if (plannerFocusedStopId === card.stopId) plannerFocusedStopId = null;
         renderRouteList();
         renderJobsList();

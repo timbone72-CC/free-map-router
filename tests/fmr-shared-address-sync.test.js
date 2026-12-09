@@ -2366,4 +2366,13 @@ test("unified route mapping isolates exact pending display-only edit without tou
     f.remote([remoteEdit(f.record(),bid,"source","GIS")]);
     await assert.rejects(c.withVerifiedRouteMapping({online:true,allowDisplayPending:true},v=>v),{code:"SYNC_ROUTE_REVIEW"});
     assert.deepEqual(await c.inspect(),pending);
+    // The unified subset excludes the disputed route-sensitive row. A
+    // consumer must still prove EVERY referenced stop in its own payload.
+    const subset=await c.withVerifiedRouteMapping({
+        online:true,allowDisplayPending:true,allowUnrelated:true
+    },(mapping,evidence)=>({mapping,evidence}));
+    assert.deepEqual(subset.mapping.references,[{localId:a.id,serverId:sid,generation:1}]);
+    assert.deepEqual(subset.evidence.retired,[]);
+    assert.deepEqual(await c.inspect(),pending);
+    assert.equal(f.calls.length,calls);
 });

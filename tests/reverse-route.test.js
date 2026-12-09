@@ -147,5 +147,5 @@ test("reverse action stays visible in route header and disabled for ineligible r
     assert.match(app, /reverseRoute: document\.getElementById\("reverseRoute"\)/);
     assert.match(app, /els\.reverseRoute\?\.addEventListener\("click", reverseSelectedRoute\)/);
     assert.equal((app.match(/routeIds\.length < 2 \|\| Boolean\(routeOrderSendPromise\)/g) || []).length, 2);
-    assert.match(actionSource, /persistActiveRoute\("manually_changed"\)/);
+    assert.match(actionSource, /persistActiveRoute\("manually_changed",\{publish:true\}\)/);
 });

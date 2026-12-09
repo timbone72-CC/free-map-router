@@ -883,7 +883,7 @@
         // keys; the server ID and generation make their meaning portable.
         // Inactive route-sync mapping boundary. Reuse the existing approved
         // mapping and address lock; never infer a match from address text.
-        function withVerifiedRouteMapping({online,allowDisplayPending=false},commit){
+        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false},commit){
             return serial(async()=>{
                 const state=await baseline();
                 requireOk(typeof online==="boolean"&&typeof commit==="function"&&
@@ -897,6 +897,7 @@
                         Object.keys(c.fields).length>0&&
                         Object.keys(c.fields).every(f=>f==="label"||f==="notes")));
                 requireOk(pending.length===0||displayOnly,"SYNC_PENDING_REVIEW");
+                const isolated=allowUnrelated===true&&online;
                 const current=byId(local.readStops());
                 const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
                 checkProgress(state.snapshot,fresh);
@@ -924,22 +925,31 @@
                 }
                 requireOk(exact(current,Object.keys(state.mapping))&&
                     equal(current,expected)&&
-                    Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length,
+                    (isolated||Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length),
                     "SYNC_ROUTE_REVIEW");
                 const references=[];
                 for(const [localId,serverId] of Object.entries(state.mapping)){
                     const stop=current[localId],prior=state.snapshot.record.stops[serverId],
                         next=fresh.record.stops[serverId];
                     const fields=displayOnly?["identity","pin","source"]:FIELDS;
-                    requireOk(prior&&next&&prior.generation===next.generation&&
+                    const verified=prior&&next&&prior.generation===next.generation&&
                         fields.every(f=>equal(groups(stop)[f],prior[f].value)&&
-                            equal(groups(stop)[f],next[f].value)),"SYNC_ROUTE_REVIEW");
+                            equal(groups(stop)[f],next[f].value));
+                    if(isolated&&!verified)continue;
+                    requireOk(verified,"SYNC_ROUTE_REVIEW");
                     references.push({localId,serverId,generation:next.generation});
                 }
                 authorized();
                 requireOk((!online||isConnected())&&equal(byId(local.readStops()),current)&&
                     equal(await queue.inspect(),pending),"SYNC_ROUTE_REVIEW");
-                return commit({workspaceEpoch:fresh.record.epoch,references});
+                const mapping={workspaceEpoch:fresh.record.epoch,references};
+                if(!isolated)return commit(mapping);
+                // The second argument is evidence from the authenticated
+                // address owner, not additional portable route identities.
+                // No remap or local deletion is authorized here.
+                return commit(mapping,{retired:Object.values(fresh.record.tombstones).map(t=>({
+                    serverId:t.id,generation:t.generation
+                }))});
             });
         }
         async function captureRouteIdentity(stops,routes,gigs=[]){

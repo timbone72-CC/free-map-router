@@ -271,7 +271,9 @@
             return basis;
         }
 
+        const mappingEvidence=new WeakMap();
         function reviewedTarget(s,r,m){
+            const evidence=mappingEvidence.get(m);
             progress(s,r,m);
             const prior=s?.payload.independentGigs??[];
             const priorRouted=(s?.payload.work?.gigs??[]).map(gig=>({
@@ -292,13 +294,21 @@
             ]);
 
             const missingRouted=priorRouted.filter(row=>!present.has(row.gig.id));
-            check(!missingRouted.length||Object.hasOwn(r.payload,"independentGigs"),
-                "GIG_SYNC_DELETE_REVIEW");
-            const mapDeleted=rows=>rows.filter(row=>!present.has(row.gig.id)).map(row=>{
+            const retired=row=>evidence?.retired?.some(t=>
+                t.serverId===row.gig.stopId&&t.generation===row.generation);
+            // Canonical address retirement has already been handled by the
+            // permanent address owner. A surviving local occurrence must
+            // not be ignored merely because its old mapping is missing.
+            const retiredLocally=row=>retired(row)&&
+                !snapshot().gigs.some(g=>g.id===row.gig.id);
+            check(!missingRouted.length||Object.hasOwn(r.payload,"independentGigs")||
+                missingRouted.every(retiredLocally),"GIG_SYNC_DELETE_REVIEW");
+            const mapDeleted=rows=>rows.filter(row=>!present.has(row.gig.id)).flatMap(row=>{
                 const ref=m.references.find(ref=>
                     ref.serverId===row.gig.stopId&&ref.generation===row.generation);
+                if(!ref&&retiredLocally(row))return [];
                 check(ref,"ROUTE_DEVICE_GENERATION");
-                return {...copy(row),gig:{...row.gig,stopId:ref.localId}};
+                return [{...copy(row),gig:{...row.gig,stopId:ref.localId}}];
             });
             const deleted=mapDeleted(prior),deletedRouted=mapDeleted(missingRouted);
             const moved=[];
@@ -331,8 +341,9 @@
             return serial(async()=>{
                 if(connected)online();
                 return addressController.withVerifiedRouteMapping({
-                    online:connected,...(outbound&&connected?{allowDisplayPending:true}:{})
-                },async mapping=>{
+                    online:connected,...(outbound&&connected?{allowDisplayPending:true,allowUnrelated:true}:{})
+                },async (mapping,evidence)=>{
+                if(evidence)mappingEvidence.set(mapping,evidence);
                 check(canProject()===true,"LOCAL_WORK_BUSY");
                 const projection=local.createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,
                     canProject:()=>{allowed();return canProject()===true;},
@@ -526,6 +537,52 @@
             });
         }
 
+        async function uncapturedRouteReview(p,m){
+            const s=await noPending(p);
+            check(s,"ROUTE_DEVICE_JOIN");
+            const current=snapshot(),r=await remote(m);
+            check(equal(r.base,s.base),"ROUTE_DEVICE_REMOTE_CHANGED");
+            check(await digest(current)!==s.localDigest,"ROUTE_DEVICE_LOCAL_UNCHANGED");
+            const payload=await canonicalRoute(current,m);
+            const prior=withoutIndependent(s.payload);
+            if(Object.hasOwn(prior,"timing")&&!Object.hasOwn(payload,"timing"))payload.timing=[];
+            check(semantic(payload.work,prior.work??{gigs:[],planning:[]})&&
+                membership.expectedTransfers(s.payload,payload).length===0,
+                "GIG_SYNC_ROUTE_REVIEW");
+            const governed=new Set((payload.work.gigs??[]).map(g=>g.id));
+            const governedPlans=new Map(payload.work.planning.map(p=>[p.kind+":"+p.workItemId,p]));
+            for(const row of s.payload.independentGigs??[]){
+                localRow(current,m,row);governed.add(row.gig.id);
+                check(semantic(current.planning.find(p=>p.kind==="gig"&&p.workItemId===row.gig.id)??null,
+                    row.planning??null),"GIG_SYNC_ROUTE_REVIEW");
+                if(row.planning)governedPlans.set("gig:"+row.gig.id,row.planning);
+            }
+            // An untracked local-only occurrence or planning row may be
+            // the very event that was interrupted. Do not acknowledge it.
+            check(current.gigs.every(g=>governed.has(g.id))&&
+                current.planning.every(p=>semantic(p,governedPlans.get(p.kind+":"+p.workItemId))),
+                "GIG_SYNC_ROUTE_REVIEW");
+            const expected={...payload,...(Object.hasOwn(s.payload,"independentGigs")?
+                {independentGigs:s.payload.independentGigs}:{})};
+            check(!semantic(expected,s.payload)&&equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+            return {current,shared:copy(s.payload),payload,expected,base:r.base};
+        }
+        function inspectUncapturedRoute(){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            return withProjection((p,m)=>uncapturedRouteReview(p,m));
+        }
+        function stageUncapturedRoute(review){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            review=copy(review);
+            return withProjection(async(p,m)=>{
+                const fresh=await uncapturedRouteReview(p,m);
+                check(equal(review,fresh),"ROUTE_DEVICE_REVIEW_CHANGED");
+                const s=await noPending(p);
+                check(equal(s.base,review.base),"ROUTE_DEVICE_REMOTE_CHANGED");
+                return stage(s,m,review.current,{payload:review.payload},review.expected);
+            });
+        }
+
         function inspectOperator(){
             return withProjection(async(p,m)=>{
                 const s=outbound?await noPending(p):null;
@@ -642,6 +699,12 @@
             return portable.capture(current.history,work.capture(current.history,current.gigs,current.planning),m,timingContextForDay,crypto);
         }
         function withoutIndependent(payload){const {independentGigs,...route}=payload;return route;}
+        function requireMappedPayload(payload,m){
+            const generations=new Map(m.references.map(ref=>[ref.serverId,ref.generation]));
+            check(Object.entries(payload.generations).every(([id,g])=>generations.get(id)===g)&&
+                (payload.independentGigs??[]).every(row=>generations.get(row.gig.stopId)===row.generation),
+                "ROUTE_DEVICE_GENERATION");
+        }
         function localRow(current,m,row){
             const ref=m.references.find(r=>r.serverId===row.gig.stopId&&r.generation===row.generation);
             check(ref,"ROUTE_DEVICE_GENERATION");
@@ -663,6 +726,8 @@
             return entry;
         }
         async function stage(s,m,current,fields,expected,queuedState=null){
+            requireMappedPayload(s.payload,m);
+            requireMappedPayload(expected,m);
             const entry=await pendingEntry(s,current,fields,expected);
             check(equal(snapshot(),current),"UNIFIED_WORK_LOCAL_CHANGED");
             if(queuedState){
@@ -934,6 +999,8 @@
                 if(!s.pending)return {pending:false};
                 for(let n=0;n<DRAIN_LIMIT;n++){
                     const pending=s.pending;
+                    requireMappedPayload(s.payload,m);
+                    requireMappedPayload(await expectedPayload(s,pending),m);
                     await device.dispatchPending(pending,s.base,{transport,online,receiptValid,
                         readBase:async()=>{const r=await remote(m);progress(s,r,m);return r.base;},persist:()=>persist(s)});
                     const r=await remote(m);progress(s,r,m);
@@ -970,7 +1037,7 @@
             });
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
-        return Object.freeze({inspect,inspectOperator,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,resumeOutbound,
+        return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,resumeOutbound,
             inspectConflict,acceptRemote,
             inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }

@@ -961,3 +961,66 @@ isolation and retired-generation reconciliation remain unresolved.
 Keep all prior accepted deferments and final gates. No activation,
 merge, workbook, private live data, resource or deployment changes.
 Rollback via reviewed corrective commit on the draft only.
+
+## Consolidated integration corrections — inactive draft
+
+Baseline `e4bd350508b81f28d423779e619bfbd6c819348b`. Exact baseline
+Verify Contract and App run 48229796321 passed. Independent preservation
+status was absent. Owner requested the mandatory audit corrections, not
+merge, activation, scope expansion or acceptance of proposed deferments.
+
+- Route-slot persistence is no longer a generic shared-publish owner.
+  Explicit reverse/order/selection/Basic optimization callers opt in
+  after committing the route; Google optimization retains its existing
+  final-result notification. Rolling-backup local clear and legacy
+  address-maintenance writes do not opt in. The existing whole-plan
+  clear invoked by address-conflict resolution confirms local-only scope
+  and no longer emits a shared clear. Preserve independent conditional
+  backup behavior. Further explicit route operations after a local-only
+  divergence still need an exact pre-action boundary before activation;
+  eliminating the immediate notification is not a durable divergence
+  fence for all subsequent actions.
+- The unified online mapping consumer may use a verified subset when
+  unrelated remote address rows differ, retaining the old strict default
+  for other callers. Omitted references cannot be used as canonical
+  identities. Existing pending-address exception is still restricted to
+  exact display-field intent. Stage and dispatch require every old and
+  expected governed route and independent gig generation to be mapped.
+  No local address/queue write or guessed identity. This is not general
+  isolation of arbitrary pending pin/identity/preferences conflicts.
+- Pass tombstone generation evidence separately from the exact portable
+  mapping under the existing authenticated address lock. During reviewed
+  retirement, omit an unmappable prior deleted occurrence only when its
+  exact generation has an authenticated tombstone and its local gig is
+  already absent. Missing proof or a surviving local gig blocks. This
+  does not authorize deleting local work, or automatically acknowledging
+  a changed local snapshot. Actual address-owner reconciliation, skipped
+  generations and automatic safe retirement still need acceptance.
+- Add explicit review/re-stage of an interrupted uncaptured route-only
+  change when no queued operation or projection journal exists and the
+  remote base is unchanged. Verify exact local snapshot, unchanged
+  governed work, no membership transfers, all local gig/planning rows
+  accounted for, current generation mappings and explicit confirmation.
+  Recheck the exact review before staging. This is recovery of a reviewed
+  route replacement, not reconstruction of missing historical gig intent.
+  Abrupt termination before capture is still not crash-atomic; a durable
+  original owner-intent boundary remains unresolved. No new storage key,
+  schema, queue, service, permission, or historical registry introduced.
+
+Focused development verification: initial 161/162, one source-assertion
+failure due to the changed explicit reverse-route flag; corrected suite
+164/164, zero failures/skips. Includes actual route-slot helper VM,
+address-controller subset fixture, authenticated route storage with
+simulated retirement evidence and missing/surviving-gig rejection, and
+reviewed route recovery after an uncaptured completion. Not an actual
+multi-device/browser result or new exact-head full CI. Do not claim all
+four mandatory audit findings closed. Outstanding: durable local-only
+scope across later edits; crash-atomic exact owner intent (especially
+membership/deletion and planning); automatic retired-generation
+reconciliation and broad dependency isolation; actual browser and
+workbook reality gate; full exact-head verification and independent
+preservation; explicit Level 3 pre-merge approval and candidate device
+acceptance. Proposed additional deferments require owner acceptance.
+Retain all prior accepted deferments and inactive startup constant.
+No workbook, live data, resources, configuration or deployment changes.
+Rollback by reviewed corrective commit on the existing draft.
