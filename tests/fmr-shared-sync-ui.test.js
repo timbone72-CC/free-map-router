@@ -86,7 +86,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+"?v=1.0.0";
+        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.1":"?v=1.0.0");
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);
