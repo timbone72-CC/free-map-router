@@ -1647,3 +1647,57 @@ cross-file recurrence limits and field deferments remain open.
 No live writes, new storage, permission, service, deployment, activation
 or merge to main. Both activation holds remain. Rollback by reviewed
 corrective draft commit preserving unresolved recovery evidence.
+
+## Targeted confirmed address-conflict isolation — 2026-12-09 Central
+
+Owner authorized the next in-scope Phase 2K Package 3 batch following
+scope-resynchronization comment 7562905421 and assessment 7562856015.
+Baseline a6f6c61727da59d7e84353f73b70ca8980040ec9, main
+35819881a83dbb821077104c9c629669bdf347f3. Reuse prior exact-head
+1387/1387 CI and syntax evidence as baseline, not final evidence for
+this changed head. Existing ownership map, authorization, contracts,
+deferments and release gates retained.
+
+Existing address-controller verified-subset reader now permits one
+single-row, locally applied, unresolved identity/pin edit (optionally
+with display fields) only after the same controller observes the
+normal authenticated queue transport's definitive HTTP 409
+FIELD_CONFLICT for that exact envelope. A fresh snapshot must still
+prove the field conflict at the same generation; reconstruct exact
+local groups from acknowledged base plus recorded intent, require
+unchanged private inputs, exclude disputed row and all overlapping
+old/local/remote alias keys, and recheck local state and unchanged queue
+before handing verified subset to its existing consumer. No new queue,
+store, receipt, owner, retry, network write or persisted rejection
+record. A restarted controller cannot rely on an unproven outcome;
+normal existing sync must re-establish the exact rejection. Uncertain
+dispatch, multiple pending entries, private/Home/preferences, source
+edits and missing/retired disputed generation remain protected.
+Strict default/offline readers, existing display-only behavior,
+projection/receipt and timing protections, complete acknowledged and
+expected route/independent-gig payload mapping and signed CAS unchanged.
+Neither a pending workbook route nor a historical gig gains new
+publication authority. No automatic conflict resolution or historical
+migration; explicit local review remains necessary for affected work.
+
+Focused evidence: 6/6 mapping and isolation tests (three existing
+mapping tests and three new cases), plus 1/1 existing offline asset
+test. Initial combined identity/pin test correctly hit alias-history
+protection before conflict; corrected only the fixture to retain the
+remote alias and exercise an actual field conflict. Tests use actual
+address controller/queue and authenticated proof fixtures with real
+canonical route/gig mapping, not live browser or two-device transport.
+Prove both pin and identity isolation, unaffected exact pending Order
+IDs, blocked dependent gig/route mapping, alias overlap, retired
+generation, unknown receipt, restarted controller, multi-entry queue,
+dirty state, journal, concurrent local change and Home refusal. Queue,
+local and shared bytes unchanged by mapping. Changed JS syntax and diff
+checks passed; exact workspace asset pin updated.
+No workbook producer, handoff format or receiver staging writer
+change; shared-address owner is an affected dependency, so retain
+existing workbook reception evidence and all outstanding affected
+receiver/device gates. No live writes, permission, new infrastructure,
+deployment or activation. Separate Home/timing-dependent conflicts,
+historical migration and stale queued retired-generation operations
+remain unproven, not waived. Rollback through reviewed draft
+correction, preserving pending evidence. Both activation holds remain.

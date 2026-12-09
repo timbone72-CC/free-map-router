@@ -366,7 +366,21 @@
             await projectSnapshot(next,snapshot);
             return true;
         }
-        const queue=queueApi.createQueue({scope,store,locks,crypto,request,canUseLocal,isConnected,applyIntent,applyReceipt,applyResolution,beforeDispatch,onState});
+        // The queue deliberately does not persist a rejection as a receipt.
+        // Retain only this controller's observed definitive field rejection.
+        // Unknown outcomes and a restarted controller do not qualify.
+        let rejectedRouteEdit=null;
+        async function queueRequest(kind,envelope){
+            rejectedRouteEdit=null;
+            try{return await request(kind,envelope);}
+            catch(error){
+                if(kind==="sharedSync"&&error?.statusCode===409&&error.code==="FIELD_CONFLICT"&&
+                    envelope?.operation?.changes.length===1&&envelope.operation.changes[0].kind==="edit")
+                    rejectedRouteEdit=clone(envelope);
+                throw error;
+            }
+        }
+        const queue=queueApi.createQueue({scope,store,locks,crypto,request:queueRequest,canUseLocal,isConnected,applyIntent,applyReceipt,applyResolution,beforeDispatch,onState});
         let lastReview=null;
         async function acceptSharedReview(operationId){
             return serial(async()=>{
@@ -896,8 +910,17 @@
                     head.envelope.operation.changes.every(c=>c.kind==="edit"&&
                         Object.keys(c.fields).length>0&&
                         Object.keys(c.fields).every(f=>f==="label"||f==="notes")));
-                requireOk(pending.length===0||displayOnly,"SYNC_PENDING_REVIEW");
                 const isolated=allowUnrelated===true&&online;
+                const change=head?.envelope.operation.changes[0];
+                const disjointEdit=Boolean(isolated&&allowDisplayPending===true&&!displayOnly&&
+                    pending.length===1&&head.intentApplied&&!head.receipt&&!head.resolution&&!head.independentWorkbook&&
+                    rejectedRouteEdit&&equal(head.envelope,rejectedRouteEdit)&&
+                    head.envelope.operation.epoch===state.snapshot.record.epoch&&
+                    head.envelope.operation.baseRevision===state.snapshot.record.revision&&
+                    head.envelope.operation.changes.length===1&&change?.kind==="edit"&&
+                    Object.keys(change.fields).every(f=>["identity","pin","label","notes"].includes(f))&&
+                    (Object.hasOwn(change.fields,"identity")||Object.hasOwn(change.fields,"pin")));
+                requireOk(pending.length===0||displayOnly||disjointEdit,"SYNC_PENDING_REVIEW");
                 const current=byId(local.readStops());
                 const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
                 // In the isolated route reader only, validate the entire
@@ -906,7 +929,8 @@
                 checkProgress(state.snapshot,fresh,isolated&&hasRemovalOwner);
                 checkMappedGenerations(state,fresh,isolated&&hasRemovalOwner);
                 const expected=clone(state.applied.stops);
-                if(displayOnly){
+                const excludedKeys=new Set();
+                if(displayOnly||disjointEdit){
                     // Reconstruct only the exact known local edit. No
                     // guessing, dispatch, resolution or baseline change.
                     for(const c of head.envelope.operation.changes){
@@ -916,9 +940,18 @@
                             Object.entries(c.fields).every(([f,d])=>
                                 d.baseFieldRevision===prior[f].revision&&
                                 equal(groups(old)[f],prior[f].value)),"SYNC_PENDING_REVIEW");
-                        expected[localId]=contract.normalizeStop({
-                            ...old,...Object.fromEntries(Object.entries(c.fields).map(([f,d])=>[f,d.value]))
-                        });
+                        const fields={...groups(old),...Object.fromEntries(Object.entries(c.fields).map(([f,d])=>[f,d.value]))};
+                        const next=contract.normalizeStop({id:localId,...flatten(fields)});
+                        requireOk(next&&equal(groups(next),fields),"SYNC_PENDING_REVIEW");
+                        expected[localId]=next;
+                        if(disjointEdit){
+                            const remote=fresh.record.stops[c.id];
+                            requireOk(remote?.generation===c.generation&&
+                                Object.entries(c.fields).some(([f,d])=>remote[f].revision>d.baseFieldRevision&&
+                                    !equal(remote[f].value,d.value)),"SYNC_PENDING_REVIEW");
+                            for(const row of [old,next,flatten(remoteGroups(prior)),flatten(remoteGroups(remote))])
+                                for(const key of keys(row))excludedKeys.add(key);
+                        }
                     }
                     requireOk(equal(local.readHome(),state.applied.home)&&
                         equal(homeValue(state.applied.home),fresh.record.ownerPrivate.home.value)&&
@@ -935,6 +968,12 @@
                     const stop=current[localId],prior=state.snapshot.record.stops[serverId],
                         next=fresh.record.stops[serverId];
                     const fields=displayOnly||isolated?["identity","pin","source"]:FIELDS;
+                    // A disputed identity, including either side's aliases,
+                    // is never a portable dependency even if another row
+                    // still has matching coordinates or a matching key.
+                    if(disjointEdit&&(serverId===change.id||
+                        [stop,prior&&flatten(remoteGroups(prior)),next&&flatten(remoteGroups(next))]
+                            .filter(Boolean).some(row=>keys(row).some(k=>excludedKeys.has(k)))))continue;
                     const verified=prior&&next&&prior.generation===next.generation&&
                         fields.every(f=>equal(groups(stop)[f],prior[f].value)&&
                             equal(groups(stop)[f],next[f].value));
@@ -942,9 +981,12 @@
                     requireOk(verified,"SYNC_ROUTE_REVIEW");
                     references.push({localId,serverId,generation:next.generation});
                 }
+                const unchangedQueue=equal(await queue.inspect(),pending);
                 authorized();
-                requireOk((!online||isConnected())&&equal(byId(local.readStops()),current)&&
-                    equal(await queue.inspect(),pending),"SYNC_ROUTE_REVIEW");
+                requireOk((!online||isConnected())&&unchangedQueue&&equal(byId(local.readStops()),current)&&
+                    (!disjointEdit||(equal(rejectedRouteEdit,head.envelope)&&
+                        equal(local.readHome(),state.applied.home)&&local.readPreference()===state.applied.homeByEnabled)),
+                    "SYNC_ROUTE_REVIEW");
                 const mapping={workspaceEpoch:fresh.record.epoch,references};
                 if(!isolated)return commit(mapping);
                 // The second argument is evidence from the authenticated

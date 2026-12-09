@@ -59,7 +59,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.9-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.10":"?v=1.0.15");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.9-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.10":"?v=1.0.16");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);

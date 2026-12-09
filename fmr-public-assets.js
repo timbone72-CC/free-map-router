@@ -148,7 +148,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
         .replace("fmr-rolling-backup-ui.js?v=1.0.0","fmr-rolling-backup-ui.js?v=1.1.2")
         .replace('<header class="appHeader">','<header class="appHeader"><p id="fmrSharedSyncHeader" class="tiny muted" role="status" hidden></p><button id="fmrSharedSyncResolve" type="button" class="btn btnSmall" hidden>Resolve sync pause</button>')
         .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Shared data</h3><p id="fmrSharedSyncStatus" role="status"></p><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button><div id="fmrSharedSyncDetails"></div></section>')
-        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.10"></script><script src="fmr-shared-address-sync.js?v=1.0.15"></script><script src="fmr-shared-sync-ui.js?v=1.0.9"></script>'+match);
+        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.10"></script><script src="fmr-shared-address-sync.js?v=1.0.16"></script><script src="fmr-shared-sync-ui.js?v=1.0.9"></script>'+match);
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
         .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')

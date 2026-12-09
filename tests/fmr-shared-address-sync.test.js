@@ -2452,3 +2452,108 @@ test("isolated route mapping excludes a verified skipped generation without reti
         assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
     }finally{h.restoreGlobal();}
 });
+
+test("isolated route mapping permits only a confirmed unrelated pin or identity field conflict",async()=>{
+    for(const field of ["pin","identity"]){
+        const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
+        const aid=f.seed(a),bid=f.seed(b),c=f.controller();
+        await c.initialize(f.snapshot(),{[a.id]:aid,[b.id]:bid});
+        const localEdit=field==="pin"?stop(a.id,a.address,{latitude:35.1,longitude:-99.1,pinStatus:"manual"}):
+            stop(a.id,"3 Example St",{addressAliases:[a.address,"4 Example St"]});
+        const sharedValue=field==="pin"?{latitude:35.2,longitude:-99.2,placeId:"",pinStatus:"manual"}:
+            {address:"4 Example St",addressAliases:[a.address]};
+        const read=(controller=c,options={online:true,allowDisplayPending:true,allowUnrelated:true})=>
+            controller.withVerifiedRouteMapping(options,m=>m);
+        f.online(false);await c.saveStop(localEdit,a);
+        const pending=await c.inspect(),local=f.local.readStops();
+        f.remote([remoteEdit(f.record(),aid,field,sharedValue)]);
+        f.online(true);
+        // A pending row with no receipt is not proof of rejection.
+        await assert.rejects(read(),{code:"SYNC_PENDING_REVIEW"});
+        assert.equal((await c.resume()).code,"FIELD_CONFLICT");
+        const calls=f.calls.length,record=f.record(),rows=structuredClone([...f.rows]);
+        await assert.rejects(read(c,{online:true,allowDisplayPending:true}),{code:"SYNC_PENDING_REVIEW"});
+        const map=await read();
+        assert.deepEqual(map.references,[{localId:b.id,serverId:bid,generation:1}]);
+        const device=require("../fmr-device-route-sync.js");
+        const history=id=>routeHistory.stageWorkbookRoute(routeHistory.normalizeRouteHistory(null),[id],
+            "2026-12-09T12:00:00Z",new Set([a.id,b.id]),{[id]:["WO-"+id]},null,"2026-12-09").history;
+        const target=device.toCanonical(history(b.id),map);
+        assert.deepEqual(target.history.pending.routeIds,[bid]);
+        assert.deepEqual(target.history.pending.orderIdsByStopId,{[bid]:["WO-"+b.id]});
+        assert.throws(()=>device.toCanonical(history(a.id),map),{code:"ROUTE_DEVICE_MAPPING"});
+        const gig=id=>require("../gig-contract.js").normalizeGig({id:"gig-1",stopId:id},
+            {now:"2026-12-09T12:00:00.000Z"});
+        const intent=id=>({kind:"create",id:"gig-1",before:null,after:{gig:gig(id),generation:1},observedRevision:0});
+        assert.equal(device.toCanonicalGigIntent(intent(b.id),map).after.gig.stopId,bid);
+        assert.throws(()=>device.toCanonicalGigIntent(intent(a.id),map),{code:"ROUTE_DEVICE_GENERATION"});
+        assert.deepEqual(await c.inspect(),pending);
+        assert.deepEqual(f.local.readStops(),local);
+        assert.deepEqual(f.record(),record);assert.deepEqual([...f.rows],rows);assert.equal(f.calls.length,calls);
+        await assert.rejects(read(f.controller()),{code:"SYNC_PENDING_REVIEW"});
+        f.online(false);await assert.rejects(read(c,{online:false,allowDisplayPending:true,allowUnrelated:true}),{code:"SYNC_PENDING_REVIEW"});
+        f.online(true);
+        f.local.writeStops([localEdit,stop(b.id,b.address,{notes:"unexpected local change"})]);
+        await assert.rejects(read(),{code:"SYNC_ROUTE_REVIEW"});
+        f.local.writeStops(local);
+        f.snapshotTransform(s=>{f.local.writeStops([localEdit,stop(b.id,b.address,{label:"during read"})]);return s;});
+        await assert.rejects(read(),{code:"SYNC_ROUTE_REVIEW"});
+        f.snapshotTransform(null);f.local.writeStops(local);
+        const baselineKey=[...f.rows.keys()].find(k=>k.startsWith("address-baseline:"));
+        const baseline=structuredClone(f.rows.get(baselineKey));
+        f.rows.set(baselineKey,{...baseline,journal:{interrupted:true}});
+        await assert.rejects(read(),{code:"SYNC_ROUTE_REVIEW"});
+        f.rows.set(baselineKey,baseline);
+        f.remote([remoteHome(f.record(),"Remote Home")]);
+        await assert.rejects(read(),{code:"SYNC_ROUTE_REVIEW"});
+        assert.deepEqual(await c.inspect(),pending);assert.equal(f.calls.length,calls);
+    }
+});
+
+test("isolated route mapping refuses uncertain pin dispatch and overlapping queued work",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
+    const aid=f.seed(a),bid=f.seed(b),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:aid,[b.id]:bid});
+    const pin=stop(a.id,a.address,{latitude:35.1,longitude:-99.1,pinStatus:"manual"});
+    await c.saveStop(pin,a);
+    f.lose(true);assert.equal((await c.resume()).code,"SYNC_UNCONFIRMED");
+    f.lose(false);
+    const pending=await c.inspect(),calls=f.calls.length;
+    const read=()=>c.withVerifiedRouteMapping({online:true,allowDisplayPending:true,allowUnrelated:true},
+        ()=>assert.fail("unconfirmed mapping"));
+    await assert.rejects(read(),{code:"SYNC_PENDING_REVIEW"});
+    assert.deepEqual(await c.inspect(),pending);assert.equal(f.calls.length,calls);
+    await c.resume();
+    f.online(false);
+    const edited=stop(a.id,a.address,{...pin,latitude:35.2});
+    await c.saveStop(edited,pin);
+    await c.saveStop(stop(b.id,b.address,{notes:"queued other edit"}),b);
+    f.remote([remoteEdit(f.record(),aid,"pin",{latitude:35.3,longitude:-99.1,placeId:"",pinStatus:"manual"})]);
+    f.online(true);assert.equal((await c.resume()).code,"FIELD_CONFLICT");
+    await assert.rejects(read(),{code:"SYNC_PENDING_REVIEW"});
+    assert.equal((await c.inspect()).length,2);
+});
+
+test("confirmed route isolation refuses overlapping aliases and a retired disputed generation",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St"),d=stop("local-d","5 Example St");
+    const aid=f.seed(a),bid=f.seed(b),did=f.seed(d),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:aid,[b.id]:bid,[d.id]:did});
+    const localEdit=stop(a.id,a.address,{addressAliases:["3 Example St"],latitude:35.1,longitude:-99.1,pinStatus:"manual"});
+    f.online(false);await c.saveStop(localEdit,a);
+    f.remote([remoteEdit(f.record(),bid,"identity",{address:"3 Example St",addressAliases:[b.address]})]);
+    f.remote([remoteEdit(f.record(),aid,"pin",{latitude:35.2,longitude:-99.2,placeId:"",pinStatus:"manual"})]);
+    f.online(true);assert.equal((await c.resume()).code,"FIELD_CONFLICT");
+    const pending=await c.inspect(),calls=f.calls.length,local=f.local.readStops();
+    const read=()=>c.withVerifiedRouteMapping({online:true,allowDisplayPending:true,allowUnrelated:true},m=>m);
+    assert.deepEqual((await read()).references,[{localId:d.id,serverId:did,generation:1}]);
+    const device=require("../fmr-device-route-sync.js");
+    const empty={history:routeHistory.normalizeRouteHistory(null),generations:{},work:{gigs:[],planning:[]}};
+    const gig=require("../gig-contract.js").normalizeGig({id:"independent",stopId:aid},{now:"2026-12-09T12:00:00.000Z"});
+    const map=await read();
+    assert.throws(()=>device.toLocalState({...empty,independentGigs:[{gig,generation:1}]},map),
+        {code:"ROUTE_DEVICE_GENERATION"});
+    f.remote([{kind:"delete",id:aid,generation:1,baseRecordRevision:f.record().revision}]);
+    await assert.rejects(read());
+    assert.deepEqual(await c.inspect(),pending);assert.deepEqual(f.local.readStops(),local);
+    assert.equal(f.calls.length,calls);
+});
