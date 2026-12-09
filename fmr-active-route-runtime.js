@@ -144,6 +144,7 @@
                         :independentPlanning?await runtime.capturePlanningOwner(e)
                         :await runtime.captureRoute({
                         retainSelection:e.kind==="route"&&e.action==="clear-plan",
+                        ...(e.kind==="route"&&e.action==="route-slot"?{routeWrite:true}:{}),
                         ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{}),
                         ...(e.kind==="route"&&["route-slot","complete-stop","map-complete","remaining-replan","day-context"].includes(e.action)
                             ?{coalesceUnsent:true}:{})
@@ -175,6 +176,14 @@
                         return emit({status:"synced",projected:!!recovered.applied});
                     }
                     if(!s.joined)return emit({status:"review",code:"ROUTE_DEVICE_JOIN"});
+                    if(s.boundary==="route-slot"){
+                        let release=()=>{};
+                        try{
+                            if(writerGate)release=writerGate.beginCapture();
+                            await runtime.recoverRouteWrite();
+                        }finally{release();}
+                        s=await runtime.localReviewStatus();
+                    }
                     if(s.pending){
                         const sent=await runtime.resumeOutbound();
                         if(sent.localChanged)return emit({

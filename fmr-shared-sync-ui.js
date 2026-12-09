@@ -274,6 +274,8 @@
                 if(disposed||busy||sequence!==0)return;
                 if(s.recovery)status.textContent="Interrupted recovery needs review. Saved work is protected.";
                 else if(!s.joined)status.textContent="Review shared work before joining route synchronization.";
+                else if(s.boundary==="local-only")status.textContent="This route was kept on this device only. Review before publishing any later route changes.";
+                else if(s.boundary==="route-slot")status.textContent="An interrupted route save is being kept for exact recovery.";
                 else if(s.localChanged)status.textContent="Local route or gig changes are not acknowledged. Review before applying shared work.";
                 else if(s.pending)status.textContent="An earlier shared save is pending. Retry when connected.";
             }).catch(()=>{

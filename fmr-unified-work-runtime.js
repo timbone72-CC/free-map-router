@@ -58,6 +58,17 @@
             check(equal(history,copy(routes.normalizeRouteHistory(history))),"LOCAL_WORK_HISTORY");
             return {history,gigs:copy(gigOwner.readSyncGigs()),planning:copy(planningOwner.readSyncPlanning())};
         }
+        const boundary=()=>writerGate?.readBoundary?.()??null;
+        function requireNoBoundary(){
+            check(boundary()===null,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+        }
+        function boundaryBefore(b){
+            return {
+                history:b.before.history===null?copy(routes.normalizeRouteHistory(null)):JSON.parse(b.before.history),
+                gigs:b.before.gigs===null?[]:JSON.parse(b.before.gigs),
+                planning:b.before.planning===null?[]:JSON.parse(b.before.planning)
+            };
+        }
         async function remote(mapping,{retire=false}={}){
             online();
             let r;
@@ -178,9 +189,11 @@
 
             // Both records use the existing IndexedDB object store.
             // Neither may be committed independently.
+            const b=boundary();
             await store.replacePair(
                 key,copy(next),journal.journalKey,null
             );
+            if(b)writerGate.clearBoundary(b);
         }
         function progress(s,r,m){
             if(s)check(s.addressEpoch===m.workspaceEpoch&&r.base.epoch===s.base.epoch&&r.base.revision>=s.base.revision&&
@@ -407,6 +420,7 @@
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);
                 if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
+                if(boundary())return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const current=snapshot();
                 const r=await remote(m,{retire:true});
                 progress(s,r,m);
@@ -438,7 +452,7 @@
             // No implicit migration of unrelated gig occurrences.
             const localOnly=current.gigs.filter(g=>!ids.has(g.id));
             check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
-            return {current,payload,localOnly,remoteBase:r.base};
+            return {current,payload,localOnly,remoteBase:r.base,boundary:boundary()};
         }
         function inspectLocalJoin(){
             check(outbound,"UNIFIED_WORK_CONFIG");
@@ -459,7 +473,9 @@
                 };
                 const payload={...review.payload,
                     ...(Object.hasOwn(expected,"timing")?{timing:expected.timing}:{})};
-                return stage(initial,m,review.current,{payload},expected);
+                const result=await stage(initial,m,review.current,{payload},expected);
+                if(review.boundary)writerGate.clearBoundary(review.boundary);
+                return result;
             });
         }
 
@@ -485,7 +501,7 @@
             check(eligible.length<=MAX_TAIL+(publishRoute?0:1),
                 "ROUTE_DEVICE_QUEUE_LIMIT");
             check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
-            return {current,payload,eligible,excluded,publishRoute,remoteBase:r.base};
+            return {current,payload,eligible,excluded,publishRoute,remoteBase:r.base,boundary:boundary()};
         }
         function inspectPristineMigration(){
             check(outbound,"UNIFIED_WORK_CONFIG");
@@ -533,6 +549,7 @@
                 }
                 check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
                 await persist(next);
+                if(review.boundary)writerGate.clearBoundary(review.boundary);
                 return {pending:true};
             });
         }
@@ -565,7 +582,7 @@
             const expected={...payload,...(Object.hasOwn(s.payload,"independentGigs")?
                 {independentGigs:s.payload.independentGigs}:{})};
             check(!semantic(expected,s.payload)&&equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
-            return {current,shared:copy(s.payload),payload,expected,base:r.base};
+            return {current,shared:copy(s.payload),payload,expected,base:r.base,boundary:boundary()};
         }
         function inspectUncapturedRoute(){
             check(outbound,"UNIFIED_WORK_CONFIG");
@@ -579,7 +596,9 @@
                 check(equal(review,fresh),"ROUTE_DEVICE_REVIEW_CHANGED");
                 const s=await noPending(p);
                 check(equal(s.base,review.base),"ROUTE_DEVICE_REMOTE_CHANGED");
-                return stage(s,m,review.current,{payload:review.payload},review.expected);
+                const result=await stage(s,m,review.current,{payload:review.payload},review.expected);
+                if(review.boundary)writerGate.clearBoundary(review.boundary);
+                return result;
             });
         }
 
@@ -741,12 +760,40 @@
         }
         // Explicit owner notification only. No inference of independent
         // creation/deletion from the entire saved-gig collection.
-        function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false}={}){
+        function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false,routeWrite=false}={}){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 check(!await p.pending(),"LOCAL_WORK_PENDING");
-                const current=snapshot(),payload=await canonicalRoute(current,m);
+                const current=snapshot(),b=boundary();
+                if(!b&&routeWrite===true&&writerGate?.readBoundary){
+                    // A slot notification without a write-ahead record is
+                    // a no-op only if the exact acknowledged tip matches.
+                    check(await digest(current)===(root.tail?.at(-1)?.localDigest??
+                        root.pending?.localDigest??root.localDigest),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    return {pending:!!root.pending};
+                }
+                if(b){
+                    check(routeWrite===true&&b.kind==="route-slot","ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    const phase=writerGate.boundaryState(b);
+                    const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
+                    if(phase==="prepared"){
+                        // No route write committed. Do not publish it.
+                        check(await digest(current)===await digest(boundaryBefore(b)),
+                            "ROUTE_DEVICE_LOCAL_BOUNDARY");
+                        writerGate.clearBoundary(b);
+                        return {pending:!!root.pending};
+                    }
+                    check(phase==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    if(await digest(current)===acknowledged){
+                        // Staging committed before a restart; never duplicate it.
+                        writerGate.clearBoundary(b);
+                        return {pending:!!root.pending};
+                    }
+                    check(await digest(boundaryBefore(b))===acknowledged,
+                        "ROUTE_DEVICE_LOCAL_BOUNDARY");
+                }
+                const payload=await canonicalRoute(current,m);
                 let s=root,queuedState=null;
                 if(root.pending){
                     const head=root.pending,last=root.tail?.at(-1)??head;
@@ -807,8 +854,13 @@
                             row.planning??null),"UNIFIED_WORK_LOCAL_CHANGED");
                     }
                 }
-                if(semantic(expected,s.payload)&&!s.pending)return {pending:false};
-                return stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected,queuedState);
+                if(semantic(expected,s.payload)&&!s.pending){
+                    check(!b,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    return {pending:false};
+                }
+                const result=await stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected,queuedState);
+                if(b)writerGate.clearBoundary(b);
+                return result;
             },isConnected()===true);
         }
         function captureGigOwner(event){
@@ -870,6 +922,7 @@
             return withProjection(async(p,m)=>{
                 const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 check(!await p.pending(),"LOCAL_WORK_PENDING");
+                requireNoBoundary();
                 const current=snapshot();
                 const s=root.pending?await deferredGigState(root,current,intent,ownerEvent):root;
                 const queued=root.pending?root:null;
@@ -1023,6 +1076,9 @@
                     localChanged:await digest(snapshot())!==(s.tail?.at(-1)?.localDigest??s.pending.localDigest)};
             });
         }
+        function recoverRouteWrite(){
+            return captureRoute({coalesceUnsent:true,routeWrite:true});
+        }
         function localReviewStatus(){
             return serial(async()=>{
                 const s=await state();
@@ -1030,14 +1086,15 @@
                     Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
                 );
                 if(await store.read(journalKey)!==null)return {recovery:true};
-                if(!s)return {joined:false};
-                return {joined:true,pending:!!s.pending,
+                const b=boundary();
+                if(!s)return {joined:false,...(b?{boundary:b.kind}:{})};
+                return {joined:true,pending:!!s.pending,...(b?{boundary:b.kind}:{}),
                     localChanged:await digest(snapshot())!==(s.tail?.at(-1)?.localDigest??s.pending?.localDigest??s.localDigest),
                     ...(s.tail?{queuedCount:s.tail.length+1}:{})};
             });
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
-        return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,resumeOutbound,
+        return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,recoverRouteWrite,resumeOutbound,
             inspectConflict,acceptRemote,
             inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }

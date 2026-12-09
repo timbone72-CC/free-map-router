@@ -1217,7 +1217,7 @@
             };
         }
 
-        function writeRouteHistory(storage, history, validIds = null) {
+        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false}={}) {
             const replaceStoredDayContext = Boolean(
                 history?.[DAY_CONTEXT_REPLACE],
             );
@@ -1327,10 +1327,10 @@
             root.FMRLocalWorkWriterGate?.assertWrite(
                 storage, STORAGE_KEY
             );
-            storage?.setItem?.(
-                STORAGE_KEY,
-                JSON.stringify(canonicalStoredHistory(normalized)),
-            );
+            const serialized=JSON.stringify(canonicalStoredHistory(normalized));
+            if(recordRouteSlot)root.FMRLocalWorkWriterGate?.prepareRouteWrite(
+                storage,STORAGE_KEY,serialized);
+            storage?.setItem?.(STORAGE_KEY,serialized);
             normalized = attachCompatibility({
                 activePlan: normalized.activePlan,
                 pending: normalized.pending,

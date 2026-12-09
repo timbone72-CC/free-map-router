@@ -1732,3 +1732,147 @@ test("uncaptured route recovery requires exact review and every verified depende
     assert.equal(f.writes().length,2);
     f.backupUnchanged();
 });
+
+test("write-ahead route slot recovery and local-only fence survive restart without publishing unapproved work",async()=>{
+    const {webcrypto}=require("node:crypto");
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js");
+    const f=fixture({routeGuard:true}),ws={authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,
+        grantSubject:scope.subject,version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
+    const service=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const ctx={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>true};
+    const call=(kind,input)=>service.handle(kind,{...ctx,input});
+    const map={workspaceEpoch:f.addresses.epoch,references:[{localId:"local-a",serverId:f.stopId,generation:1}]};
+    const records=new Map(),values=new Map(),sent=[];
+    const boundaryKey="fixture-route-boundary";
+    const routeStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),
+        removeItem:k=>values.delete(k)};
+    const {createWriterGate}=require("../fmr-local-work-writer-gate.js");
+    const gate=()=>createWriterGate({storage:routeStorage,boundaryKey,
+        ownsStorage:()=>true,readPending:async()=>false});
+    let writerGate=gate();
+    await writerGate.start();
+    let savedGigs=[],savedPlanning=[],online=true,lose=false;
+    let afterReceipt=null;
+    const copy=v=>JSON.parse(JSON.stringify(v));
+    const create=()=>createUnifiedWorkRuntime({writerGate,scope:{environment:"candidate",...scope,deviceId},
+        addressController:{withVerifiedRouteMapping:async(o,fn)=>{assert.ok(!o.online||online);return fn(map);}},
+        transport:{read:()=>call("activeRouteRead",null),
+            retireDeletedReferences:()=>call("activeRouteRetire",{}),
+            prepareIntent:(operation,base)=>call("activeRouteIntent",{operation,base}),
+            save:async(operation,proof)=>{sent.push(JSON.stringify({operation,proof}));
+                const result=await call("activeRouteSave",{operation,proof});if(lose)throw Error("lost receipt");return result;}},
+        store:{read:async k=>copy(records.get(k)??null),replace:async(k,v)=>{
+            records.set(k,copy(v));
+            if(v?.pending?.receipt&&afterReceipt){
+                const next=afterReceipt;
+                afterReceipt=null;
+                await next();
+            }
+        },
+        replacePair:async(k1,v1,k2,v2)=>{
+            records.set(k1,copy(v1));
+            records.set(k2,copy(v2));
+        }},
+        locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,routeStorage,
+        gigOwner:{readSyncGigs:()=>copy(savedGigs),canProjectSyncGigs:()=>true,
+            applySyncGigs:(before,after)=>{assert.deepEqual(before,savedGigs);savedGigs=after;}},
+        planningOwner:{readSyncPlanning:()=>copy(savedPlanning),applySyncPlanning:(before,after)=>{
+            assert.deepEqual(before,savedPlanning);savedPlanning=after;}},
+        canProject:()=>true,canUseLocal:()=>true,isConnected:()=>online});
+
+
+
+
+
+    const ids=new Set(["local-a"]);
+    const original=routes.startPendingRoute(routes.stageWorkbookRoute(
+        routes.normalizeRouteHistory(null),["local-a"],"2026-12-06T12:00:00Z",
+        ids,{"local-a":["WO-1","WO-2"]}).history,ids).history;
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(original),ids);
+    writerGate.markLocalOnly();
+    const initialReview=await create().inspectLocalJoin();
+    assert.equal(initialReview.boundary.kind,"local-only");
+    await create().joinLocal(initialReview);
+    assert.equal(writerGate.readBoundary(),null);
+    await create().resumeOutbound();
+    const old=copy(routes.readRouteHistory(routeStorage));
+    const changed=routes.setRouteOptimizationStatus(old,"google","manually_changed",ids);
+    // Derive the actual serialized owner result in a separate test
+    // storage instance. Simulate interruption before its durable write.
+    const scratch=new Map(values);
+    const scratchStorage={getItem:k=>scratch.get(k)??null,setItem:(k,v)=>scratch.set(k,v)};
+    routes.writeRouteHistory(scratchStorage,changed,ids);
+    const nextRaw=scratch.get(routes.STORAGE_KEY);
+    writerGate.prepareRouteWrite(routeStorage,routes.STORAGE_KEY,nextRaw);
+    assert.equal(writerGate.boundaryState(writerGate.readBoundary()),"prepared");
+    writerGate=gate();await writerGate.start();
+    assert.deepEqual(await create().recoverRouteWrite(),{pending:false});
+    assert.equal(writerGate.readBoundary(),null);
+    assert.equal(sent.length,1);
+
+    // Execute the actual route-history owner's pre-write hook.
+    // Model process loss after the local write, before asynchronous capture.
+    globalThis.FMRLocalWorkWriterGate=writerGate;
+    try{
+        routes.writeRouteHistory(routeStorage,changed,ids,{recordRouteSlot:true});
+    }finally{delete globalThis.FMRLocalWorkWriterGate;}
+    const b=copy(writerGate.readBoundary());
+    assert.equal(b.kind,"route-slot");
+    assert.equal(writerGate.boundaryState(b),"committed");
+    writerGate=gate();await writerGate.start();
+    assert.equal((await create().localReviewStatus()).boundary,"route-slot");
+    await assert.rejects(create().captureRoute(),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    assert.deepEqual(await create().recoverRouteWrite(),{pending:true});
+    const key=[...records.keys()].find(k=>k.startsWith("active-route-device:"));
+    const pending=copy(records.get(key).pending);
+    assert.equal(writerGate.readBoundary(),null);
+    assert.equal(sent.length,1);
+
+    // Simulate loss immediately after the queue write, before marker
+    // cleanup: exact local digest must identify the already staged save.
+    routeStorage.setItem(boundaryKey,JSON.stringify(b));
+    writerGate=gate();await writerGate.start();
+    assert.deepEqual(await create().recoverRouteWrite(),{pending:true});
+    assert.deepEqual(records.get(key).pending,pending);
+    await create().resumeOutbound();
+    assert.equal(sent.length,2);
+    assert.equal(f.writes().length,2);
+
+    // A local-only choice is durable BEFORE the local change, and
+    // later ordinary publication cannot include that earlier divergence.
+    writerGate.markLocalOnly();
+    const prior=copy(routes.readRouteHistory(routeStorage));
+    routes.writeRouteHistory(routeStorage,routes.completeActivePlanStop(prior,"local-a",ids,
+        "2026-12-07T13:00:00Z"),ids);
+    writerGate=gate();await writerGate.start();
+    assert.equal((await create().localReviewStatus()).boundary,"local-only");
+    assert.deepEqual(await create().receiveNewer(),{status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    await assert.rejects(create().captureRoute({routeWrite:true,coalesceUnsent:true}),
+        {code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    assert.equal(sent.length,2);
+    assert.equal(writerGate.readBoundary().kind,"local-only");
+    const review=await create().inspectUncapturedRoute();
+    assert.equal(review.boundary.kind,"local-only");
+    await create().stageUncapturedRoute(review);
+    assert.equal(writerGate.readBoundary(),null);
+    await create().resumeOutbound();
+    assert.equal(sent.length,3);
+    assert.equal(f.writes().length,3);
+    assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
+
+    // No pre-action proof for an earlier divergence: neither a no-op
+    // notification nor a new exact slot journal can authorize it.
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(old),ids);
+    await assert.rejects(create().captureRoute({routeWrite:true}),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    writerGate.prepareRouteWrite(routeStorage,routes.STORAGE_KEY,nextRaw);
+    routeStorage.setItem(routes.STORAGE_KEY,nextRaw);
+    await assert.rejects(create().recoverRouteWrite(),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    assert.equal(writerGate.readBoundary().kind,"route-slot");
+    assert.equal(sent.length,3);
+    f.backupUnchanged();
+});

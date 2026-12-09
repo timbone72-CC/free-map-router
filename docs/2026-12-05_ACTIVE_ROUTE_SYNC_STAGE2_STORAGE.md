@@ -1024,3 +1024,57 @@ acceptance. Proposed additional deferments require owner acceptance.
 Retain all prior accepted deferments and inactive startup constant.
 No workbook, live data, resources, configuration or deployment changes.
 Rollback by reviewed corrective commit on the existing draft.
+
+## Durable local scope and route-slot write boundary — inactive draft
+
+Baseline `1b2c0ba9e60966033281334b78b2de4a33a446b2`. Operator requested
+continued correction of the local-write/intent boundary, not activation
+or merge. Implementation decision: introduce one scoped localStorage
+metadata key `fmr-local-work-boundary-v1:<scope>` under the existing
+exclusive startup/writer owner. No cloud schema, second dispatch queue,
+service, permission or credential. Marker size bounded to 3 MiB;
+quota/write failure prevents the protected route mutation.
+
+- Before either existing local-only clear, persist a local-only fence.
+  Retain it across restart and later edits. Ordinary capture (route and
+  gig) and automatic incoming adoption cannot cross the fence. Earlier
+  durably authorized queue entries retain their exact replay authority.
+  Explicit reviewed shared adoption, pristine initial publish/migration,
+  or reviewed route replacement can clear the exact fence only after
+  verified local projection acknowledgment or durable queue staging.
+  Backup restore refuses an unresolved boundary. Dormant and legacy
+  behavior remains unchanged.
+- Explicit route-slot writes prepare exact before bytes for the three
+  work-owner keys and intended canonical route-history bytes before the
+  actual history write. This is local write-ahead evidence, not server
+  authorization. A reopened runtime distinguishes prepared/not committed,
+  exact committed, already durably staged, and changed/ambiguous states.
+  The exact previous snapshot must match the acknowledged device or
+  queue-tip digest before staging. Unrelated or earlier unacknowledged
+  work cannot be folded into this slot action; a no-op notification
+  without a marker cannot publish divergent work. Existing refresh and
+  signed operation/receipt path handle recovery and dispatch. Keep
+  evidence on ambiguity; do not infer a missing gig mutation.
+
+Verification: initial 66/66 focused tests; new exact recovery and actual
+slot-owner tests 2/2; final focused suite 67/67, zero failures or skips.
+Fixtures exercise interruption before write, after write, after durable
+staging but before boundary cleanup, restart, exact queue preservation,
+local-only fence across later publication attempts, explicit initial and
+subsequent review, earlier unacknowledged divergence, and backup
+preservation. These are simulated storage/reopen boundaries, not actual
+browser power-loss or device acceptance. Do not claim cross-storage
+atomicity: localStorage and IndexedDB remain distinct; the new marker
+provides recoverable evidence for single route-slot actions only.
+
+Remaining mandatory work: other route/planning/gig owners, especially
+compound membership and deletion writes, still need exact precommit
+intent/transition evidence; browser startup/restore/crash behavior and
+local metadata quota usability need actual verification. Automatic
+retired-generation reconciliation and broad dependency isolation remain
+unresolved. Additional proposed deferments are not owner-approved.
+Keep all existing accepted deferments, exact-head CI/independent
+preservation, workbook reality gate, Level 3 approval and candidate
+acceptance requirements. Activation stays false. No live data, workbook,
+resources, configuration or deployment changes. Rollback through reviewed
+corrective commit on draft; do not erase unresolved local metadata.

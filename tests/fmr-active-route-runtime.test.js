@@ -305,22 +305,26 @@ test("actual route slot owner does not publish rolling-backup local-only clear o
         source.indexOf("function markRouteManuallyChanged("));
     const clear=source.slice(source.indexOf("function clearLocalRouteSelection("),
         source.indexOf("function deleteAllAddresses("));
-    const calls=[],writes=[],context={
+    const calls=[],writes=[],boundaries=[],context={
+        FMRLocalWorkWriterGate:{markLocalOnly:()=>boundaries.push("local-only")},
         activeRouteSlot:"google",routeIds:["a"],routeHistory:{google:{routeIds:["a"]}},
         savedJobIds:()=>new Set(["a"]),localStorage:{},els:{routeStatus:{}},
         replaceRoute:(h,slot,ids)=>({...h,[slot]:{routeIds:Array.from(ids)}}),
         setRouteOptimizationStatus:h=>h,
-        writeRouteHistory:(_storage,h)=>{writes.push(h);return h;},
+        writeRouteHistory:(_storage,h,_ids,options)=>{writes.push({h,options});return h;},
         renderJobsList(){},renderRouteList(){},
         FMRActiveRouteOwnerEvents:{notify:e=>calls.push(e.action)}
     };
     vm.runInNewContext(part+clear,context);
     context.clearLocalRouteSelection();
     assert.equal(writes.length,1);
+    assert.deepEqual(boundaries,["local-only"]);
+    assert.equal(writes[0].options.recordRouteSlot,false);
     assert.equal(context.routeHistory.google.routeIds.length,0);
     assert.deepEqual(calls,[]);
     context.persistRouteSlot("google",["a"],"not_optimized");
     assert.deepEqual(calls,[]);
     context.persistRouteSlot("google",["a"],"manually_changed",{publish:true});
     assert.deepEqual(calls,["route-slot"]);
+    assert.equal(writes.at(-1).options.recordRouteSlot,true);
 });

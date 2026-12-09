@@ -416,6 +416,7 @@ function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null, {publis
         localStorage,
         routeHistory,
         savedJobIds(),
+        {recordRouteSlot:publish},
     );
     if (activeRouteSlot === slot) {
         routeIds = routeHistory[slot]?.routeIds.slice() || [];
@@ -651,6 +652,7 @@ function clearRouteSelection() {
 }
 
 function clearLocalRouteSelection() {
+    globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
     routeIds = [];
     persistActiveRoute("not_optimized");
     renderJobsList();
@@ -3160,6 +3162,7 @@ function clearEntireLocalRoutePlan() {
         throw Error("The route changed during review. Review it again before clearing.");
     const validIds=savedJobIds();
     const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
+    globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
     const saved=writeRouteHistory(localStorage,cleared,validIds);
     const persisted=readRouteHistory(localStorage,validIds);
     if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||

@@ -26,7 +26,8 @@
         const ordered=Object.fromEntries(fields.map(k=>[k,scope[k]]));
         return {
             journal:"active-route-local-work:"+JSON.stringify(ordered),
-            device:"active-route-device:"+JSON.stringify(fields.map(k=>ordered[k]))
+            device:"active-route-device:"+JSON.stringify(fields.map(k=>ordered[k])),
+            boundary:"fmr-local-work-boundary-v1:"+JSON.stringify(fields.map(k=>ordered[k]))
         };
     }
 
@@ -41,7 +42,7 @@
         check(ownsStorage(),"LOCAL_WRITER_NOT_OWNER");
         const store=root.FMRSharedSyncQueue.createIndexedDBStore(root.indexedDB);
         const gate=createWriterGate({
-            storage:root.localStorage,ownsStorage,
+            storage:root.localStorage,ownsStorage,boundaryKey:keys.boundary,
             readPending:async()=>await store.read(keys.journal)!==null
         });
         check(await gate.start(),"LOCAL_WRITER_NOT_OWNER");
@@ -52,7 +53,7 @@
     async function verifyRestoreBoundary(prepared){
         const journal=await prepared.store.read(prepared.keys.journal);
         const device=await prepared.store.read(prepared.keys.device);
-        check(journal===null&&
+        check(prepared.gate.readBoundary()===null&&journal===null&&
             (device===null||device.version===2&&Object.hasOwn(device,"pending")&&device.pending===null&&
                 !Object.hasOwn(device,"tail")&&typeof device.localDigest==="string"),
             "LOCAL_WRITER_RECOVERY_REQUIRED");
@@ -85,7 +86,7 @@
     }
 
     function createWriterGate({
-        ownsStorage,storage,readPending
+        ownsStorage,storage,readPending,boundaryKey=null
     }={}){
         check(typeof ownsStorage==="function"&&
             storage&&typeof readPending==="function",
@@ -128,6 +129,65 @@
             if(capturing)throw Object.assign(Error("A route or gig save is being recorded. Try this action again when saving finishes."),
                 {code:"LOCAL_WRITER_CAPTURE_PENDING"});
             check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
+        }
+
+        const rawWork=()=>Object.fromEntries(Object.entries(keys).map(([field,key])=>
+            [field,storage.getItem(key)]));
+        function readBoundary(){
+            if(!boundaryKey)return null;
+            const raw=storage.getItem(boundaryKey);
+            if(raw===null)return null;
+            let b;
+            try{b=JSON.parse(raw);}catch{}
+            const exact=(v,fields)=>v&&typeof v==="object"&&!Array.isArray(v)&&
+                Object.keys(v).length===fields.length&&fields.every(k=>Object.hasOwn(v,k));
+            const textOrNull=v=>v===null||typeof v==="string";
+            check(b?.version===1&&(
+                b.kind==="local-only"&&exact(b,["version","kind"])||
+                b.kind==="route-slot"&&exact(b,["version","kind","before","afterHistory"])&&
+                    exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
+                    typeof b.afterHistory==="string"
+            ),"LOCAL_WRITER_BOUNDARY_INVALID");
+            return b;
+        }
+        function writeBoundary(b){
+            check(boundaryKey&&owns()&&started,"LOCAL_WRITER_NOT_OWNER");
+            const raw=JSON.stringify(b);
+            check(new TextEncoder().encode(raw).length<=3*1024*1024,"LOCAL_WRITER_BOUNDARY_LIMIT");
+            storage.setItem(boundaryKey,raw);
+            check(storage.getItem(boundaryKey)===raw,"LOCAL_WRITER_BOUNDARY_INVALID");
+        }
+        function markLocalOnly(){
+            if(!boundaryKey)return;
+            check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
+            const b=readBoundary();
+            check(!b||b.kind==="local-only","LOCAL_WRITER_BOUNDARY_PENDING");
+            if(!b)writeBoundary({version:1,kind:"local-only"});
+        }
+        function prepareRouteWrite(target,key,afterHistory){
+            if(!boundaryKey)return;
+            check(canWrite()&&target===storage&&key===keys.history,"LOCAL_WRITER_NOT_OWNER");
+            const b=readBoundary();
+            if(b?.kind==="local-only")return; // locally usable, never implicitly publish
+            check(!b,"LOCAL_WRITER_BOUNDARY_PENDING");
+            const before=rawWork();
+            if(before.history===afterHistory)return;
+            writeBoundary({version:1,kind:"route-slot",before,afterHistory});
+        }
+        function boundaryState(b){
+            check(b?.kind==="route-slot","LOCAL_WRITER_BOUNDARY_INVALID");
+            const now=rawWork();
+            if(now.gigs!==b.before.gigs||now.planning!==b.before.planning)return "changed";
+            if(now.history===b.afterHistory)return "committed";
+            if(now.history===b.before.history)return "prepared";
+            return "changed";
+        }
+        function clearBoundary(expected){
+            if(!boundaryKey||expected===null)return;
+            check(owns()&&started&&JSON.stringify(readBoundary())===JSON.stringify(expected),
+                "LOCAL_WRITER_BOUNDARY_CHANGED");
+            storage.removeItem(boundaryKey);
+            check(storage.getItem(boundaryKey)===null,"LOCAL_WRITER_BOUNDARY_INVALID");
         }
 
         function beginCapture(){
@@ -180,6 +240,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
+            readBoundary,markLocalOnly,prepareRouteWrite,boundaryState,clearBoundary,
             runProjection,writeProjection,dispose
         });
     }
