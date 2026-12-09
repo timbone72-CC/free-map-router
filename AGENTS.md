@@ -3,34 +3,32 @@
 This repository publishes the live app from `main`. Every human or automated
 agent must use these guardrails before changing application behavior.
 
-## Active owner-directed development hold — 2026-12-08
+## Owner-directed development hold — released 2026-12-08
 
-**STOP ordinary development before editing, starting or continuing a branch,
-merging a pending change, or deploying a new non-emergency release.** The owner
-has paused FRN roadmap and discretionary maintenance work until the
-[development process consistency audit and recovery hold](docs/2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md)
-is resolved and the owner explicitly lifts the hold.
+The owner accepted the recovery audit and its five documented deferments in
+PR #306, then explicitly approved lifting the hold. PR #307 recorded that
+decision in the [recovery audit](docs/2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md)
+and the [roadmap](docs/FIELD_WORK_EXPANSION_PLAN.md). The temporary hold is
+released only upon the protected merge of this isolated AGENTS.md amendment.
 
-Only separately scoped, owner-authorized consistency cleanup and urgent
-operational repairs under that record are permitted. The owner may request
-an emergency repair while working in the field, preparing to leave for work,
-or otherwise needing existing FRN functionality to operate reliably for
-current work. Do not require cleanup completion or an additional hold-specific
-approval before addressing that emergency. Ordinary application use, navigation,
-synchronization, existing workbook handoff and access to current work are not
-paused.
+After that merge, resume the last approved roadmap scope under the existing
+contracts. Review the current acceptance ledger and affected feature ownership
+map before changing behavior. The five accepted deferments remain open work,
+not proof of runtime acceptance or permission to waive a requirement. Reuse the
+existing draft and verified release procedures rather than rebuilding them.
 
 Existing risk classification, required approvals, independent preservation,
 tests, protected merges, security, data protection and release safeguards
-remain mandatory. Emergency scope is limited to restoring safe operation;
-no unrelated improvements or bypasses. An emergency does not lift the hold.
+remain mandatory. Cite the owner's authorization and exact scope in the change
+record; stop if scope or required evidence is missing. Ordinary application
+use and urgent operational repairs remain available under these safeguards.
+Limit emergency scope to restoring safe operation, without unrelated changes
+or bypasses. This instruction authorizes no live release, production promotion,
+new permission, service, feature removal, or automatic draft merge.
 
-This is a binding development instruction, not a new GitHub-enforced check or
-runtime lock. Do not represent it as automatic technical enforcement. Before
-any FRN change, identify the permitted work category and cite the owner's
-authorization in its change record. If neither category applies, stop the
-work. Prior approvals, open drafts, roadmap status, and a passing CI result
-do not override the hold. The audit record owns its closure conditions.
+The historical hold and closure evidence remain in the audit and roadmap.
+No technical merge protection or verifier authority is changed by this
+documentation amendment.
 
 ## Engineering signature v1.0 — controlled adoption pilot
 
