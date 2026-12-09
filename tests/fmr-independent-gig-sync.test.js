@@ -36,3 +36,17 @@ test("delayed creation cannot recreate a removed gig after the collection advanc
     assert.equal(deleted.revision,4);
     assert.throws(()=>prepare(snap(deleted.gigs,4),intent,ctx),{code:"GIG_SYNC_CONFLICT"});
 });
+
+test("independent move is explicit exact-revision CAS across two verified generations",()=>{
+    const moved={...a,generation:3,gig:{...a.gig,stopId:"b",notes:"corrected assignment"}};
+    const intent={kind:"move",observedRevision:2,id:a.gig.id,before:a,after:moved};
+    const c={...ctx,generations:{a:1,b:3}};
+    assert.deepEqual(prepare(snap([a]),intent,c).gigs,[moved]);
+    assert.throws(()=>prepare(snap([a]),{...intent,kind:"edit"},c),{code:"GIG_SYNC_IDENTITY"});
+    assert.throws(()=>prepare(snap([a]),{...intent,observedRevision:1},c),{code:"GIG_SYNC_CONFLICT"});
+    assert.throws(()=>prepare(snap([a]),intent,{...c,generations:{a:2,b:3}}),{code:"GIG_SYNC_GENERATION"});
+    assert.throws(()=>prepare(snap([a]),intent,{...c,generations:{a:1,b:4}}),{code:"GIG_SYNC_GENERATION"});
+    assert.throws(()=>prepare(snap([a]),{...intent,after:{...moved,gig:{...moved.gig,routeIncluded:true}}},c),
+        {code:"GIG_SYNC_ROUTE_REVIEW"});
+    assert.throws(()=>prepare(snap([moved]),intent,c),{code:"GIG_SYNC_CONFLICT"});
+});

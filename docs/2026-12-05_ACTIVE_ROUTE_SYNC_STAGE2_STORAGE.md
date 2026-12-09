@@ -809,3 +809,51 @@ actual device acceptance claimed. Existing protection and all accepted
 Package 2 field deferments remain. No live data, resource, permission,
 workbook, configuration or release changes. Keep activation false and
 PR draft. Rollback through a reviewed corrective commit on the draft.
+
+## Independent gig identity and pristine migration follow-up — inactive draft
+
+Baseline `b4b6860509aeb6cf943adb644715afda89e21010`. Operator requested
+continuation, not merge or activation.
+
+- Independent, unselected gig moves use an explicit `move` intent in the
+  existing signed per-occurrence CAS protocol. Preserve ID, creation time,
+  and planning; verify exact previous row and collection revision, old
+  and new live address generations, and absence of routed references.
+  Generic edit retains the original stop/generation identity restriction.
+  The actual manual gig edit notification already provides before/after
+  evidence; no second writer, service, permission, or local identity
+  replacement. Receiving projection derives exact prior-row movement
+  evidence from the acknowledged collection and authenticated newer
+  target with both generations mapped. Reject conflicting local rows or
+  unknown identities rather than overwrite them.
+- Explicit initial migration review is available only before this device
+  joins, against the pristine revision-zero shared route/gig collection.
+  Show the exact route, eligible unselected local occurrences with their
+  planning, and excluded rows. Recheck exact review and authenticated
+  base before persisting the complete ordered queue in one device-state
+  write. Existing signed creation checks and verified head promotion
+  govern each upload. Preserve retained workbook export watermark even
+  when the local plan has no stops. Excluded rows remain local. The
+  existing bounded queue/storage limit applies; no implicit batching
+  across a non-pristine collection or blind historical import.
+
+Verification: original focused suite 50/50; expanded independent and
+actual authenticated storage suite 28/28; additional retained-watermark
+scenario 1/1. Fixtures verify old/new generation checks, ordinary edit
+restriction, stale revision and replay rejection, exact reviewed initial
+migration, stale local review, signed lost-response recovery, receiving
+projection, unrelated work and backup preservation. Not actual browser
+or approved-device acceptance; new exact-head CI remains outstanding.
+
+Remaining activation blockers: routed/selected gig moves need exact
+Day, timing, completion and route-membership transition evidence; an
+established shared collection has no durable historical gig deletion
+registry, so missing rows alone cannot authorize historical import.
+Do not weaken those guards. Initial migration is limited by the temporary
+queue capacity; more extensive reviewed migration needs a safe bounded
+workflow. Prior offline capture/membership, address retirement,
+workbook reality, independent preservation, and browser/device gates
+remain. Preserve accepted field deferments. No live data, workbook,
+configuration, infrastructure, permission or release changes. Keep both
+activation holds and the PR draft; rollback through a reviewed corrective
+commit on the draft only.

@@ -199,6 +199,29 @@
                 status.textContent="Local route review ready. Nothing has been sent.";
             })));
         }
+        if(typeof runtime.inspectPristineMigration==="function"){
+            buttons.push(addButton(section,"Review initial local gig migration",()=>run(async()=>{
+                invalidate();
+                const generation=sequence;
+                const review=await runtime.inspectPristineMigration();
+                if(disposed||generation!==sequence)return;
+                addLine(doc,details,"Initial setup only: publish the displayed route (if present) and all "+review.eligible.length+" eligible local gigs. Verify these are real occurrences to keep; no prior shared history exists in this collection.");
+                show("Route and attached work",review.payload);
+                show("Eligible gigs and planning",review.eligible);
+                if(review.excluded.length)show("Excluded gigs — remain local",review.excluded);
+                addButton(details,"Publish reviewed initial work",()=>run(async()=>{
+                    if(disposed||generation!==sequence)return;
+                    if(!root.confirm("Publish these exact reviewed existing gigs and route to the pristine shared collection? Excluded work stays local."))return;
+                    invalidate();
+                    await runtime.joinPristineMigration(review);
+                    const result=await runtime.resumeOutbound();
+                    status.textContent=result.localChanged
+                        ?"Initial work saved; newer local changes need review."
+                        :"Reviewed initial work published and verified.";
+                }));
+                status.textContent="Migration review ready. Nothing has been sent.";
+            })));
+        }
         for(const [label,method,message] of [
             ["Retry pending save","resumeOutbound","Retry the exact previously staged saves in order? No unstaged work will be submitted."],
             ["Resume interrupted recovery","recover","Resume the previously reviewed recovery? The saved target must still be current."]

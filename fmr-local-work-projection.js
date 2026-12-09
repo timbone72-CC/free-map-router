@@ -49,7 +49,8 @@
             check(exact(target,["history","work","base",...(Object.hasOwn(target,"independentGigs")?["independentGigs"]:[]),
                 ...(Object.hasOwn(target,"deletedIndependentGigs")
                     ?["deletedIndependentGigs"]:[]),
-                ...(Object.hasOwn(target,"deletedRoutedGigs")?["deletedRoutedGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
+                ...(Object.hasOwn(target,"deletedRoutedGigs")?["deletedRoutedGigs"]:[]),
+                ...(Object.hasOwn(target,"movedIndependentGigs")?["movedIndependentGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
                 typeof target.base.epoch==="string"&&Number.isSafeInteger(target.base.revision)&&target.base.revision>=0&&
                 typeof target.base.digest==="string"&&/^[0-9a-f]{64}$/.test(target.base.digest),"LOCAL_WORK_TARGET");
             history(target.history);work.validate(target.history,target.work);
@@ -60,6 +61,13 @@
             const deleted=[...(target.deletedIndependentGigs??[]),...(target.deletedRoutedGigs??[])];
             independent.validateCollection(deleted);
             const present=new Set(rows.map(row=>row.gig.id));
+            const moved=target.movedIndependentGigs??[];
+            independent.validateCollection(moved);
+            check(moved.every(old=>{
+                const next=rows.find(row=>row.gig.id===old.gig.id);
+                return validIds().has(old.gig.stopId)&&next&&
+                    old.gig.stopId!==next.gig.stopId&&old.gig.createdAt===next.gig.createdAt;
+            }),"LOCAL_WORK_MAPPING");
             check(deleted.every(row=>validIds().has(row.gig.stopId)&&
                 !refs.has(row.gig.id)&&!present.has(row.gig.id)),
                 "LOCAL_WORK_MAPPING");
@@ -83,7 +91,12 @@
             const plans=new Map(next.planning.map(p=>[p.kind+":"+p.workItemId,p]));
             for(const row of target.independentGigs??[]){
                 const incoming=row.gig,local=byId.get(incoming.id)??null;
-                check(!local||local.createdAt===incoming.createdAt&&local.stopId===incoming.stopId,"LOCAL_WORK_GIG_IDENTITY");
+                const moved=(target.movedIndependentGigs??[]).find(v=>v.gig.id===incoming.id);
+                check(!local||local.createdAt===incoming.createdAt&&(
+                    local.stopId===incoming.stopId||
+                    moved&&equal(local,moved.gig)&&
+                    equal(plans.get("gig:"+incoming.id)??null,moved.planning??null)),
+                    "LOCAL_WORK_GIG_IDENTITY");
                 if(!equal(local,incoming)){
                     differences.push({kind:"independentGig",key:incoming.id,local,incoming});
                     byId.set(incoming.id,copy(incoming));

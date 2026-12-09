@@ -144,7 +144,7 @@ function validateOperationShape(operation){
     if(gig){
         const i=operation.gigIntent;
         exact(i,["kind","id","before","after","observedRevision"]);
-        requireOk(i.observedRevision===operation.baseRevision&&id(i.id)&&["create","edit","delete"].includes(i.kind));
+        requireOk(i.observedRevision===operation.baseRevision&&id(i.id)&&["create","edit","delete","move"].includes(i.kind));
         for(const row of [i.before,i.after])if(row!==null)independent.validateCollection([row]);
     }else{
         validatePayload(operation.payload);

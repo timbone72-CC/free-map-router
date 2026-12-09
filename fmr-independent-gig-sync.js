@@ -39,22 +39,29 @@
         check(uuid(addressEpoch)&&addressEpoch===epoch&&Number.isSafeInteger(revision)&&revision>=0&&
             exact(intent,["kind","id","before","after","observedRevision"])&&
             Number.isSafeInteger(intent.observedRevision)&&intent.observedRevision>=0&&intent.observedRevision<=revision&&
-            ["create","edit","delete"].includes(intent.kind)&&id(intent.id)&&protectedGigIds instanceof Set&&
+            ["create","edit","delete","move"].includes(intent.kind)&&id(intent.id)&&protectedGigIds instanceof Set&&
             generations&&typeof generations==="object"&&!Array.isArray(generations),"GIG_SYNC_SCOPE");
         // New identity creation must bind the exact current collection
         // revision, unlike an exact edit to a still-existing independent
         // occurrence. An old create cannot reappear after deletion.
-        if(intent.kind==="create")check(intent.observedRevision===revision,"GIG_SYNC_CONFLICT");
+        if(["create","move"].includes(intent.kind))check(intent.observedRevision===revision,"GIG_SYNC_CONFLICT");
         const current=list(gigs),before=intent.before===null?null:row(intent.before),
             after=intent.after===null?null:row(intent.after);
         check((before===null||before.gig.id===intent.id)&&(after===null||after.gig.id===intent.id)&&
-            (intent.kind==="create"?before===null&&after!==null:intent.kind==="edit"?before!==null&&after!==null:before!==null&&after===null));
+            (intent.kind==="create"?before===null&&after!==null:["edit","move"].includes(intent.kind)?before!==null&&after!==null:before!==null&&after===null));
         check(!protectedGigIds.has(intent.id)&&
             (!after?.gig.routeIncluded||before?.gig.routeIncluded===true),
             "GIG_SYNC_ROUTE_REVIEW");
         if(intent.kind==="delete")check(approvedDeletion===true,"GIG_SYNC_DELETE_REVIEW");
-        if(before&&after)check(before.gig.createdAt===after.gig.createdAt&&before.gig.stopId===after.gig.stopId&&
-            before.generation===after.generation,"GIG_SYNC_IDENTITY");
+        if(before&&after){
+            check(before.gig.createdAt===after.gig.createdAt,"GIG_SYNC_IDENTITY");
+            if(intent.kind==="move"){
+                check(before.gig.stopId!==after.gig.stopId&&
+                    before.gig.routeIncluded===false&&after.gig.routeIncluded===false&&
+                    equal(before.planning??null,after.planning??null),"GIG_SYNC_IDENTITY");
+            }else check(before.gig.stopId===after.gig.stopId&&
+                before.generation===after.generation,"GIG_SYNC_IDENTITY");
+        }
         for(const v of [before,after])if(v)check(Object.hasOwn(generations,v.gig.stopId)&&
             generations[v.gig.stopId]===v.generation,"GIG_SYNC_GENERATION");
         // Equality with after is NOT a receipt for an uncertain dispatch.

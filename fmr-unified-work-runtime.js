@@ -301,7 +301,18 @@
                 return {...copy(row),gig:{...row.gig,stopId:ref.localId}};
             });
             const deleted=mapDeleted(prior),deletedRouted=mapDeleted(missingRouted);
+            const moved=[];
+            for(const old of prior){
+                const next=(r.payload.independentGigs??[]).find(row=>row.gig.id===old.gig.id);
+                if(!next||old.gig.stopId===next.gig.stopId)continue;
+                const from=m.references.find(ref=>ref.serverId===old.gig.stopId&&ref.generation===old.generation);
+                const to=m.references.find(ref=>ref.serverId===next.gig.stopId&&ref.generation===next.generation);
+                check(from&&to&&old.gig.createdAt===next.gig.createdAt,
+                    "GIG_SYNC_IDENTITY");
+                moved.push({...copy(old),gig:{...old.gig,stopId:from.localId}});
+            }
             return {...r.target,
+                ...(moved.length?{movedIndependentGigs:moved}:{}),
                 ...(deleted.length?{deletedIndependentGigs:deleted}:{}),
                 ...(deletedRouted.length?{deletedRoutedGigs:deletedRouted}:{})};
         }
@@ -431,6 +442,80 @@
             });
         }
 
+        async function pristineMigrationReview(p,m){
+            check(!await noPending(p),"ROUTE_DEVICE_JOINED");
+            const current=snapshot(),r=await remote(m);
+            check(r.base.revision===0&&membership.isClearedPlan(r.payload)&&
+                !(r.payload.independentGigs??[]).length&&
+                !(r.payload.work?.gigs??[]).length&&!(r.payload.work?.planning??[]).length,
+                "ROUTE_DEVICE_JOIN_REMOTE_WORK");
+            const payload=await canonicalRoute(current,m),ids=new Set(payload.work.gigs.map(g=>g.id));
+            const eligible=[],excluded=[];
+            for(const gig of current.gigs.filter(g=>!ids.has(g.id))){
+                const ref=m.references.find(ref=>ref.localId===gig.stopId);
+                if(!ref||gig.routeIncluded!==false){excluded.push(gig);continue;}
+                const planning=current.planning.find(p=>p.kind==="gig"&&p.workItemId===gig.id)??null;
+                eligible.push({gig,generation:ref.generation,planning});
+            }
+            check(eligible.length>0,"GIG_MIGRATION_NO_ELIGIBLE");
+            // A cleared plan may still carry the accepted workbook export
+            // watermark. Preserve that history even when no stops remain.
+            const publishRoute=payload.history.activePlan!==null||payload.history.pending!==null;
+            check(eligible.length<=MAX_TAIL+(publishRoute?0:1),
+                "ROUTE_DEVICE_QUEUE_LIMIT");
+            check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+            return {current,payload,eligible,excluded,publishRoute,remoteBase:r.base};
+        }
+        function inspectPristineMigration(){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            return withProjection((p,m)=>pristineMigrationReview(p,m));
+        }
+        function joinPristineMigration(review){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            review=copy(review);
+            return withProjection(async(p,m)=>{
+                const exactReview=await pristineMigrationReview(p,m);
+                check(equal(review,exactReview),"ROUTE_DEVICE_REVIEW_CHANGED");
+                const r=await remote(m);
+                check(equal(r.base,review.remoteBase),"ROUTE_DEVICE_REMOTE_CHANGED");
+                const current=review.current;
+                const initial=await acknowledgment(r,m,await digest(current));
+                let next={...initial},tip=initial;
+                async function append(fields,expected){
+                    check(!semantic(expected,tip.payload),"UNIFIED_WORK_STATE");
+                    const entry=await pendingEntry(tip,current,fields,expected);
+                    if(!next.pending)next.pending=entry;
+                    else next.tail=[...(next.tail??[]),entry];
+                    tip=await queueTip(next);
+                }
+                // Preserve route and exact attached work if present.
+                // An empty local plan is not uploaded merely to seed gigs.
+                if(review.publishRoute){
+                    const payload={...review.payload,
+                        ...(Object.hasOwn(r.payload,"timing")&&!Object.hasOwn(review.payload,"timing")?{timing:[]}:{} )};
+                    await append({payload},{...payload,
+                        ...(Object.hasOwn(r.payload,"independentGigs")?{independentGigs:[]}:{} )});
+                }else{
+                    check(membership.isClearedPlan(review.payload),"ROUTE_DEVICE_JOIN_NO_ROUTE");
+                }
+                const generations=Object.fromEntries(m.references.map(ref=>[ref.serverId,ref.generation]));
+                const protectedGigIds=new Set([...work.refs(tip.payload.history).values()]
+                    .filter(ref=>ref.kind==="gig").map(ref=>ref.workItemId));
+                for(const row of review.eligible){
+                    const gigIntent=device.toCanonicalGigIntent({
+                        kind:"create",id:row.gig.id,before:null,after:row,observedRevision:tip.base.revision
+                    },m);
+                    const result=independent.prepare({
+                        addressEpoch:tip.addressEpoch,revision:tip.base.revision,gigs:tip.payload.independentGigs??[]
+                    },gigIntent,{addressEpoch:m.workspaceEpoch,generations,protectedGigIds});
+                    await append({gigIntent},{...tip.payload,independentGigs:result.gigs});
+                }
+                check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+                await persist(next);
+                return {pending:true};
+            });
+        }
+
         function inspectOperator(){
             return withProjection(async(p,m)=>{
                 const s=outbound?await noPending(p):null;
@@ -555,7 +640,7 @@
             if(Object.hasOwn(row,"planning"))check(semantic(current.planning.find(p=>p.kind==="gig"&&p.workItemId===gig.id)??null,row.planning),
                 "UNIFIED_WORK_LOCAL_CHANGED");
         }
-        async function stage(s,m,current,fields,expected,queuedState=null){
+        async function pendingEntry(s,current,fields,expected){
             const operation={schemaVersion:1,epoch:s.base.epoch,baseRevision:s.base.revision,
                 operationId:s.base.revision+":"+crypto.randomUUID(),...fields};
             check(bytes(operation)<=MAX&&bytes(expected)<=MAX,"UNIFIED_WORK_LIMIT");
@@ -565,6 +650,10 @@
             const entry={operation,localDigest,expectedDigest,localWorkDigest,
                 localEvidence:evidence,proof:null,receipt:null};
             entry.intentDigest=await digest(checksum(entry));
+            return entry;
+        }
+        async function stage(s,m,current,fields,expected,queuedState=null){
+            const entry=await pendingEntry(s,current,fields,expected);
             check(equal(snapshot(),current),"UNIFIED_WORK_LOCAL_CHANGED");
             if(queuedState){
                 const tail=[...(queuedState.tail??[]),entry];
@@ -790,7 +879,8 @@
                             ...(!prior||Object.hasOwn(prior,"planning")
                                 ?{planning:plan}:{})};
                     };
-                    intent={kind:action,id,before:row(before),
+                    const kind=action==="edit"&&before.stopId!==after.stopId?"move":action;
+                    intent={kind,id,before:row(before),
                         after:row(after),observedRevision:s.base.revision};
                 }
                 const gigIntent=device.toCanonicalGigIntent(intent,m);
@@ -848,7 +938,7 @@
             });
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
-        return Object.freeze({inspect,inspectOperator,inspectLocalJoin,joinLocal,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,resumeOutbound,
+        return Object.freeze({inspect,inspectOperator,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,resumeOutbound,
             inspectConflict,acceptRemote,
             inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }
