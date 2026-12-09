@@ -123,6 +123,34 @@ change as high risk merely because it is important.
   pre-merge approval is required.
 - Contract findings and adjacent defects are not automatic authorization.
 
+## Periodic scope resynchronization
+
+Owner-approved 2026-12-09. Use a lightweight scope checkpoint:
+
+- At the beginning of each new development conversation.
+- After each consolidated work package, before starting the next.
+- After three consecutive correction attempts on the same issue, before
+  another attempt.
+- Before expanding scope or introducing another component.
+- When an unexpected blocker changes the development direction.
+
+At each checkpoint, reconcile the current AGENTS.md, authoritative roadmap
+(`docs/FIELD_WORK_EXPANSION_PLAN.md`), applicable contracts, current acceptance
+ledger and exact work checkpoint against the owner's authorized objective.
+Confirm protected behavior, accepted deferments, completed evidence, outstanding
+gates, and tool/resource limits. Reuse current verified evidence; refresh only
+what is stale, missing, or affected by the next action. Briefly record the
+current objective, remaining authorized action, and any scope mismatch in the
+existing work record or conversation. If the scope no longer matches, stop
+the affected action and report the mismatch; do not silently expand it.
+
+The roadmap determines what to build; the contracts determine how to build it.
+A technical blocker does not authorize changing either. Resynchronization is
+not a new approval, test, or release gate and cannot waive an existing one.
+No duplicate approvals, repeated passing tests, new scheduled jobs, parallel
+governance documents, or Desktop Commander calls solely for this checkpoint.
+Continue within the existing authorization when the scope and evidence agree.
+
 ## Connected-workflow check
 
 The InspectorADE workbook is the upstream source for the app's Drive inbox.
