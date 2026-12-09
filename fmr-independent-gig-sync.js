@@ -56,8 +56,11 @@
         if(before&&after){
             check(before.gig.createdAt===after.gig.createdAt,"GIG_SYNC_IDENTITY");
             if(intent.kind==="move"){
+                // A retained selection after plan clear is still independent.
+                // Actual protected references above determine route ownership.
+                // An address move cannot change the selection preference.
                 check(before.gig.stopId!==after.gig.stopId&&
-                    before.gig.routeIncluded===false&&after.gig.routeIncluded===false&&
+                    before.gig.routeIncluded===after.gig.routeIncluded&&
                     equal(before.planning??null,after.planning??null),"GIG_SYNC_IDENTITY");
             }else check(before.gig.stopId===after.gig.stopId&&
                 before.generation===after.generation,"GIG_SYNC_IDENTITY");

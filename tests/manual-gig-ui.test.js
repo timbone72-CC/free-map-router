@@ -183,3 +183,66 @@ test("workbook start notifies only after included gigs are reapplied", () => {
     );
     assert.deepEqual(events, []);
 });
+
+test("actual retained-selection owners edit, uncheck and delete an unrouted gig without route writes",async()=>{
+    const vm=require("node:vm"),routes=require("../route-history.js"),gigs=require("../gig-contract.js"),
+        refs=require("../fmr-route-work-sync.js"),{createWriterGate}=require("../fmr-local-work-writer-gate.js");
+    const ids=new Set(["a","b"]),stamp="2026-12-09T12:00:00.000Z";
+    const gig=gigs.createGig({id:"retained",stopId:"a",source:"HNP",expectedPay:18,notes:"before",
+        routeIncluded:true},{now:stamp});
+    const unrelated=gigs.createGig({id:"other",stopId:"b",routeIncluded:false},{now:stamp});
+    const prior=routes.startPendingRoute(routes.stageWorkbookRoute(routes.normalizeRouteHistory(null),
+        ["a"],stamp,ids,{a:["WO-A"]}).history,ids).history;
+    for(const action of ["unselect","delete","move"]){
+        const values=new Map(),notices=[],alerts=[];
+        const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+        routes.writeRouteHistory(storage,prior,ids);
+        gigs.writeGigs(storage,[gig,unrelated],ids);
+        const historyBytes=storage.getItem(routes.STORAGE_KEY);
+        const gate=createWriterGate({storage,boundaryKey:"fixture",ownsStorage:()=>true,readPending:async()=>false});
+        await gate.start();
+        const fields={gigAddress:"new address",gigSource:"HNP",gigExpectedPay:"18",gigNotes:"new notes"};
+        const context={root:{FMRLocalWorkWriterGate:gate,FMRRouteWorkSync:refs,
+            FMRActiveRouteOwnerEvents:{notify:e=>notices.push(JSON.parse(JSON.stringify(e)))}},
+            routeHistoryContract:routes,localStorage:storage,routeHistory:routes.readRouteHistory(storage),
+            manualGigs:gigs.readGigs(storage),editingGigId:gig.id,gigMutationBusy:false,
+            currentStopIds:()=>ids,...gigs,normalizeAddress:v=>v,
+            document:{getElementById:id=>({value:fields[id]??""})},confirm:()=>true,alert:m=>alerts.push(m),
+            findOrCreateStop:async()=>({id:"b"}),stopForGig:()=>({id:"b"}),savePropertyPermanently:async()=>{},
+            resetGigForm(){},renderManualGigsList(){},renderManualWorkList(){},renderHomeDueSummary(){},
+            renderJobsList(){},renderRouteList(){},
+            commitCompoundGig:()=>assert.fail("retained selection is not routed"),
+            changeGigRouteMembership:()=>assert.fail("must not change route"),
+            persistRouteHistory:()=>assert.fail("must not write route")};
+        context.persistManualGigs=(rows,event)=>{
+            context.manualGigs=gigs.writeGigs(storage,rows,ids,{ownerEvent:event});
+            return context.manualGigs;
+        };
+        const start=manualGigSource.indexOf("    function notifyGigCommit("),
+            end=manualGigSource.indexOf("    function renderManualGigsList(",start);
+        const submit=manualGigSource.indexOf("    async function submitManualGig("),
+            submitEnd=manualGigSource.indexOf("    function deriveStopRemap(",submit);
+        assert.ok(start>=0&&end>start&&submit>=0&&submitEnd>submit);
+        vm.runInNewContext(manualGigSource.slice(start,end)+manualGigSource.slice(submit,submitEnd),context);
+        globalThis.FMRLocalWorkWriterGate=gate;
+        try{
+            if(action==="unselect")context.setManualGigRouteIncluded(gig.id,false);
+            else if(action==="delete")context.deleteManualGig(gig.id);
+            else await context.submitManualGig({preventDefault(){}});
+            assert.deepEqual(alerts,[]);
+            assert.equal(storage.getItem(routes.STORAGE_KEY),historyBytes);
+            const b=gate.readBoundary();
+            assert.equal(b.kind,"work-row");assert.equal(b.field,"gigs");
+            assert.equal(gate.boundaryState(b),"committed");
+            assert.equal(notices.length,1);assert.deepEqual(notices[0],b.event);
+            const rows=gigs.readGigs(storage),changed=rows.find(g=>g.id===gig.id);
+            assert.deepEqual(rows.find(g=>g.id===unrelated.id),unrelated);
+            if(action==="delete")assert.equal(changed,undefined);
+            else{
+                assert.equal(changed.id,gig.id);assert.equal(changed.createdAt,gig.createdAt);
+                assert.equal(changed.routeIncluded,action==="move");
+                assert.equal(changed.stopId,action==="move"?"b":"a");
+            }
+        }finally{delete globalThis.FMRLocalWorkWriterGate;}
+    }
+});

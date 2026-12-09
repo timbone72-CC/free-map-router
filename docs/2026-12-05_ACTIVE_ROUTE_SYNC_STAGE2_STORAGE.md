@@ -1461,3 +1461,55 @@ handoff impact; retain existing integration evidence and accepted field
 deferments. Activation remains false. No live writes or deployment.
 Rollback by a reviewed corrective commit on this draft, retaining any
 unresolved local recovery evidence.
+
+## Selected-but-unrouted manual gig transitions — 2026-12-09 Central
+
+Level 3 inactive-draft continuation from 40f20775d942fc6a97f9d6cc004c842900ab52fe.
+Owner directed reconciliation of selected-but-unrouted transitions.
+Retain existing Phase 2K requirements, accepted deferments, scoped
+recovery and exact-target release gates.
+
+A confirmed entire-plan clear may retain an independent occurrence's
+Include in Route selection. That preference is not proof of a route
+reference. The configured manual-gig owner now checks the canonical
+reference inventory, including pending work, all plan work items and
+all Days/completed work, before selecting the independent path for
+an already-selected occurrence. If no reference exists, uncheck and
+delete use their existing exact single-row journal and notification;
+address and other edits preserve the selection without a route write.
+Actually referenced occurrences retain the existing compound and
+routed-move handling. Missing reference-owner support fails closed.
+Legacy behavior without the configured gate is unchanged.
+
+The independent move validator now accepts a retained true selection
+only when it remains unchanged across the move. Existing protected
+route-ID rejection, exact-revision CAS, before-row equality, immutable
+Gig_ID/creation time, both address generations and unchanged planning
+remain mandatory. No independent create with selection true or move
+that changes selection is newly authorized. No schema or operation
+type change. Previously untracked selected historical rows are not
+automatically migrated, and work still referenced by an active plan
+is not reclassified as independent just because it is unassigned to
+a Day. Existing planning/route owner boundaries remain.
+
+Focused evidence: actual manual-gig edit, uncheck and confirmed delete
+handlers executed with canonical storage and write-ahead gate; exact
+single-row marker/event, unchanged route bytes, unrelated gig and
+occurrence identity retained. Independent validator rejects a protected
+reference, stale revision, wrong destination generation and simultaneous
+selection change. Existing authenticated fixture extends actual
+clear-plan/retained-selection transfer through an independent address
+move, queued uncheck, reselect/clear and exact deletion; immutable
+pending head, saved planning and unrelated occurrence retained.
+No new service, permission, file, live request or deployment.
+Affected browser pin and existing offline shell assertions updated.
+
+Affected suite result: 61/61 passed, zero failures or skips. Changed
+JavaScript syntax and diff checks passed.
+Evidence is isolated owner execution and signed simulated transport,
+not physical device acceptance. Broader retired-generation and
+unrelated-conflict isolation, busy/quota/presentation and browser
+acceptance still outstanding. No workbook handoff changes; retain
+existing producer/receiver evidence. Activation remains false.
+Rollback by a reviewed corrective commit on the inactive draft,
+preserving any unresolved recovery evidence.

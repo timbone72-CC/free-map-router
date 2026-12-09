@@ -474,6 +474,16 @@
         } catch { /* keep committed local work */ }
     }
 
+    // A retained checkbox selection is not a route reference. Use the
+    // canonical reference owner, including pending and all Day work items.
+    function selectedWithoutRouteReference(gig){
+        if(!gig.routeIncluded||!root.FMRLocalWorkWriterGate)return false;
+        const refs=root.FMRRouteWorkSync;
+        if(!refs)throw Error("Route work references unavailable. Saved work is kept.");
+        const history=routeHistoryContract.readRouteHistory(localStorage);
+        return !refs.refs(history).has("gig:"+gig.id);
+    }
+
     function deleteManualGig(gigId) {
         const gig = manualGigs.find((item) => item.id === gigId);
         if (!gig) return;
@@ -483,9 +493,14 @@
 
         if(gig.routeIncluded&&root.FMRLocalWorkWriterGate){
             try{
-                commitCompoundGig(deleteGig(manualGigs,gig.id,currentStopIds()),
-                    setGigRouteMembership(routeHistory,gig,false,currentStopIds()),
-                    {kind:"gig",action:"delete",before:gig,after:null});
+                if(selectedWithoutRouteReference(gig)){
+                    persistManualGigs(deleteGig(manualGigs,gig.id,currentStopIds()),
+                        {kind:"gig",action:"delete",before:gig,after:null});
+                }else{
+                    commitCompoundGig(deleteGig(manualGigs,gig.id,currentStopIds()),
+                        setGigRouteMembership(routeHistory,gig,false,currentStopIds()),
+                        {kind:"gig",action:"delete",before:gig,after:null});
+                }
             }catch(error){alert(error?.message||"The saved gig removal needs recovery.");return;}
         }else{
             if (gig.routeIncluded) changeGigRouteMembership(gig, false);
@@ -538,14 +553,20 @@
                 throw new Error("The manual gig is no longer saved.");
             }
 
-            if(root.FMRLocalWorkWriterGate){
+            const independentUnselect=!nextIncluded&&selectedWithoutRouteReference(previous);
+            if(independentUnselect){
+                persistManualGigs(nextGigs,{kind:"gig",action:"edit",before:previous,after:nextGig});
+            }else if(root.FMRLocalWorkWriterGate){
                 commitCompoundGig(nextGigs,setGigRouteMembership(routeHistory,nextGig,nextIncluded,currentStopIds()),
                     {kind:"gig",action:"membership",before:previous,after:nextGig});
             }else{
                 persistManualGigs(nextGigs);
                 changeGigRouteMembership(nextGig, nextIncluded);
             }
-            try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"gig-membership"}); }
+            try {
+                if(independentUnselect)notifyGigCommit("edit",previous,nextGig);
+                else root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"gig-membership"});
+            }
             catch { /* keep local commit */ }
             renderManualGigsList();
             renderRouteList();
@@ -1079,7 +1100,11 @@
                 );
                 nextGig = nextGigs.find((gig) => gig.id === previous.id);
 
-                if(root.FMRActiveRouteOwnerEvents&&previous.routeIncluded&&previous.stopId!==nextGig.stopId){
+                if(root.FMRLocalWorkWriterGate&&selectedWithoutRouteReference(previous)){
+                    // Address edits preserve the selection preference without
+                    // manufacturing route membership or touching route history.
+                    persistManualGigs(nextGigs,{kind:"gig",action:"edit",before:previous,after:nextGig});
+                }else if(root.FMRActiveRouteOwnerEvents&&previous.routeIncluded&&previous.stopId!==nextGig.stopId){
                     const priorHistory=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
                     const movedHistory=root.FMRRouteHistory.prepareRoutedGigMove(
                         priorHistory,previous,nextGig,{validIds:currentStopIds()});

@@ -50,3 +50,21 @@ test("independent move is explicit exact-revision CAS across two verified genera
         {code:"GIG_SYNC_ROUTE_REVIEW"});
     assert.throws(()=>prepare(snap([moved]),intent,c),{code:"GIG_SYNC_CONFLICT"});
 });
+
+test("retained selection is independent only when there are no protected route references",()=>{
+    const selected={...a,gig:{...a.gig,routeIncluded:true}};
+    const moved={...selected,generation:3,gig:{...selected.gig,stopId:"b",notes:"corrected assignment"}};
+    const intent={kind:"move",observedRevision:2,id:a.gig.id,before:selected,after:moved};
+    const c={...ctx,generations:{a:1,b:3}};
+    assert.deepEqual(prepare(snap([selected,b]),intent,c).gigs,[moved,b]);
+    assert.throws(()=>prepare(snap([selected,b]),intent,{...c,protectedGigIds:new Set([a.gig.id])}),
+        {code:"GIG_SYNC_ROUTE_REVIEW"});
+    assert.throws(()=>prepare(snap([selected,b]),{...intent,observedRevision:1},c),{code:"GIG_SYNC_CONFLICT"});
+    assert.throws(()=>prepare(snap([selected,b]),intent,{...c,generations:{a:1,b:4}}),{code:"GIG_SYNC_GENERATION"});
+    assert.throws(()=>prepare(snap([selected,b]),{...intent,after:{...moved,gig:{...moved.gig,routeIncluded:false}}},c),
+        {code:"GIG_SYNC_IDENTITY"});
+    const off={...selected,gig:{...selected.gig,routeIncluded:false}};
+    assert.deepEqual(prepare(snap([selected,b]),{kind:"edit",observedRevision:2,id:a.gig.id,before:selected,after:off},c).gigs,[off,b]);
+    assert.deepEqual(prepare(snap([selected,b]),{kind:"delete",observedRevision:2,id:a.gig.id,before:selected,after:null},
+        {...c,approvedDeletion:true}).gigs,[b]);
+});

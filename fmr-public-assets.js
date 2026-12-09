@@ -167,7 +167,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
     if(workspace){
         const bundle=ACTIVE_ROUTE_BROWSER_FILES.map(file=>
             '<script type="application/json" data-fmr-src="'+
-            file+'?v='+(file==="fmr-unified-work-runtime.js"?"1.0.3":file==="fmr-local-work-writer-gate.js"?"1.0.2":file==="fmr-active-route-runtime.js"?"1.0.1":"1.0.0")+'" data-fmr-active-route="true"></script>'
+            file+'?v='+(file==="fmr-unified-work-runtime.js"?"1.0.3":file==="fmr-local-work-writer-gate.js"?"1.0.2":["fmr-active-route-runtime.js","fmr-independent-gig-sync.js"].includes(file)?"1.0.1":"1.0.0")+'" data-fmr-active-route="true"></script>'
         ).join("\n");
 
         html=html.replace(
@@ -178,7 +178,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
         // Separate these revised workspace assets from older cached copies.
         html=html.replace(
             /(data-fmr-src="(?:app|manual-gigs|manual-work-library|gig-contract|route-history|work-item-planning|google-route-browser|work-item-planning-runtime|fmr-shared-sync-ui|route-plan-controls|route-work-controls|workday-context)[.]js[?]v=)([^"]+)"/g,
-            (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs4':/(?:route-history|manual-work-library|fmr-shared-sync-ui)[.]js[?]v=$/.test(prefix)?'-rs3':/(?:app|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
+            (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs5':/(?:route-history|manual-work-library|fmr-shared-sync-ui)[.]js[?]v=$/.test(prefix)?'-rs3':/(?:app|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
         );
     }
     if (workspace && offlinePublicKey !== null) {

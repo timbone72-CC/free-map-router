@@ -1433,11 +1433,59 @@ test("reviewed pristine historical migration and independent address move use ac
     assert.deepEqual(savedGigs,[moved,second]);
     assert.deepEqual(savedPlanning,[plan]);
     assert.deepEqual((await create().localReviewStatus()),{joined:true,pending:false,localChanged:false});
+    // A routed gig may retain its selection after the entire plan clears.
+    // It must remain independent through address edits, unselect and delete.
+    const selected={...moved,routeIncluded:true,updatedAt:"2026-12-08T12:00:00.000Z"};
+    savedGigs=[selected,second];
+    routes.writeRouteHistory(routeStorage,routes.setGigRouteMembership(
+        routes.readRouteHistory(routeStorage),selected,true,new Set(["local-a","local-b"])));
+    await create().captureRoute();await create().resumeOutbound();
+    routes.writeRouteHistory(routeStorage,require("../route-work-clear.js").clearEntireLocalPlan(
+        routes.readRouteHistory(routeStorage),new Set(["local-a","local-b"])));
+    await create().captureRoute({retainSelection:true});await create().resumeOutbound();
+    const beforeMove=(await call("activeRouteRead",null)).record.payload;
+    const retained=beforeMove.independentGigs.find(r=>r.gig.id===selected.id);
+    assert.equal(retained.gig.routeIncluded,true);
+    assert.deepEqual(retained.planning,plan);
+    const retainedMove={...selected,stopId:"local-a",notes:"retained selection moved",updatedAt:"2026-12-08T13:00:00.000Z"};
+    savedGigs=[retainedMove,second];
+    online=false;
+    await create().captureGigOwner({kind:"gig",action:"edit",before:selected,after:retainedMove});
+    const immutable=copy(records.get(key).pending);
+    const unselected={...retainedMove,routeIncluded:false,updatedAt:"2026-12-08T14:00:00.000Z"};
+    savedGigs=[unselected,second];
+    await create().captureGigOwner({kind:"gig",action:"edit",before:retainedMove,after:unselected});
+    assert.deepEqual(records.get(key).pending,immutable);
+    assert.equal(records.get(key).tail.length,1);
+    online=true;await create().resumeOutbound();
+    const afterMove=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(afterMove.history,beforeMove.history);
+    const independent=afterMove.independentGigs.find(r=>r.gig.id===selected.id);
+    assert.equal(independent.gig.stopId,f.stopId);
+    assert.equal(independent.gig.routeIncluded,false);
+    assert.deepEqual(independent.planning,plan);
+    // Select and clear again, then delete that retained independent identity.
+    const retainedAgain={...unselected,routeIncluded:true,updatedAt:"2026-12-08T15:00:00.000Z"};
+    savedGigs=[retainedAgain,second];
+    routes.writeRouteHistory(routeStorage,routes.setGigRouteMembership(
+        routes.readRouteHistory(routeStorage),retainedAgain,true,new Set(["local-a","local-b"])));
+    await create().captureRoute();await create().resumeOutbound();
+    routes.writeRouteHistory(routeStorage,require("../route-work-clear.js").clearEntireLocalPlan(
+        routes.readRouteHistory(routeStorage),new Set(["local-a","local-b"])));
+    await create().captureRoute({retainSelection:true});await create().resumeOutbound();
+    const beforeDelete=(await call("activeRouteRead",null)).record.payload;
+    savedGigs=[second];
+    await create().captureGigOwner({kind:"gig",action:"delete",before:retainedAgain,after:null});
+    await create().resumeOutbound();
+    const afterDelete=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(afterDelete.history,beforeDelete.history);
+    assert.deepEqual(afterDelete.independentGigs,[beforeDelete.independentGigs.find(r=>r.gig.id===second.id)]);
+    assert.deepEqual(savedPlanning,[plan]);
     // An unjoined device cannot treat the now-established collection as
     // pristine, even when it has a historical local occurrence.
     records.delete(key);
     await assert.rejects(create().inspectPristineMigration(),{code:"ROUTE_DEVICE_JOIN_REMOTE_WORK"});
-    assert.equal(f.writes().length,4);
+    assert.equal(f.writes().length,11);
     f.backupUnchanged();
 });
 
