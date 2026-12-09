@@ -143,6 +143,8 @@
                 totalServiceDurationSeconds,
                 waitDurationSeconds,
                 visits: normalizedVisits,
+                ...(typeof value.syncObservation === "string" && /^[a-f0-9]{64}$/.test(value.syncObservation)
+                    ? {syncObservation:value.syncObservation} : {}),
             };
         }
 
@@ -898,7 +900,7 @@
         function replaceActiveDay(
             history,
             changes,
-            { touch = true, validIds = null } = {},
+            { touch = true, validIds = null, timestamp = null } = {},
         ) {
             const normalized = normalizeRouteHistory(history, validIds);
             const existingPlan = normalized.activePlan;
@@ -962,7 +964,7 @@
             }
 
             const currentDay = activeDay(existingPlan);
-            const now = touch ? nextTimestamp() : currentDay.updatedAt;
+            const now = touch ? (timestamp ?? nextTimestamp()) : currentDay.updatedAt;
             const nextDay = {
                 ...currentDay,
                 dayContext: Object.hasOwn(changes, "dayContext")
@@ -1012,6 +1014,7 @@
             stored,
             replaceStoredDayContext,
             validIds,
+            timestamp = null,
         ) {
             if (!stored?.activePlan || !incoming?.activePlan) {
                 return incoming;
@@ -1031,7 +1034,7 @@
                     google: incomingDay.google,
                     basic: incomingDay.basic,
                 },
-                { touch: true, validIds },
+                { touch: true, validIds, timestamp },
             );
 
             const active = activeDay(next.activePlan);
@@ -1215,7 +1218,7 @@
             };
         }
 
-        function writeRouteHistory(storage, history, validIds = null) {
+        function prepareRouteHistoryWrite(storage, history, validIds = null, {timestamp=null}={}) {
             const replaceStoredDayContext = Boolean(
                 history?.[DAY_CONTEXT_REPLACE],
             );
@@ -1259,6 +1262,7 @@
                     stored,
                     replaceStoredDayContext,
                     validIds,
+                    timestamp,
                 );
             }
 
@@ -1322,10 +1326,21 @@
                 );
             }
 
-            storage?.setItem?.(
-                STORAGE_KEY,
-                JSON.stringify(canonicalStoredHistory(normalized)),
-            );
+            return normalized;
+        }
+
+        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false,ownerAction=null,localOnly=false}={}) {
+            if(localOnly&&(recordRouteSlot||ownerAction))throw Error("Conflicting route write authority.");
+            let normalized=prepareRouteHistoryWrite(storage,history,validIds);
+            const serialized=JSON.stringify(canonicalStoredHistory(normalized));
+            root.FMRLocalWorkWriterGate?.assertWrite(storage,STORAGE_KEY,serialized);
+            // A background stage is not an operator-authorized publication.
+            // Persist the existing fence before changed history bytes.
+            if(localOnly&&storage?.getItem?.(STORAGE_KEY)!==serialized)
+                root.FMRLocalWorkWriterGate?.markLocalOnly();
+            if(recordRouteSlot||ownerAction)root.FMRLocalWorkWriterGate?.prepareRouteWrite(
+                storage,STORAGE_KEY,serialized,ownerAction??"route-slot");
+            storage?.setItem?.(STORAGE_KEY,serialized);
             normalized = attachCompatibility({
                 activePlan: normalized.activePlan,
                 pending: normalized.pending,
@@ -1378,12 +1393,13 @@
             return invalidateSharedTiming(storage, { stopIds });
         }
 
-        function writeDayContext(storage, dayContext, validIds = null) {
+        function writeDayContext(storage, dayContext, validIds = null, options={}) {
             const current = readRouteHistory(storage, validIds);
             return writeRouteHistory(
                 storage,
                 replaceDayContext(current, dayContext, validIds),
                 validIds,
+                options,
             );
         }
 
@@ -1876,6 +1892,69 @@
             return markCompatibilityMutation(normalized);
         }
 
+        // Exact occurrence move, preserving its existing Day and slot
+        // membership. Never remove/re-add through the active-Day toggle.
+        function prepareRoutedGigMove(history,before,after,{now=nextTimestamp(),validIds=null}={}){
+            const h=normalizeRouteHistory(history,validIds);
+            const p=h.activePlan,from=before?.stopId,to=after?.stopId,id=before?.id;
+            const check=ok=>{if(!ok)throw Object.assign(
+                Error("Routed gig address change needs review; existing work is kept."),
+                {code:"GIG_SYNC_ROUTE_REVIEW"});};
+            check(p&&id&&after?.id===id&&from&&to&&from!==to&&
+                before.createdAt===after.createdAt&&before.routeIncluded===true&&after.routeIncluded===true&&
+                !before.completedDate&&!after.completedDate&&
+                (!validIds||validIds.has(from)&&validIds.has(to))&&normalizedTimestamp(now)===now);
+            const item=p.workItems.find(x=>x.kind==="gig"&&x.workItemId===id);
+            const contains=(s)=>Boolean(s?.gigIdsByStopId?.[from]?.includes(id));
+            const affected=p.days.filter(d=>contains(d.google)||contains(d.basic));
+            check(item?.stopId===from&&affected.length===1&&
+                !p.days.some(d=>(d.completedWorkItems??[]).some(x=>x.kind==="gig"&&x.workItemId===id))&&
+                !Object.values(h.pending?.gigIdsByStopId??{}).some(ids=>ids.includes(id))&&
+                !p.standaloneStops.some(x=>x.stopId===to)&&
+                !p.days.some(d=>(d.completedStandaloneStops??[]).some(x=>x.stopId===to)));
+            const day=affected[0];
+            check(!p.days.some(d=>d.dayId!==day.dayId&&[d.google,d.basic].some(s=>s?.routeIds.includes(to))));
+            const update=(s,slot)=>{
+                if(!contains(s))return s;
+                check(s.fieldStart!==true);
+                const gigIds={...s.gigIdsByStopId};
+                const remaining=gigIds[from].filter(x=>x!==id);
+                if(remaining.length)gigIds[from]=remaining;else delete gigIds[from];
+                gigIds[to]=[...(gigIds[to]??[]),id];
+                const managed=new Set(s.gigManagedStopIds);
+                const remove=!remaining.length&&managed.has(from)&&
+                    !(s.orderIdsByStopId[from]??[]).length;
+                const already=s.routeIds.includes(to);
+                const routeIds=remove?s.routeIds.filter(x=>x!==from):s.routeIds.slice();
+                if(!already){
+                    // A gig-only stop keeps its place; if other work stays
+                    // at the old stop, insert the moved occurrence just after it.
+                    const index=remove?s.routeIds.indexOf(from):routeIds.indexOf(from)+1;
+                    routeIds.splice(index,0,to);
+                    managed.add(to);
+                }
+                if(!remaining.length)managed.delete(from);
+                return normalizeRouteSnapshot({...s,routeIds,gigIdsByStopId:gigIds,
+                    gigManagedStopIds:[...managed],schedule:null,
+                    optimizationStatus:s.optimizationStatus==="not_optimized"?
+                        "not_optimized":"manually_changed"},validIds,slot==="google");
+            };
+            const nextDay={...day,google:update(day.google,"google"),basic:update(day.basic,"basic"),
+                revision:day.revision+1,updatedAt:now};
+            const workItems=p.workItems.map(x=>x===item?{...x,stopId:to}:x);
+            const standaloneStops=p.standaloneStops.slice();
+            if(!workItems.some(x=>x.stopId===from)&&routeStopIds(nextDay.google,nextDay.basic).includes(from)){
+                standaloneStops.push({stopId:from,assignedDate:day.dayContext?.routeDate??null,lockedDay:false});
+            }
+            const next=attachCompatibility({activePlan:normalizeRoutePlan({
+                ...p,workItems,standaloneStops,revision:p.revision+1,updatedAt:now,
+                days:p.days.map(d=>d.dayId===day.dayId?nextDay:d)
+            }),pending:h.pending});
+            Object.defineProperty(next,EXPECTED_REPLAN_BASIS,{value:JSON.stringify(p)});
+            Object.defineProperty(next,DISCARD_GOOGLE_SCHEDULE,{value:true});
+            return next;
+        }
+
         function workbookRouteRelation(history, sourceUpdatedAt) {
             const normalized = normalizeRouteHistory(history);
             const incomingTimestamp = normalizedTimestamp(sourceUpdatedAt);
@@ -1952,7 +2031,7 @@
         // Read the exact persisted plan, reject invalid references/corruption,
         // and do not rebase or touch the active Day merely to stage an inbox.
         function writeVerifiedPendingWorkbookRoute(storage,routeIds,sourceUpdatedAt,validIds,
-            orderIdsByStopId,workbookPayByStopId,planningDate=null) {
+            orderIdsByStopId,workbookPayByStopId,planningDate=null,options={}) {
             const raw=storage.getItem(STORAGE_KEY);
             const parsed=raw!==null?JSON.parse(raw):null;
             const current=normalizeRouteHistory(parsed);
@@ -1964,7 +2043,7 @@
                 orderIdsByStopId,workbookPayByStopId,planningDate);
             if(staged.result!=="newer")return {history:current,result:staged.result};
             const target=attachCompatibility({activePlan:current.activePlan,pending:staged.history.pending});
-            const saved=writeRouteHistory(storage,target,validIds);
+            const saved=writeRouteHistory(storage,target,validIds,options);
             if(JSON.stringify(saved)!==JSON.stringify(target)||
                 JSON.stringify(readRouteHistory(storage))!==JSON.stringify(target))
                 throw new Error("Pending workbook route could not be verified.");
@@ -2145,7 +2224,7 @@
             return writeRouteHistory(storage, next, validIds);
         }
 
-        function commitRemainingReplan(storage, expected, orderedIds, validIds = null) {
+        function commitRemainingReplan(storage, expected, orderedIds, validIds = null, options={}) {
             if (typeof storage?.getItem !== "function" ||
                 typeof storage?.setItem !== "function") {
                 throw new Error("Route storage is unavailable. Nothing was changed.");
@@ -2205,7 +2284,7 @@
                 Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
             }
             Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: expected.planBasis });
-            return writeRouteHistory(storage, next, validIds);
+            return writeRouteHistory(storage, next, validIds, options);
         }
 
         function commitGoogleInsertion(
@@ -2221,6 +2300,7 @@
                 fieldStart = false,
             },
             validIds = null,
+            options={},
         ) {
             const current = readRouteHistory(storage, validIds);
             const plan = current.activePlan;
@@ -2286,17 +2366,10 @@
                 { validIds },
             );
             // One storage commit. Any validation or plan conflict leaves all route slots intact.
-            return writeRouteHistory(storage, next, validIds);
+            return writeRouteHistory(storage, next, validIds, options);
         }
 
-        function writeGoogleSchedule(
-            storage,
-            schedule,
-            basisKey,
-            routeIds,
-            validIds = null,
-        ) {
-            const current = readRouteHistory(storage, validIds);
+        function prepareGoogleSchedule(current,schedule,basisKey,routeIds,validIds=null) {
             if (
                 !current.google ||
                 !sameIds(current.google.routeIds, routeIds)
@@ -2314,7 +2387,7 @@
                     "Google returned an invalid workday schedule.",
                 );
             }
-            const next = replaceActiveDay(
+            return replaceActiveDay(
                 current,
                 {
                     google: {
@@ -2324,6 +2397,9 @@
                 },
                 { validIds },
             );
+        }
+        function writeGoogleSchedule(storage,schedule,basisKey,routeIds,validIds=null) {
+            const next=prepareGoogleSchedule(readRouteHistory(storage,validIds),schedule,basisKey,routeIds,validIds);
             const written = writeRouteHistory(storage, next, validIds);
             return written.google.schedule;
         }
@@ -2443,6 +2519,7 @@
             replaceDayContext,
             replaceRoute,
             setGigRouteMembership,
+            prepareRoutedGigMove,
             setRouteOptimizationStatus,
             stageWorkbookRoute,
             writeVerifiedPendingWorkbookRoute,
@@ -2451,7 +2528,9 @@
             validateDayContext,
             workbookRouteRelation,
             writeDayContext,
+            prepareGoogleSchedule,
             writeGoogleSchedule,
+            prepareRouteHistoryWrite,
             writeRouteHistory,
         };
     },

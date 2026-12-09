@@ -223,6 +223,8 @@
                 "Google schedule wait duration",
             ),
             visits,
+            ...(typeof value.syncObservation==="string"&&/^[a-f0-9]{64}$/.test(value.syncObservation)
+                ? {syncObservation:value.syncObservation}:{}),
         };
     }
 

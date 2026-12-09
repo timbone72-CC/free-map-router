@@ -123,3 +123,33 @@ test("malformed and unknown history or oversized payload never normalize into a 
     const huge=clone(op);huge.payload.history.activePlan.planId="x".repeat(engine.MAX_BYTES);
     assert.throws(()=>engine.prepareRouteUpdate(f.record,huge,f.context),{code:"ROUTE_SYNC_LIMIT"});
 });
+
+test("retirement uses canonical tombstones even after re-add and retains unrelated completion",()=>{
+    const {planRetirement}=require("../fmr-active-route-retirement.js");
+    const f=fixture(),retired=f.ids[1],kept=f.ids[0];
+    const before=engine.prepareRouteUpdate(f.record,f.op(0,f.completed),f.context).record;
+    const ctx={...scope,deviceId:device,authorize:()=>true,canDelete:()=>true};
+    const change=(base,changes)=>shared.applyOperation(base,{schemaVersion:1,epoch:base.epoch,
+        baseRevision:base.revision,operationId:randomUUID(),changes},ctx).record;
+    const gone=change(f.addresses,[{kind:"delete",id:retired,generation:1,baseRecordRevision:f.addresses.revision}]);
+    const previous=f.addresses.stops[retired];
+    const fresh=change(gone,[{kind:"readd",id:retired,generation:1,deletedRevision:gone.revision,
+        ...Object.fromEntries(["identity","pin","label","source","notes"].map(k=>[k,previous[k].value]))}]);
+    assert.equal(fresh.stops[retired].generation,2);
+    const projected=planRetirement(before,fresh,Date.parse(time));
+    assert.deepEqual(projected.retired,[retired]);
+    assert.deepEqual(projected.payload.generations,{[kept]:1});
+    const oldDay=before.payload.history.activePlan.days[0],newDay=projected.payload.history.activePlan.days[0];
+    assert.deepEqual(newDay.completedWorkItems,oldDay.completedWorkItems);
+    assert.deepEqual(projected.payload.history.activePlan.workItems.map(x=>x.workItemId),["WO-1","WO-2"]);
+    assert.equal(projected.payload.history.activePlan.planId,before.payload.history.activePlan.planId);
+    assert.equal(projected.payload.history.activePlan.revision,before.payload.history.activePlan.revision+1);
+    const unproven=clone(f.addresses);
+    delete unproven.stops[retired];
+    assert.throws(()=>planRetirement(before,unproven),{code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+    const pending=engine.prepareRouteUpdate(f.record,f.op(0,f.pending),f.context).record;
+    const pendingProjection=planRetirement(pending,fresh,Date.parse(time));
+    assert.deepEqual(pendingProjection.payload.history.pending.routeIds,[kept]);
+    assert.deepEqual(pendingProjection.payload.history.pending.orderIdsByStopId[kept],["WO-1","WO-2"]);
+    assert.equal(pendingProjection.payload.history.activePlan,null);
+});

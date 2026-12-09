@@ -366,7 +366,21 @@
             await projectSnapshot(next,snapshot);
             return true;
         }
-        const queue=queueApi.createQueue({scope,store,locks,crypto,request,canUseLocal,isConnected,applyIntent,applyReceipt,applyResolution,beforeDispatch,onState});
+        // The queue deliberately does not persist a rejection as a receipt.
+        // Retain only this controller's observed definitive field rejection.
+        // Unknown outcomes and a restarted controller do not qualify.
+        let rejectedRouteEdit=null;
+        async function queueRequest(kind,envelope){
+            rejectedRouteEdit=null;
+            try{return await request(kind,envelope);}
+            catch(error){
+                if(kind==="sharedSync"&&error?.statusCode===409&&error.code==="FIELD_CONFLICT"&&
+                    envelope?.operation?.changes.length===1&&envelope.operation.changes[0].kind==="edit")
+                    rejectedRouteEdit=clone(envelope);
+                throw error;
+            }
+        }
+        const queue=queueApi.createQueue({scope,store,locks,crypto,request:queueRequest,canUseLocal,isConnected,applyIntent,applyReceipt,applyResolution,beforeDispatch,onState});
         let lastReview=null;
         async function acceptSharedReview(operationId){
             return serial(async()=>{
@@ -881,6 +895,108 @@
         // Capture provenance from the authorized shared snapshot at backup
         // creation. Local IDs are deliberately retained as the route file's
         // keys; the server ID and generation make their meaning portable.
+        // Inactive route-sync mapping boundary. Reuse the existing approved
+        // mapping and address lock; never infer a match from address text.
+        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false},commit){
+            return serial(async()=>{
+                const state=await baseline();
+                requireOk(typeof online==="boolean"&&typeof commit==="function"&&
+                    state.journal===null&&(!online||isConnected()),"SYNC_ROUTE_REVIEW");
+                const pending=await queue.inspect(),head=pending[0];
+                const displayOnly=Boolean(allowDisplayPending===true&&online&&pending.length===1&&
+                    head.intentApplied&&!head.receipt&&!head.resolution&&
+                    head.envelope.operation.epoch===state.snapshot.record.epoch&&
+                    head.envelope.operation.changes.length>0&&
+                    head.envelope.operation.changes.every(c=>c.kind==="edit"&&
+                        Object.keys(c.fields).length>0&&
+                        Object.keys(c.fields).every(f=>f==="label"||f==="notes")));
+                const isolated=allowUnrelated===true&&online;
+                const change=head?.envelope.operation.changes[0];
+                const disjointEdit=Boolean(isolated&&allowDisplayPending===true&&!displayOnly&&
+                    pending.length===1&&head.intentApplied&&!head.receipt&&!head.resolution&&!head.independentWorkbook&&
+                    rejectedRouteEdit&&equal(head.envelope,rejectedRouteEdit)&&
+                    head.envelope.operation.epoch===state.snapshot.record.epoch&&
+                    head.envelope.operation.baseRevision===state.snapshot.record.revision&&
+                    head.envelope.operation.changes.length===1&&change?.kind==="edit"&&
+                    Object.keys(change.fields).every(f=>["identity","pin","label","notes"].includes(f))&&
+                    (Object.hasOwn(change.fields,"identity")||Object.hasOwn(change.fields,"pin")));
+                requireOk(pending.length===0||displayOnly||disjointEdit,"SYNC_PENDING_REVIEW");
+                const current=byId(local.readStops());
+                const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
+                // In the isolated route reader only, validate the entire
+                // retirement chain without projecting it. A changed generation
+                // is never a usable mapping until the address owner reconciles it.
+                checkProgress(state.snapshot,fresh,isolated&&hasRemovalOwner);
+                checkMappedGenerations(state,fresh,isolated&&hasRemovalOwner);
+                const expected=clone(state.applied.stops);
+                const excludedKeys=new Set();
+                if(displayOnly||disjointEdit){
+                    // Reconstruct only the exact known local edit. No
+                    // guessing, dispatch, resolution or baseline change.
+                    for(const c of head.envelope.operation.changes){
+                        const localId=findLocal(state,c.id),old=expected[localId],
+                            prior=state.snapshot.record.stops[c.id];
+                        requireOk(old&&prior?.generation===c.generation&&
+                            Object.entries(c.fields).every(([f,d])=>
+                                d.baseFieldRevision===prior[f].revision&&
+                                equal(groups(old)[f],prior[f].value)),"SYNC_PENDING_REVIEW");
+                        const fields={...groups(old),...Object.fromEntries(Object.entries(c.fields).map(([f,d])=>[f,d.value]))};
+                        const next=contract.normalizeStop({id:localId,...flatten(fields)});
+                        requireOk(next&&equal(groups(next),fields),"SYNC_PENDING_REVIEW");
+                        expected[localId]=next;
+                        if(disjointEdit){
+                            const remote=fresh.record.stops[c.id];
+                            requireOk(remote?.generation===c.generation&&
+                                Object.entries(c.fields).some(([f,d])=>remote[f].revision>d.baseFieldRevision&&
+                                    !equal(remote[f].value,d.value)),"SYNC_PENDING_REVIEW");
+                            for(const row of [old,next,flatten(remoteGroups(prior)),flatten(remoteGroups(remote))])
+                                for(const key of keys(row))excludedKeys.add(key);
+                        }
+                    }
+                    requireOk(equal(local.readHome(),state.applied.home)&&
+                        equal(homeValue(state.applied.home),fresh.record.ownerPrivate.home.value)&&
+                        local.readPreference()===state.applied.homeByEnabled&&
+                        (pref(fresh.record).value===null||pref(fresh.record).value===state.applied.homeByEnabled),
+                        "SYNC_ROUTE_REVIEW");
+                }
+                requireOk(exact(current,Object.keys(state.mapping))&&
+                    equal(current,expected)&&
+                    (isolated||Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length),
+                    "SYNC_ROUTE_REVIEW");
+                const references=[];
+                for(const [localId,serverId] of Object.entries(state.mapping)){
+                    const stop=current[localId],prior=state.snapshot.record.stops[serverId],
+                        next=fresh.record.stops[serverId];
+                    const fields=displayOnly||isolated?["identity","pin","source"]:FIELDS;
+                    // A disputed identity, including either side's aliases,
+                    // is never a portable dependency even if another row
+                    // still has matching coordinates or a matching key.
+                    if(disjointEdit&&(serverId===change.id||
+                        [stop,prior&&flatten(remoteGroups(prior)),next&&flatten(remoteGroups(next))]
+                            .filter(Boolean).some(row=>keys(row).some(k=>excludedKeys.has(k)))))continue;
+                    const verified=prior&&next&&prior.generation===next.generation&&
+                        fields.every(f=>equal(groups(stop)[f],prior[f].value)&&
+                            equal(groups(stop)[f],next[f].value));
+                    if(isolated&&!verified)continue;
+                    requireOk(verified,"SYNC_ROUTE_REVIEW");
+                    references.push({localId,serverId,generation:next.generation});
+                }
+                const unchangedQueue=equal(await queue.inspect(),pending);
+                authorized();
+                requireOk((!online||isConnected())&&unchangedQueue&&equal(byId(local.readStops()),current)&&
+                    (!disjointEdit||(equal(rejectedRouteEdit,head.envelope)&&
+                        equal(local.readHome(),state.applied.home)&&local.readPreference()===state.applied.homeByEnabled)),
+                    "SYNC_ROUTE_REVIEW");
+                const mapping={workspaceEpoch:fresh.record.epoch,references};
+                if(!isolated)return commit(mapping);
+                // The second argument is evidence from the authenticated
+                // address owner, not additional portable route identities.
+                // No remap or local deletion is authorized here.
+                return commit(mapping,{retired:Object.values(fresh.record.tombstones).map(t=>({
+                    serverId:t.id,generation:t.generation
+                }))});
+            });
+        }
         async function captureRouteIdentity(stops,routes,gigs=[]){
             return serial(async()=>{
                 const state=await baseline();
@@ -1317,7 +1433,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,withVerifiedRouteMapping,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

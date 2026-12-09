@@ -396,7 +396,7 @@ function savedJobIds() {
     return new Set(jobs.map((job) => job.id));
 }
 
-function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
+function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null, {publish=false}={}) {
     routeHistory = replaceRoute(
         routeHistory,
         slot,
@@ -416,6 +416,7 @@ function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
         localStorage,
         routeHistory,
         savedJobIds(),
+        {recordRouteSlot:publish},
     );
     if (activeRouteSlot === slot) {
         routeIds = routeHistory[slot]?.routeIds.slice() || [];
@@ -423,10 +424,13 @@ function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
             els.workbookRouteOrderStatus.textContent = "";
         }
     }
+    if(publish){
+        try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"route-slot"}); } catch { /* keep committed local work */ }
+    }
 }
 
-function persistActiveRoute(optimizationStatus = null) {
-    persistRouteSlot(activeRouteSlot, routeIds, optimizationStatus);
+function persistActiveRoute(optimizationStatus = null, options) {
+    persistRouteSlot(activeRouteSlot, routeIds, optimizationStatus, options);
 }
 
 function markRouteManuallyChanged() {
@@ -447,7 +451,7 @@ function reverseSelectedRoute() {
     const previousRouteIds = routeIds.slice();
     routeIds = routeIds.slice().reverse();
     try {
-        persistActiveRoute("manually_changed");
+        persistActiveRoute("manually_changed",{publish:true});
     } catch (error) {
         routeIds = previousRouteIds;
         renderRouteList();
@@ -648,6 +652,7 @@ function clearRouteSelection() {
 }
 
 function clearLocalRouteSelection() {
+    globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
     routeIds = [];
     persistActiveRoute("not_optimized");
     renderJobsList();
@@ -1059,6 +1064,7 @@ function ensureSelectionControls() {
         routeIds = Array.from(set);
         persistActiveRoute(
             selectionChanged ? markRouteManuallyChanged() : null,
+            {publish:selectionChanged},
         );
         renderJobsList();
         renderRouteList();
@@ -1265,7 +1271,8 @@ function markGoogleMapSectionComplete(sectionNumber, sectionStopIds, expected) {
             next = completeActivePlanStop(next, stopId, validIds, completedAt);
         }
         // One write for the entire map. Failed validation cannot partially complete it.
-        routeHistory = writeRouteHistory(localStorage, next, validIds);
+        routeHistory = writeRouteHistory(localStorage, next, validIds,{ownerAction:"map-complete"});
+        try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"map-complete"}); } catch { /* keep committed local work */ }
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
         if (els.routeStatus) {
@@ -1514,7 +1521,7 @@ function renderJobsList() {
             } else {
                 routeIds = routeIds.filter((id) => id !== job.id);
             }
-            persistActiveRoute(markRouteManuallyChanged());
+            persistActiveRoute(markRouteManuallyChanged(),{publish:true});
             renderRouteList();
         });
 
@@ -1648,7 +1655,7 @@ function renderRouteList() {
                 const tmp = routeIds[i - 1];
                 routeIds[i - 1] = routeIds[i];
                 routeIds[i] = tmp;
-                persistActiveRoute("manually_changed");
+                persistActiveRoute("manually_changed",{publish:true});
                 renderRouteList();
             });
 
@@ -1661,7 +1668,7 @@ function renderRouteList() {
                 const tmp = routeIds[i + 1];
                 routeIds[i + 1] = routeIds[i];
                 routeIds[i] = tmp;
-                persistActiveRoute("manually_changed");
+                persistActiveRoute("manually_changed",{publish:true});
                 renderRouteList();
             });
 
@@ -1670,7 +1677,7 @@ function renderRouteList() {
             removeBtn.style.width = "auto";
             removeBtn.addEventListener("click", () => {
                 routeIds = routeIds.filter((id) => id !== jobId);
-                persistActiveRoute(markRouteManuallyChanged());
+                persistActiveRoute(markRouteManuallyChanged(),{publish:true});
                 renderRouteList();
                 renderJobsList();
             });
@@ -2128,11 +2135,21 @@ if (els.startNewRoute) {
             savedJobIds(),
             globalThis.FMRWorkdayContext.defaultDayContext(),
         );
+        let nextHistory=started.history;
+        if(globalThis.FMRLocalWorkWriterGate){
+            // Include selected gigs BEFORE the one durable route commit.
+            for(const gig of globalThis.FMRManualGigs.readSyncGigs())
+                if(gig.routeIncluded)nextHistory=globalThis.FMRRouteHistory.setGigRouteMembership(
+                    nextHistory,gig,true,savedJobIds());
+        }
         routeHistory = writeRouteHistory(
             localStorage,
-            started.history,
+            nextHistory,
             savedJobIds(),
+            {ownerAction:"workbook-start"},
         );
+        if(globalThis.FMRLocalWorkWriterGate)
+            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderAll();
@@ -2918,6 +2935,7 @@ async function optimizeSelectedRoute() {
         "basic",
         optimizedBasicRouteIds,
         "basic_optimized",
+        {publish:true},
     );
     activeRouteSlot = "basic";
     routeIds = routeHistory.basic?.routeIds.slice() || [];
@@ -3005,7 +3023,9 @@ function completeCurrentStopAndNavigate() {
         localStorage,
         routeHistory,
         savedJobIds(),
+        {ownerAction:"complete-stop"},
     );
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"complete-stop"}); } catch { /* keep committed local work */ }
     routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
     renderRouteList();
     renderJobsList();
@@ -3153,6 +3173,7 @@ function clearEntireLocalRoutePlan() {
         throw Error("The route changed during review. Review it again before clearing.");
     const validIds=savedJobIds();
     const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
+    globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
     const saved=writeRouteHistory(localStorage,cleared,validIds);
     const persisted=readRouteHistory(localStorage,validIds);
     if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
@@ -3948,7 +3969,8 @@ async function syncWorkbookInboxFrom(
                         if(verifiedStops&&JSON.stringify(accepted.stops)!==JSON.stringify(verifiedStops))return review();
                         const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
                             localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
-                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null);
+                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null,
+                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true});
                         if(staged.result!=="newer")return review();
                         routeHistory=staged.history;
                         routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
@@ -4054,6 +4076,7 @@ async function syncWorkbookInboxFrom(
             localStorage,
             stagedRoute.history,
             savedJobIds(),
+            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},
         );
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
@@ -4071,12 +4094,17 @@ async function syncWorkbookInboxFrom(
         return stagedRoute.result;
     })();
 
+    let stagedResult;
     try {
-        return await driveInboxSyncPromise;
+        stagedResult=await driveInboxSyncPromise;
+        return stagedResult;
     } finally {
         const applied = workbookInboxApplying;
         workbookInboxApplying = false;
         driveInboxSyncPromise = null;
+        if(stagedResult==="newer"&&allowDeletedReaddConfirmation){
+            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"}); } catch { /* keep committed local work */ }
+        }
         if (applied && sharedAddressController) {
             const controller = sharedAddressController;
             void (controller.resumeAfterImport?.() ?? controller.resume()).catch(() => {
@@ -4455,6 +4483,40 @@ if (!globalThis.FMRGoogleRouteContract) {
 }
 
 globalThis.FMRRouteBridge = Object.freeze({
+    // Inactive portable timing context. Use the exact reviewed work
+    // bundle, not stale local planning, and never request GPS.
+    timingContextForDay(day,work) {
+        return {
+            dayContext: day.dayContext,
+            home: home ? {...home} : null,
+            stops: jobs.map(job=>({...job})),
+            homeByEnabled: globalThis.FMRWorkdayContext?.homeByRestrictionEnabled?.(document) === true,
+            avoidTolls: tollOptions().avoidTolls,
+            planning: work.planning.map(row=>({...row})),
+            isVerifiedInteriorWorkbookItem: ()=>false,
+        };
+    },
+    canProjectActiveRoute() {
+        return !routeProjectionBusy() && !homeDraftChanged() && !pendingAddressDeletion;
+    },
+    refreshProjectedRoute(expected) {
+        const stored=readRouteHistory(localStorage,savedJobIds());
+        if(JSON.stringify(stored)!==JSON.stringify(expected))
+            throw Error("Shared route presentation could not be verified.");
+        routeHistory=stored;
+        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+        renderJobsList();
+        renderNewRouteAvailable();
+        renderRouteList();
+        globalThis.FMRManualGigs?.render?.();
+        return true;
+    },
+    isCurrentRoutePlanning(kind,workItemId) {
+        const api=globalThis.FMRRouteWorkSync;
+        if(typeof api?.refs!=="function")return false;
+        return [...api.refs(readRouteHistory(localStorage,savedJobIds())).values()]
+            .some(ref=>ref.kind===kind&&ref.workItemId===workItemId);
+    },
     registerRemainingReplanOptimizer(calculate) {
         calculateRemainingGoogle = calculate;
     },
@@ -4482,7 +4544,7 @@ globalThis.FMRRouteBridge = Object.freeze({
         };
     },
 
-    applyGoogleRouteResult(request, response) {
+    applyGoogleRouteResult(request, response, {atomicSchedule=false,schedule=null}={}) {
         const validated =
             globalThis.FMRGoogleRouteContract.validateBackendResponse(
                 request,
@@ -4497,7 +4559,16 @@ globalThis.FMRRouteBridge = Object.freeze({
         );
 
         const googleRouteIds = ordered.map((job) => job.id);
-        persistRouteSlot("google", googleRouteIds, "google_optimized");
+        if(atomicSchedule&&globalThis.FMRLocalWorkWriterGate){
+            let next=replaceRoute(routeHistory,"google",googleRouteIds,savedJobIds(),{fromHome:true});
+            next=setRouteOptimizationStatus(next,"google","google_optimized",savedJobIds());
+            // Apply legacy compatibility rebase and schedule preparation
+            // before the actual owner write, never between two writes.
+            next=globalThis.FMRRouteHistory.prepareRouteHistoryWrite(localStorage,next,savedJobIds());
+            if(schedule)next=globalThis.FMRRouteHistory.prepareGoogleSchedule(
+                next,schedule,schedule.basisKey,googleRouteIds,savedJobIds());
+            routeHistory=writeRouteHistory(localStorage,next,savedJobIds(),{ownerAction:"google-optimize"});
+        }else persistRouteSlot("google", googleRouteIds, "google_optimized");
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderRouteList();
@@ -4559,6 +4630,7 @@ globalThis.FMRRouteBridge = Object.freeze({
                 fieldStart: current.fieldStart,
             },
             savedJobIds(),
+            {ownerAction:"google-insert"},
         );
         routeHistory = written;
         activeRouteSlot = "google";
@@ -5255,6 +5327,7 @@ function applyRemainingReplan() {
         }
         const written = globalThis.FMRRouteHistory.commitRemainingReplan(
             localStorage, state.context.expected, state.result.orderedIds, savedJobIds(),
+            {ownerAction:"remaining-replan"},
         );
         routeHistory = written;
         routeIds = written[activeRouteSlot]?.routeIds.slice() || [];
@@ -5269,6 +5342,7 @@ function applyRemainingReplan() {
         return false;
     }
     closeRemainingReplan();
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"remaining-replan"}); } catch { /* keep committed local work */ }
     try {
         renderAll();
         els.routeStatus.textContent = "Remaining route applied. " + routeIds.length +
@@ -5441,7 +5515,7 @@ function plannerCard(card, index, timeZone) {
         const tmp = routeIds[index - 1];
         routeIds[index - 1] = routeIds[index];
         routeIds[index] = tmp;
-        persistActiveRoute("manually_changed");
+        persistActiveRoute("manually_changed",{publish:true});
         renderRouteList();
     });
     const downBtn = document.createElement("button");
@@ -5454,7 +5528,7 @@ function plannerCard(card, index, timeZone) {
         const tmp = routeIds[index + 1];
         routeIds[index + 1] = routeIds[index];
         routeIds[index] = tmp;
-        persistActiveRoute("manually_changed");
+        persistActiveRoute("manually_changed",{publish:true});
         renderRouteList();
     });
     const removeBtn = document.createElement("button");
@@ -5463,7 +5537,7 @@ function plannerCard(card, index, timeZone) {
     removeBtn.addEventListener("click", (event) => {
         event.stopPropagation();
         routeIds = routeIds.filter((id) => id !== card.stopId);
-        persistActiveRoute(markRouteManuallyChanged());
+        persistActiveRoute(markRouteManuallyChanged(),{publish:true});
         if (plannerFocusedStopId === card.stopId) plannerFocusedStopId = null;
         renderRouteList();
         renderJobsList();

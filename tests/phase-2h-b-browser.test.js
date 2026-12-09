@@ -494,3 +494,59 @@ test("Preferred Finish is soft: accepted schedule reports overrun while Home rem
     assert.match(message, /Home about 4:00 PM/);
     assert.match(message, /Preferred finish exceeded by 25 min/);
 });
+test("configured Google preparation fences only a new default workday before history writes", async () => {
+    const storage = memoryStorage();
+    const ids = new Set(["shared","plain","pending-only"]);
+    const history = baseHistory();
+    history.dayContext = null;
+    history.pending = {routeIds:["pending-only"],sourceUpdatedAt:"2026-09-05T12:00:00Z",
+        orderIdsByStopId:{"pending-only":["NEXT-ORDER"]}};
+    const before = routeHistory.writeRouteHistory(storage,history,ids);
+    const beforeBytes = storage.getItem(routeHistory.STORAGE_KEY);
+    const key = "fixture-google-default-fence";
+    const gate = require("../fmr-local-work-writer-gate.js").createWriterGate({
+        storage,boundaryKey:key,ownsStorage:()=>true,readPending:async()=>false});
+    await gate.start();
+    const root = {localStorage:storage,FMRRouteHistory:routeHistory,
+        FMRWorkItemPlanningRuntime:planningRuntime(knownPlanningRecords()),
+        FMRWorkdayContext:workdayContext(),FMRLocalWorkWriterGate:gate};
+    const originalSet = storage.setItem;
+    let refuseFence = true,historyWrites = 0;
+    storage.setItem = (k,v) => {
+        if(k===key&&refuseFence)throw Error("fixture fence storage failure");
+        if(k===routeHistory.STORAGE_KEY){
+            assert.equal(gate.readBoundary()?.kind,"local-only");
+            historyWrites++;
+        }
+        originalSet(k,v);
+    };
+    globalThis.FMRLocalWorkWriterGate=gate;
+    try {
+        await assert.rejects(browser.prepareTimeAwareSnapshot(bridge(),{root}),
+            /fixture fence storage failure/);
+        assert.equal(historyWrites,0);
+        assert.equal(storage.getItem(routeHistory.STORAGE_KEY),beforeBytes);
+        refuseFence=false;
+        const prepared=await browser.prepareTimeAwareSnapshot(bridge(),{root});
+        assert.equal(historyWrites,1);
+        assert.equal(gate.readBoundary().kind,"local-only");
+        const saved=routeHistory.readRouteHistory(storage);
+        assert.deepEqual(saved.basic,before.basic);
+        assert.deepEqual(saved.pending,before.pending);
+        assert.deepEqual(saved.google.routeIds,before.google.routeIds);
+        assert.deepEqual(saved.google.orderIdsByStopId,before.google.orderIdsByStopId);
+        assert.deepEqual(saved.dayContext,prepared.context.dayContext);
+        const again=await browser.prepareTimeAwareSnapshot(bridge(),{root});
+        assert.equal(historyWrites,1);
+        assert.equal(browser.assertPreparedContextCurrent(prepared,again),true);
+        // A later named write cannot replace the existing local-only fence.
+        routeHistory.writeDayContext(storage,saved.dayContext,ids,{ownerAction:"day-context"});
+        assert.equal(gate.readBoundary().kind,"local-only");
+        // A previously saved context requires neither another write nor a fence.
+        gate.clearBoundary(gate.readBoundary());
+        const count=historyWrites;
+        await browser.prepareTimeAwareSnapshot(bridge(),{root});
+        assert.equal(historyWrites,count);
+        assert.equal(gate.readBoundary(),null);
+    } finally {delete globalThis.FMRLocalWorkWriterGate;}
+});

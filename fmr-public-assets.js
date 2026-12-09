@@ -6,7 +6,21 @@ const path = require("node:path");
 const { ORIGINS } = require("./fmr-google-authorization.js");
 
 // Exact public assets only. Never resolve a request path against the repository.
+const ACTIVE_ROUTE_BROWSER_FILES = Object.freeze([
+    "fmr-route-work-sync.js",
+    "fmr-independent-gig-sync.js",
+    "fmr-gig-membership.js",
+    "fmr-device-route-sync.js",
+    "fmr-route-timing-sync.js",
+    "fmr-portable-route-state.js",
+    "fmr-local-work-writer-gate.js",
+    "fmr-local-work-projection.js",
+    "fmr-unified-work-runtime.js",
+    "fmr-active-route-runtime.js",
+]);
+
 const PUBLIC_FILES = Object.freeze([
+    ...ACTIVE_ROUTE_BROWSER_FILES,
     "index.html", "manifest.webmanifest", "icons/frn-icon.svg", "icons/frn-icon-192.png", "icons/frn-icon-512.png", "about.html", "privacy.html", "terms.html", "styles.css",
     "contract.js", "gig-contract.js", "work-item-planning.js", "route-work-planning.js",
     "manual-work-library.js", "geocoder.js", "settings.js", "route-plan.js",
@@ -134,7 +148,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
         .replace("fmr-rolling-backup-ui.js?v=1.0.0","fmr-rolling-backup-ui.js?v=1.1.2")
         .replace('<header class="appHeader">','<header class="appHeader"><p id="fmrSharedSyncHeader" class="tiny muted" role="status" hidden></p><button id="fmrSharedSyncResolve" type="button" class="btn btnSmall" hidden>Resolve sync pause</button>')
         .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Shared data</h3><p id="fmrSharedSyncStatus" role="status"></p><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button><div id="fmrSharedSyncDetails"></div></section>')
-        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.8"></script><script src="fmr-shared-address-sync.js?v=1.0.13"></script><script src="fmr-shared-sync-ui.js?v=1.0.8"></script>'+match);
+        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.10"></script><script src="fmr-shared-address-sync.js?v=1.0.16"></script><script src="fmr-shared-sync-ui.js?v=1.0.9"></script>'+match);
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
         .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
@@ -149,7 +163,24 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
             '<script src="fmr-workspace-browser.js?v=1.2.0"></script>\n' +
             '<script src="fmr-connection-ui.js?v=1.5.1"></script>\n' +
             '<script src="fmr-workspace-routing.js?v=1.3.2"></script>\n' : "") +
-            '<script src="fmr-startup.js?v=' + (workspace ? "1.3.0" : "1.1.0") + '"></script>\n    </body>');
+            '<script src="fmr-startup.js?v=' + (workspace ? "1.3.0" : "1.1.1") + '"></script>\n    </body>');
+    if(workspace){
+        const bundle=ACTIVE_ROUTE_BROWSER_FILES.map(file=>
+            '<script type="application/json" data-fmr-src="'+
+            file+'?v='+(file==="fmr-unified-work-runtime.js"?"1.0.3":file==="fmr-local-work-writer-gate.js"?"1.0.4":file==="fmr-active-route-runtime.js"?"1.0.2":file==="fmr-independent-gig-sync.js"?"1.0.1":"1.0.0")+'" data-fmr-active-route="true"></script>'
+        ).join("\n");
+
+        html=html.replace(
+            '<script src="fmr-startup.js?v=1.3.0"></script>',
+            bundle+'\n<script src="fmr-startup.js?v=1.3.2"></script>'
+        );
+
+        // Separate these revised workspace assets from older cached copies.
+        html=html.replace(
+            /(data-fmr-src="(?:app|manual-gigs|manual-work-library|gig-contract|route-history|work-item-planning|google-route-browser|work-item-planning-runtime|fmr-shared-sync-ui|route-plan-controls|route-work-controls|workday-context)[.]js[?]v=)([^"]+)"/g,
+            (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs5':/(?:route-history|manual-work-library|fmr-shared-sync-ui)[.]js[?]v=$/.test(prefix)?'-rs3':/(?:app|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
+        );
+    }
     if (workspace && offlinePublicKey !== null) {
         if (!/^[A-Za-z0-9_-]{100,180}$/.test(offlinePublicKey)) throw Error("Invalid public lease key.");
         html = html.replace('href="manifest.webmanifest"', 'href="fmr-workspace.webmanifest"')

@@ -74,8 +74,8 @@
         return new Set(jobs.map((job) => job.id));
     }
 
-    function persistManualGigs(nextGigs) {
-        manualGigs = writeGigs(localStorage, nextGigs, currentStopIds());
+    function persistManualGigs(nextGigs,ownerEvent=null) {
+        manualGigs = writeGigs(localStorage, nextGigs, currentStopIds(),{ownerEvent});
         return manualGigs;
     }
 
@@ -105,6 +105,21 @@
         );
         refreshActiveRouteFromHistory();
         return routeHistory;
+    }
+
+    function commitCompoundGig(nextGigs,nextHistory,event){
+        const ids=currentStopIds(),gate=root.FMRLocalWorkWriterGate;
+        const normalized=gigContract.normalizeGigList(nextGigs,{validStopIds:ids});
+        const prepared=routeHistoryContract.prepareRouteHistoryWrite(localStorage,nextHistory,ids);
+        const b=gate?.prepareCompound(JSON.stringify(normalized),JSON.stringify(prepared),event);
+        const writers={
+            gigs:()=>persistManualGigs(normalized),
+            history:()=>{routeHistory=writeRouteHistory(localStorage,
+                routeHistoryContract.markRestoreReplacement(prepared),ids);}
+        };
+        if(b)gate.finishCompound(b,writers);
+        else{writers.gigs();writers.history();}
+        refreshActiveRouteFromHistory();
     }
 
     function changeGigRouteMembership(gig, included) {
@@ -193,6 +208,10 @@
         const previous = manualWorkSyncPromise;
         const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
             try {
+                if(root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled"){
+                    setManualWorkStatus("Finish the interrupted scheduled work save using route synchronization first. Local work is kept.");
+                    return {saved:false,deferred:true,restoredCount:0};
+                }
                 const draftOpen = () => quiet && (editingSchedulePropertyId !== null || editingGigId !== null);
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const api = root.FMRPermanentRecords;
@@ -444,6 +463,27 @@
         document.getElementById("gigAddress")?.focus();
     }
 
+    function notifyGigCommit(action,before,after,beforeHistory=null) {
+        try {
+            root.FMRActiveRouteOwnerEvents?.notify?.({
+                kind:"gig",action,
+                before:before?{...before}:null,
+                after:after?{...after}:null,
+                ...(beforeHistory?{beforeHistory}: {})
+            });
+        } catch { /* keep committed local work */ }
+    }
+
+    // A retained checkbox selection is not a route reference. Use the
+    // canonical reference owner, including pending and all Day work items.
+    function selectedWithoutRouteReference(gig){
+        if(!gig.routeIncluded||!root.FMRLocalWorkWriterGate)return false;
+        const refs=root.FMRRouteWorkSync;
+        if(!refs)throw Error("Route work references unavailable. Saved work is kept.");
+        const history=routeHistoryContract.readRouteHistory(localStorage);
+        return !refs.refs(history).has("gig:"+gig.id);
+    }
+
     function deleteManualGig(gigId) {
         const gig = manualGigs.find((item) => item.id === gigId);
         if (!gig) return;
@@ -451,11 +491,24 @@
             return;
         }
 
-        if (gig.routeIncluded) {
-            changeGigRouteMembership(gig, false);
+        if(gig.routeIncluded&&root.FMRLocalWorkWriterGate){
+            try{
+                if(selectedWithoutRouteReference(gig)){
+                    persistManualGigs(deleteGig(manualGigs,gig.id,currentStopIds()),
+                        {kind:"gig",action:"delete",before:gig,after:null});
+                }else{
+                    commitCompoundGig(deleteGig(manualGigs,gig.id,currentStopIds()),
+                        setGigRouteMembership(routeHistory,gig,false,currentStopIds()),
+                        {kind:"gig",action:"delete",before:gig,after:null});
+                }
+            }catch(error){alert(error?.message||"The saved gig removal needs recovery.");return;}
+        }else{
+            if (gig.routeIncluded) changeGigRouteMembership(gig, false);
+            persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()),
+                gig.routeIncluded?null:{kind:"gig",action:"delete",before:gig,after:null});
         }
-        persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()));
         if (editingGigId === gig.id) resetGigForm();
+        notifyGigCommit("delete",gig,null);
         renderManualGigsList();
         renderManualWorkList();
         renderHomeDueSummary();
@@ -465,16 +518,14 @@
         const gig = manualGigs.find((item) => item.id === gigId);
         if (!gig || gig.completedDate) return;
         try {
-            persistManualGigs(
-                applyGigEdit(
-                    manualGigs,
-                    gig.id,
-                    { completedDate: localCalendarDate(new Date()) },
-                    { validStopIds: currentStopIds() },
-                ),
-            );
+            const next=applyGigEdit(manualGigs,gig.id,
+                {completedDate: localCalendarDate(new Date())},{validStopIds:currentStopIds()});
+            persistManualGigs(next,{kind:"gig",action:"edit",before:gig,
+                after:next.find(g=>g.id===gig.id)});
             renderManualGigsList();
             if (editingGigId === gig.id) startGigEdit(gig.id);
+            notifyGigCommit("edit",gig,
+                manualGigs.find(item=>item.id===gig.id));
         } catch (error) {
             alert(error?.message || "The manual gig could not be completed.");
         }
@@ -502,14 +553,30 @@
                 throw new Error("The manual gig is no longer saved.");
             }
 
-            persistManualGigs(nextGigs);
-            changeGigRouteMembership(nextGig, nextIncluded);
+            const independentUnselect=!nextIncluded&&selectedWithoutRouteReference(previous);
+            if(independentUnselect){
+                persistManualGigs(nextGigs,{kind:"gig",action:"edit",before:previous,after:nextGig});
+            }else if(root.FMRLocalWorkWriterGate){
+                commitCompoundGig(nextGigs,setGigRouteMembership(routeHistory,nextGig,nextIncluded,currentStopIds()),
+                    {kind:"gig",action:"membership",before:previous,after:nextGig});
+            }else{
+                persistManualGigs(nextGigs);
+                changeGigRouteMembership(nextGig, nextIncluded);
+            }
+            try {
+                if(independentUnselect)notifyGigCommit("edit",previous,nextGig);
+                else root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"gig-membership"});
+            }
+            catch { /* keep local commit */ }
             renderManualGigsList();
             renderRouteList();
         } catch (error) {
             try {
-                persistManualGigs(previousGigs);
-                persistRouteHistory(previousHistory);
+                // Do not undo or overwrite the durable partial compound.
+                if(!root.FMRLocalWorkWriterGate?.readBoundary?.()){
+                    persistManualGigs(previousGigs);
+                    persistRouteHistory(previousHistory);
+                }
             } catch {
                 // Existing backup remains the recovery path.
             }
@@ -705,7 +772,45 @@
         }
     }
 
+    function verifyScheduledLocal(b){
+        const ids=currentStopIds();
+        const nextGigs=JSON.parse(b.after.gigs),nextHistory=JSON.parse(b.after.history),
+            nextLibrary=JSON.parse(b.libraryAfter);
+        const gig=nextGigs.find(g=>g.id===b.event.gigId);
+        const template=nextLibrary.templates.find(t=>t.templateId===b.event.templateId);
+        const property=nextLibrary.properties.find(p=>p.propertyId===template?.propertyId);
+        const stop=jobs.find(j=>j.id===gig?.stopId);
+        if(!stop||!property||!propertyMatchesStop(property,stop)||
+            JSON.stringify(gigContract.normalizeGigList(nextGigs,{validStopIds:ids}))!==b.after.gigs||
+            JSON.stringify(routeHistoryContract.normalizeRouteHistory(nextHistory,ids))!==b.after.history)
+            throw Error("Scheduled work references changed. Saved work is kept for review.");
+        return true;
+    }
+    function finishScheduledLocal(b){
+        verifyScheduledLocal(b);
+        const gate=root.FMRLocalWorkWriterGate,ids=currentStopIds();
+        const nextGigs=JSON.parse(b.after.gigs),nextHistory=JSON.parse(b.after.history),
+            nextLibrary=JSON.parse(b.libraryAfter);
+        gate.finishCompound(b,{
+            gigs:()=>persistManualGigs(nextGigs),
+            history:()=>{routeHistory=writeRouteHistory(localStorage,routeHistoryContract.markRestoreReplacement(nextHistory),ids);},
+            library:()=>persistManualWork(nextLibrary)
+        });
+        // Refresh all in-memory owners even if a preceding invocation had
+        // already written one of these exact values before interruption.
+        manualGigs=readSyncGigs();
+        manualWorkLibrary=readManualWork(localStorage);
+        routeHistory=routeHistoryContract.readRouteHistory(localStorage,ids);
+        if(b.localOnly)gate.clearBoundary(b);
+        refreshActiveRouteFromHistory();
+    }
+
     async function addScheduledWorkToRoute(templateId) {
+        const gate=root.FMRLocalWorkWriterGate;
+        if(gate?.readBoundary()?.kind==="compound-scheduled"){
+            alert("A scheduled work save is interrupted. Finish route synchronization or reopen the app before adding another occurrence.");
+            return;
+        }
         const template = manualWorkLibrary.templates.find(
             (item) => item.templateId === templateId,
         );
@@ -717,7 +822,12 @@
         if (state.code === "upcoming") return;
 
         if (gigMutationBusy) return;
+        if(gate&&(!gate.canWrite()||manualWorkSyncPromise)){
+            alert("Finish the current work or library save before adding scheduled work.");
+            return;
+        }
         gigMutationBusy = true;
+        let routeCommitted=false;
         try {
             let stop = jobs.find(job=>propertyMatchesStop(property,job));
             if(!stop){
@@ -732,6 +842,14 @@
                 throw new Error("The scheduled property could not be restored as a saved address.");
             }
 
+            const now=new Date();
+            if(gate&&(manualWorkSyncPromise||!gate.canWrite()||
+                JSON.stringify(manualWorkLibrary.templates.find(t=>t.templateId===templateId))!==JSON.stringify(template)||
+                JSON.stringify(manualWorkLibrary.properties.find(p=>p.propertyId===property.propertyId))!==JSON.stringify(property)||
+                JSON.stringify(readManualWork(localStorage))!==JSON.stringify(manualWorkLibrary)||
+                JSON.stringify(readSyncGigs())!==JSON.stringify(manualGigs)||
+                JSON.stringify(routeHistoryContract.readRouteHistory(localStorage))!==JSON.stringify(routeHistory)))
+                throw Error("Scheduled work or saved route changed during preparation. Review and retry.");
             const gig = createGig(
                 {
                     stopId: stop.id,
@@ -743,13 +861,30 @@
                     dueDate: template.nextDueDate,
                     completedDate: null,
                 },
-                { validStopIds: currentStopIds() },
+                { validStopIds: currentStopIds(),now:now.toISOString() },
             );
-            persistManualGigs([...manualGigs, gig]);
-            changeGigRouteMembership(gig, true);
-            persistManualWork(
-                advanceTemplateDue(manualWorkLibrary, template.templateId, new Date()),
-            );
+            if(gate){
+                const ids=currentStopIds(),at=now.toISOString(),date=localCalendarDate(now);
+                const nextLibrary=advanceTemplateDue(manualWorkLibrary, template.templateId,date,{now:at});
+                const history=routeHistoryContract.prepareRouteHistoryWrite(localStorage,
+                    setGigRouteMembership(routeHistory,gig,true,ids),ids,{timestamp:at});
+                const b=gate.prepareScheduled(JSON.stringify(gigContract.normalizeGigList([...manualGigs,gig],{validStopIds:ids})),
+                    JSON.stringify(history),JSON.stringify(nextLibrary),
+                    {kind:"route",action:"scheduled-gig",templateId,gigId:gig.id,at,date});
+                finishScheduledLocal(b);
+                // Capture only after all three local owners committed. The
+                // permanent library retains its own governed remote writer.
+                gigMutationBusy=false;
+                if(!b.localOnly)await root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"scheduled-gig"});
+                gigMutationBusy=true;
+            }else{
+                persistManualGigs([...manualGigs, gig]);
+                changeGigRouteMembership(gig, true);
+                persistManualWork(
+                    advanceTemplateDue(manualWorkLibrary, template.templateId, now),
+                );
+                routeCommitted=true;
+            }
 
             const advanced = manualWorkLibrary.templates.find(
                 (item) => item.templateId === template.templateId,
@@ -762,6 +897,10 @@
             setManualWorkStatus(
                 `${template.source} scheduled work added to both saved routes as a new manual gig. Next due ${advanced?.nextDueDate || "date saved"}. Saving the advanced schedule to Google Drive…`,
             );
+            if(gate?.readBoundary()?.kind==="compound-scheduled"){
+                setManualWorkStatus("Scheduled work and the next due date are saved on this device. Finish route synchronization before Sync Library.");
+                return;
+            }
             const result = await syncManualWorkLibrary(
                 `Scheduled work added to the route. Next due ${advanced?.nextDueDate || "date saved"}.`,
             );
@@ -774,6 +913,7 @@
             alert(error?.message || "The scheduled work could not be added to the route.");
         } finally {
             gigMutationBusy = false;
+            if(routeCommitted){ try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"scheduled-gig"}); } catch { /* keep committed local work */ } }
         }
     }
 
@@ -934,6 +1074,7 @@
 
         if (gigMutationBusy) return;
         gigMutationBusy = true;
+        let committedGigEvent=null, committedBeforeHistory=null;
         try {
             const stop = await findOrCreateStop(address);
             const previous = editingGigId
@@ -959,18 +1100,33 @@
                 );
                 nextGig = nextGigs.find((gig) => gig.id === previous.id);
 
+                if(root.FMRLocalWorkWriterGate&&selectedWithoutRouteReference(previous)){
+                    // Address edits preserve the selection preference without
+                    // manufacturing route membership or touching route history.
+                    persistManualGigs(nextGigs,{kind:"gig",action:"edit",before:previous,after:nextGig});
+                }else if(root.FMRActiveRouteOwnerEvents&&previous.routeIncluded&&previous.stopId!==nextGig.stopId){
+                    const priorHistory=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
+                    const movedHistory=root.FMRRouteHistory.prepareRoutedGigMove(
+                        priorHistory,previous,nextGig,{validIds:currentStopIds()});
+                    committedBeforeHistory=JSON.parse(JSON.stringify(priorHistory));
+                    commitCompoundGig(nextGigs,movedHistory,{kind:"gig",action:"edit",
+                        before:previous,after:nextGig,beforeHistory:committedBeforeHistory});
+                }else{
                 if (
                     previous.routeIncluded &&
                     (previous.stopId !== nextGig.stopId || !nextGig.routeIncluded)
                 ) {
                     changeGigRouteMembership(previous, false);
                 }
-                persistManualGigs(nextGigs);
+                persistManualGigs(nextGigs,previous.stopId===nextGig.stopId||
+                    !previous.routeIncluded&&!nextGig.routeIncluded?
+                    {kind:"gig",action:"edit",before:previous,after:nextGig}:null);
                 if (
                     nextGig.routeIncluded &&
                     (!previous.routeIncluded || previous.stopId !== nextGig.stopId)
                 ) {
                     changeGigRouteMembership(nextGig, true);
+                }
                 }
             } else {
                 nextGig = createGig(
@@ -986,12 +1142,17 @@
                     },
                     { validStopIds: currentStopIds() },
                 );
-                persistManualGigs([...manualGigs, nextGig]);
+                persistManualGigs([...manualGigs, nextGig],
+                    {kind:"gig",action:"create",before:null,after:nextGig});
                 if (nextGig.routeIncluded) {
                     changeGigRouteMembership(nextGig, true);
                 }
             }
 
+            committedGigEvent={
+                action:previous?"edit":"create",
+                before:previous,after:nextGig
+            };
             resetGigForm();
             renderManualGigsList();
             renderJobsList();
@@ -1001,6 +1162,10 @@
             alert(error?.message || "The manual gig could not be saved.");
         } finally {
             gigMutationBusy = false;
+            if(committedGigEvent){
+                const {action,before,after}=committedGigEvent;
+                notifyGigCommit(action,before,after,committedBeforeHistory);
+            }
         }
     }
 
@@ -1116,6 +1281,9 @@
         if (!pendingStartWasAvailable) return;
         pendingStartWasAvailable = false;
         if (routeHistory.pending?.routeIds.length) return;
+        // Configured app owner already committed the combined workbook
+        // and selected-gig route. Never write or notify a second time.
+        if(root.FMRLocalWorkWriterGate)return;
 
         let nextHistory = routeHistory;
         let includedCount = 0;
@@ -1130,6 +1298,12 @@
             includedCount += 1;
         }
         if (includedCount > 0) persistRouteHistory(nextHistory);
+        try {
+            root.FMRActiveRouteOwnerEvents?.notify?.({
+                kind: "route",
+                action: "workbook-start"
+            });
+        } catch { /* keep committed local work */ }
     }
 
     function installBackupRestoreHook() {
@@ -1158,10 +1332,29 @@
     }
 
     function initialize() {
-        manualGigs = readGigs(localStorage, currentStopIds());
-        persistManualGigs(manualGigs);
+        const gate=root.FMRLocalWorkWriterGate;
+        const pending=gate?.readBoundary();
+        const localCompound=pending?.localOnly===true&&["compound-gig","compound-plan"].includes(pending.kind);
+        if(localCompound){
+            try{
+                if(gate.recoverLocalCompound(currentStopIds())){
+                    routeHistory=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
+                    routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+                }
+            }catch(error){
+                setManualWorkStatus(error?.message||"Interrupted local work needs review. Saved work is kept.");
+            }
+        }
+        const recovering=gate?.canWrite()===false;
+        manualGigs = recovering?readSyncGigs():readGigs(localStorage, currentStopIds());
+        if(!recovering&&!localCompound)persistManualGigs(manualGigs);
         manualWorkLibrary = readManualWork(localStorage);
-        captureGigProperties({ touch: false });
+        if(!recovering&&!localCompound)captureGigProperties({ touch: false });
+        const scheduled=root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled";
+        if(scheduled){
+            try{finishScheduledLocal(root.FMRLocalWorkWriterGate.readBoundary());}
+            catch(error){setManualWorkStatus(error?.message||"Interrupted scheduled work needs recovery. Saved work is kept.");}
+        }
         installBackupRestoreHook();
 
         document
@@ -1217,7 +1410,9 @@
         renderManualGigsList();
         renderManualWorkList();
         renderHomeDueSummary();
-        if (manualWorkLibrary.properties.length > 0) {
+        if(root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled"){
+            setManualWorkStatus("Scheduled work recovery is kept on this device. Finish route synchronization before another scheduled addition or library sync.");
+        }else if (manualWorkLibrary.properties.length > 0) {
             setManualWorkStatus(
                 `${manualWorkLibrary.properties.filter((property) => !property.archived).length} active manual propert${manualWorkLibrary.properties.filter((property) => !property.archived).length === 1 ? "y" : "ies"} saved on this device. Sync Library verifies the permanent Drive copy.`,
             );
@@ -1281,7 +1476,43 @@
         return ids.size;
     }
 
+    // Exact local owner adapter for the inactive synchronization journal.
+    // No property/template capture or route membership side effects here.
+    function readSyncGigs() {
+        const raw=localStorage.getItem(gigContract.GIGS_STORAGE_KEY);
+        const rows=raw===null?[]:JSON.parse(raw);
+        if(!Array.isArray(rows)||JSON.stringify(gigContract.normalizeGigList(rows))!==JSON.stringify(rows))
+            throw Error("Invalid saved gig records; keep local work.");
+        return rows;
+    }
+    function canProjectSyncGigs() {
+        return !gigMutationBusy&&editingGigId===null&&editingSchedulePropertyId===null&&!manualWorkSyncPromise;
+    }
+    function applySyncGigs(expected,next) {
+        const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        if(!canProjectSyncGigs()||!equal(readSyncGigs(),expected)||
+            !equal(gigContract.normalizeGigList(next,{validStopIds:currentStopIds()}),next))
+            throw Error("Saved gigs changed or need review.");
+        manualGigs=writeGigs(localStorage,next);
+        if(!equal(readSyncGigs(),next))throw Error("Gig projection unconfirmed.");
+        renderManualGigsList();renderHomeDueSummary();
+    }
+
+    function applySyncScheduledLibrary(before,after){
+        const gate=root.FMRLocalWorkWriterGate;
+        const b=gate?.readBoundary();
+        if(!canProjectSyncGigs()||b?.kind!=="compound-scheduled"||
+            b.libraryBefore!==before||b.libraryAfter!==after||
+            localStorage.getItem(manualWorkContract.MANUAL_WORK_STORAGE_KEY)!==before)
+            throw Error("Scheduled library changed or needs review.");
+        persistManualWork(manualWorkContract.parseManualWorkRecord(after));
+        if(localStorage.getItem(manualWorkContract.MANUAL_WORK_STORAGE_KEY)!==after)
+            throw Error("Scheduled library recovery unconfirmed.");
+        renderManualWorkList();renderHomeDueSummary();
+    }
+
     root.FMRManualGigs = Object.freeze({
+        readSyncGigs,canProjectSyncGigs,applySyncGigs,verifyScheduledLocal,applySyncScheduledLibrary,
         verifyAddressDeletionGigs,
         verifyIncomingAddressDeletionGigs,
         removeReviewedAddressGigs,

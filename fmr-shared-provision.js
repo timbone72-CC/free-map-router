@@ -220,4 +220,4 @@ async function main(args=process.argv.slice(2),env=process.env,io=console) {
     catch { io.error("Private shared provisioning not confirmed. Inspect before retrying."); return 1; }
 }
 if (require.main === module) void main().then(code=>{process.exitCode=code;});
-module.exports = {run,main,validateLibraryMigration};
+module.exports = {run,main,validateLibraryMigration,ownerOnly};

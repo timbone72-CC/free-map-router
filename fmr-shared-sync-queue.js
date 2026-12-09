@@ -102,11 +102,14 @@
     function createIndexedDBStore(indexedDB) {
         if (typeof indexedDB?.open !== "function") throw fail("SYNC_STORAGE_UNAVAILABLE");
         let opening;
+        const storageFailure=e=>fail(e?.name==="QuotaExceededError"?"SYNC_STORAGE_QUOTA":"SYNC_STORAGE_UNAVAILABLE");
         function open() {
             if (!opening) opening = new Promise((resolve,reject)=>{
-                const req=indexedDB.open(DB,1);
+                let req;
+                try{req=indexedDB.open(DB,1);}catch(e){reject(storageFailure(e));return;}
                 req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);};
-                req.onerror=req.onblocked=()=>reject(fail("SYNC_STORAGE_UNAVAILABLE"));
+                req.onerror=()=>reject(storageFailure(req.error));
+                req.onblocked=()=>reject(fail("SYNC_STORAGE_UNAVAILABLE"));
                 req.onsuccess=()=>{const db=req.result; db.onversionchange=()=>{db.close();opening=null;}; resolve(db);};
             }).catch(e=>{opening=null;throw e;});
             return opening;
@@ -117,12 +120,27 @@
                 try {
                     const tx=db.transaction(STORE,mode), req=action(tx.objectStore(STORE));
                     tx.oncomplete=()=>resolve(req.result);
-                    tx.onerror=tx.onabort=()=>reject(fail("SYNC_STORAGE_UNAVAILABLE"));
-                } catch {reject(fail("SYNC_STORAGE_UNAVAILABLE"));}
+                    tx.onerror=event=>reject(storageFailure(event?.target?.error??tx.error));
+                    tx.onabort=()=>reject(storageFailure(tx.error));
+                } catch(e) {reject(storageFailure(e));}
             });
         }
         return Object.freeze({read:async key=>(await run("readonly",s=>s.get(key)))??null,
-            replace:(key,value)=>run("readwrite",s=>s.put(value,key))});
+            replace:(key,value)=>run("readwrite",s=>s.put(value,key)),
+            replacePair:(firstKey,firstValue,secondKey,secondValue)=>{
+                if(firstKey===secondKey)
+                    throw fail("SYNC_STORAGE_INVALID");
+
+                return run("readwrite",s=>{
+                    try{
+                        s.put(firstValue,firstKey);
+                        return s.put(secondValue,secondKey);
+                    }catch(error){
+                        s.transaction.abort();
+                        throw error;
+                    }
+                });
+            }});
     }
     function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,applyResolution=null,beforeDispatch=()=>true,onState=()=>{}}={}) {
         const key=scopeKey(scope), lockName="fnr-shared-sync:"+key;

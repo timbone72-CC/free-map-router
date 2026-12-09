@@ -148,3 +148,24 @@ test("browser business transport retains fixed operation names and current sessi
     await assert.rejects(f.api.businessOperation("foreign"), { code: "MANAGEMENT_DENIED" });
     assert.equal(f.calls.length, 3);
 });
+
+test("active route transport uses existing credential, session and CSRF without alternate login",async()=>{
+    const f=fixture({handler:path=>path.startsWith("business/active-route")?{ok:true}:null});
+    await f.api.status();
+    for(const [name,path,method,body] of [
+        ["readActiveRoute","active-route","GET",undefined],
+        ["prepareActiveRoute","active-route/intent","POST",{operation:{id:"fixture"},base:{revision:1}}],
+        ["saveActiveRoute","active-route","POST",{operation:{id:"fixture"},proof:{}}],
+        ["retireActiveRoute","active-route/retire","POST",{}]
+    ]){
+        await f.api.businessOperation(name,body);
+        const c=f.calls.at(-1);
+        assert.equal(c.path,"business/"+path);assert.equal(c.options.method,method);
+        assert.deepEqual(c.body,body);
+        assert.equal(c.options.headers["x-fmr-device-secret"],secret);
+        if(method==="POST")assert.equal(c.options.headers["x-fmr-csrf"],"d".repeat(64));
+        assert.equal(c.options.cache,"no-store");
+    }
+    await assert.rejects(f.api.businessOperation("reconcileActiveRoute",{}),{code:"MANAGEMENT_DENIED"});
+    assert.equal(f.calls.length,5);
+});

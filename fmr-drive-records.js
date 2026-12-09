@@ -553,6 +553,23 @@ function createSharedSyncTransport({ fetchImpl, folderId, fileId, existingFileId
     });
 }
 
+// Separate, pinned candidate active-route resource. Never use the rolling
+// backup or permanent record as an automatic route synchronization target.
+function createActiveRouteTransport({ fetchImpl, folderId, fileId, sharedFileId, existingFileIds, parse, maxBytes } = {}) {
+    const all = Array.isArray(existingFileIds) ? [...existingFileIds, sharedFileId, fileId] : [];
+    if (typeof parse !== "function" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > MAX_BYTES ||
+        typeof folderId !== "string" || !ID.test(folderId) || folderId === WORKBOOK_FOLDER_ID ||
+        all.length !== 8 || new Set(all).size !== 8 || all.some(id =>
+            typeof id !== "string" || !ID.test(id) || id === folderId || id === WORKBOOK_FOLDER_ID))
+        throw Error("Distinct isolated route and seven existing resource pins required.");
+    const transport = createTransport({ fetchImpl, folderId, fileIds: { activeRoute: fileId },
+        types: Object.freeze({ activeRoute: Object.freeze({ name: "Field Route Navigator Active Route.json", parse, maxBytes }) }) });
+    return Object.freeze({
+        read: token => transport.read("activeRoute", token),
+        update: (token, file, contents) => transport.update("activeRoute", token, file, contents),
+    });
+}
+
 // Candidate inbox uses the verified folder/file transport and owner token.
 function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId, evidence=false } = {}) {
     if (folderId === WORKBOOK_FOLDER_ID || !folderId) throw Error("Isolated candidate folder required.");
@@ -564,4 +581,4 @@ function createIsolatedWorkbookInboxReader({ fetchImpl, folderId, fileId, eviden
     };
 }
 
-module.exports = { validWorkbookFence, createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };
+module.exports = { readText, createActiveRouteTransport, validWorkbookFence, createSharedSyncTransport, createIsolatedWorkbookInboxReader, createRollingBackupTransport, createGovernedHandoffWriter, validateHandoff, createGovernedDriveReader, createGovernedDriveWriter, createFirestoreDriveSaveStore, DriveRecordError, MAX_BYTES, MAX_PAGES };

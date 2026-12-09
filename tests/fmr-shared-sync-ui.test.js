@@ -59,14 +59,54 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.8":file==="fmr-shared-sync-queue.js"?"?v=1.0.8":"?v=1.0.13");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.9-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.10":"?v=1.0.16");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.29","manual-gigs.js?v=2.1.16"]){
+    for(const ref of ["app.js?v=3.36.29-rs2","route-history.js?v=7.2.3-rs3","google-route-browser.js?v=1.13.3-rs2","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
+    const modules=[
+        "fmr-route-work-sync.js",
+        "fmr-independent-gig-sync.js",
+        "fmr-gig-membership.js",
+        "fmr-device-route-sync.js",
+        "fmr-route-timing-sync.js",
+        "fmr-portable-route-state.js",
+        "fmr-local-work-writer-gate.js",
+        "fmr-local-work-projection.js",
+        "fmr-unified-work-runtime.js",
+        "fmr-active-route-runtime.js"
+    ];
+
+    const manifest=JSON.parse(
+        /^const FMR_OFFLINE_MANIFEST = (.+);$/m.exec(worker)[1]
+    );
+
+    let previous=-1;
+    for(const file of modules){
+        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.3":file==="fmr-local-work-writer-gate.js"?"?v=1.0.4":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
+        const tag='data-fmr-src="'+ref+
+            '" data-fmr-active-route="true"';
+        const position=html.indexOf(tag);
+
+        assert.ok(position>previous,file);
+        previous=position;
+
+        const source=await get("/"+ref);
+        const entry=manifest.entries.find(e=>e.path==="/"+ref);
+
+        assert.ok(entry,file);
+        assert.equal(entry.digest,
+            require("node:crypto").createHash("sha256")
+                .update(source).digest("hex"));
+    }
+
+    assert.ok(previous<html.indexOf(
+        '<script src="fmr-startup.js?v=1.3.2">'
+    ));
+
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
     assert.equal(await serveWorkspaceRoutingAsset({url:"/fmr-shared-consolidation.js",method:"GET",headers:{host:new URL(ORIGINS.candidate).host}},forbidden,ORIGINS.candidate,key),false);
 });
@@ -180,4 +220,84 @@ test("confirmed plan clear does not reuse the pre-clear running full sync",async
     await Promise.all([first,clearing]);
     assert.equal(passes,2);
     assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
+});
+
+test("opt-in route recovery requires exact review and explicit confirmation",async()=>{
+    const f=fixture({initial:true});
+    const container=f.root.document.createElement("div");
+    const calls=[];
+    let confirm=false;
+    f.root.confirm=()=>confirm;
+    const history={activePlan:null,pending:null};
+    const projection={target:{history,base:{revision:7}},differences:[]};
+    const reviewed={current:{history,gigs:[],planning:[]},projection};
+    const runtime={
+        inspectOperator:async()=>{calls.push("inspect");return reviewed;},
+        apply:async r=>{assert.equal(r,projection);calls.push("apply");},
+        inspectConflict:async()=>({local:reviewed.current,projection}),
+        acceptRemote:async()=>calls.push("conflict"),
+        inspectSuperseded:async()=>({current:reviewed.current,target:projection.target,proposed:reviewed.current}),
+        acceptSuperseded:async()=>calls.push("superseded"),
+        recover:async()=>calls.push("recover"),
+        resumeOutbound:async()=>calls.push("retry")
+    };
+    const controls=ui.mountRouteRecovery(f.root,container,runtime,async()=>{
+        calls.push("recover");return {kind:"incoming",applied:true,state:{joined:true}};
+    });
+    const section=container.children[0];
+    const find=(parent,label)=>parent.children.find(e=>e.textContent===label);
+    const review=find(section,"Review shared route");
+    const details=section.children.at(-1);
+    assert.deepEqual(calls,[]);
+    await review.events.click();
+    const approve=find(details,"Apply reviewed shared work");
+    await approve.events.click();
+    assert.deepEqual(calls,["inspect"]);
+    confirm=true;
+    await approve.events.click();
+    assert.deepEqual(calls,["inspect","apply"]);
+    await approve.events.click();
+    assert.deepEqual(calls,["inspect","apply"]);
+    await find(section,"Review conflict").events.click();
+    await find(details,"Apply reviewed shared work").events.click();
+    await find(section,"Review newer recovery target").events.click();
+    await find(details,"Apply reviewed shared work").events.click();
+    await find(section,"Resume interrupted recovery").events.click();
+    await find(section,"Retry pending save").events.click();
+    assert.deepEqual(calls,["inspect","apply","conflict","superseded","recover","retry"]);
+    controls.dispose();
+    await review.events.click();
+    assert.equal(calls.length,6);
+});
+
+test("manual recovery reports local outcome and protects review controls while busy",async()=>{
+    const f=fixture({initial:true}),container=f.root.document.createElement("div");
+    let state={joined:true,boundary:"compound-gig"},finish,started=0;
+    const history={activePlan:null,pending:null};
+    const runtime={localReviewStatus:async()=>state,
+        inspectOperator:async()=>({current:{history},projection:{target:{history,base:{revision:1}},differences:[]}}),
+        apply:async()=>{},resumeOutbound:async()=>assert.fail("must not drain")};
+    const controls=ui.mountRouteRecovery(f.root,container,runtime,async()=>{
+        started++;await new Promise(resolve=>{finish=resolve;});
+        state={joined:true,boundary:"local-only",pending:true};return {kind:"local",applied:false,state};
+    });
+    const section=container.children[0],find=(parent,label)=>parent.children.find(e=>e.textContent===label);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(section.children[2].textContent,/interrupted local/i);
+    await find(section,"Review shared route").events.click();
+    const detailButton=find(section.children.at(-1),"Apply reviewed shared work");
+    assert.equal(detailButton.disabled,false);
+    const recover=find(section,"Resume interrupted recovery"),first=recover.events.click();
+    assert.equal(recover.disabled,true);assert.equal(detailButton.disabled,true);
+    await recover.events.click();assert.equal(started,1);
+    controls.stateMessage({status:"paused",code:"SYNC_STORAGE_QUOTA"});
+    finish();await first;await new Promise(resolve=>setImmediate(resolve));
+    assert.match(section.children[1].textContent,/No shared save submitted/);
+    assert.match(section.children[2].textContent,/remains on this device only/);
+    assert.equal(recover.disabled,false);
+    assert.match(section.children[3].textContent,/capacity is exhausted/);
+    assert.match(section.children[3].textContent,/Do not clear site data/);
+    controls.stateMessage({status:"paused",code:"LOCAL_WORK_BUSY"});
+    assert.match(section.children[3].textContent,/Finish or cancel/);
+    controls.dispose();assert.equal(recover.disabled,true);
 });

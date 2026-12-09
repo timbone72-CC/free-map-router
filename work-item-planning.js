@@ -217,9 +217,13 @@
         return normalizePlanningList(raw ? safeParse(raw) : []);
     }
 
-    function writePlanningRecords(storage, records) {
+    function writePlanningRecords(storage, records, {ownerEvent=null}={}) {
         const normalized = normalizePlanningList(records);
-        storage?.setItem?.(PLANNING_STORAGE_KEY, JSON.stringify(normalized));
+        const serialized=JSON.stringify(normalized);
+        globalThis.FMRLocalWorkWriterGate?.assertWrite(storage,PLANNING_STORAGE_KEY,serialized);
+        if(ownerEvent)globalThis.FMRLocalWorkWriterGate?.prepareRowWrite(
+            storage,PLANNING_STORAGE_KEY,serialized,ownerEvent);
+        storage?.setItem?.(PLANNING_STORAGE_KEY,serialized);
         return normalized;
     }
 

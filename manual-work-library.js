@@ -416,7 +416,9 @@
 
     function writeManualWork(storage, library) {
         const normalized = normalizeLibrary(library);
-        storage.setItem(MANUAL_WORK_STORAGE_KEY, JSON.stringify(normalized));
+        const serialized=JSON.stringify(normalized);
+        globalThis.FMRLocalWorkWriterGate?.assertLibraryWrite?.(storage,MANUAL_WORK_STORAGE_KEY,serialized);
+        storage.setItem(MANUAL_WORK_STORAGE_KEY, serialized);
         return normalized;
     }
 
@@ -759,7 +761,7 @@
         return counts;
     }
 
-    function advanceTemplateDue(library, templateIdValue, today = new Date()) {
+    function advanceTemplateDue(library, templateIdValue, today = new Date(), {now=null}={}) {
         const normalized = normalizeLibrary(library);
         const id = text(templateIdValue);
         const current = normalized.templates.find(
@@ -817,7 +819,7 @@
         }
 
         const updatedAt = nowIso(
-            typeof today === "string" ? new Date() : today,
+            now ?? (typeof today === "string" ? new Date() : today),
         );
         const templates = normalized.templates.map((template) =>
             template.templateId === id

@@ -25,7 +25,12 @@ const fileId = v => typeof v === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(v) &&
 const action = name => ({ action: name });
 const shared = (categories, write) => categories.flatMap(category => [{ action: "shared.read", category },
     ...(write ? [{ action: "shared.write", category }] : [])]);
+const {WRITE_BODY_MAX}=require("./fmr-active-route-http.js");
 const specs = Object.freeze({
+    "GET active-route": { kind: "activeRouteRead", activeRoute: true },
+    "POST active-route/intent": { kind: "activeRouteIntent", maxBytes: WRITE_BODY_MAX, activeRoute: true },
+    "POST active-route": { kind: "activeRouteSave", maxBytes: WRITE_BODY_MAX, activeRoute: true },
+    "POST active-route/retire": { kind: "activeRouteRetire", maxBytes: 1024, activeRoute: true },
     "GET shared-sync": { kind: "sharedSyncRead", sharedSync: true },
     "POST shared-sync": { kind: "sharedSyncWrite", maxBytes: 128 * 1024, sharedSync: true },
     "GET app-entry": { kind: "appEntry", intents: [action("route.build"), ...shared(CATEGORIES, false)], ownerOnly: true },
@@ -46,7 +51,7 @@ function businessSpec(path, method) {
     const key = method + " " + path.slice("/workspace-auth/business/".length);
     return Object.hasOwn(specs, key) ? specs[key] : null;
 }
-function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null, sharedSync = null } = {}) {
+function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null, sharedSync = null, activeRoute = null } = {}) {
     if (typeof workspaceId !== "string" || typeof workspaceStore?.authorizeBusiness !== "function" ||
         !operations || typeof operations !== "object" || Object.keys(operations).some(k =>
             !Object.values(specs).some(s => s.kind === k) || typeof operations[k] !== "function"))
@@ -55,10 +60,22 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
         (!fileId(folderId) || !exact(pins, FILE_KINDS) || !FILE_KINDS.every(k => fileId(pins[k]) && pins[k] !== folderId) || new Set(Object.values(pins)).size !== FILE_KINDS.length ||
             typeof grant?.currentBinding !== "function" || typeof grant?.access !== "function")) throw Error("Business resource configuration incomplete.");
     if (sharedSync !== null && typeof sharedSync.handle !== "function") throw Error("Shared sync configuration incomplete.");
+    if (activeRoute !== null && (!sharedSync || typeof activeRoute.handle !== "function"))
+        throw Error("Active route requires the existing shared writer.");
     const fixedPins = pins ? Object.freeze({ ...pins }) : null;
     async function handle(path, method, { actor, credential, input, sessionExpiresAt, revalidateSession } = {}) {
         const spec = businessSpec(path, method);
         if (!spec) throw disabled();
+        if (spec.activeRoute) {
+            if (!activeRoute) throw disabled();
+            if (!exact(actor, ["environment","workspaceId","subject"]) || actor.environment !== "candidate" ||
+                actor.workspaceId !== workspaceId || typeof revalidateSession !== "function") throw deny();
+            try { return await activeRoute.handle(spec.kind,{actor,credential,input,sessionExpiresAt,revalidateSession}); }
+            catch (e) {
+                if (e instanceof DriveRecordError) throw fail(e.status,e.code,"Active route operation could not be confirmed. Keep local work.");
+                throw fail(503,"ROUTE_SYNC_UNCONFIRMED","Active route operation could not be confirmed. Keep local work.");
+            }
+        }
         if (spec.sharedSync) {
             if (!sharedSync) throw disabled();
             try { return await sharedSync.handle(method, { actor, credential, input, sessionExpiresAt, revalidateSession }); }
@@ -145,6 +162,10 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
     return Object.freeze({ handle });
 }
 function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers = {}, clock = Date.now, offlineSigner = null } = {}) {
+    // Deliberate activation hold: no environment value can enable the
+    // route writer before complete device and deletion lifecycle acceptance.
+    if ((env.FMR_WORKSPACE_ACTIVE_ROUTE_MODE ?? "disabled") !== "disabled")
+        throw Error("Active route integration is not approved for activation.");
     const mode = env.FMR_WORKSPACE_BUSINESS_MODE ?? "disabled";
     const syncMode = env.FMR_WORKSPACE_SHARED_SYNC_MODE ?? "disabled";
     if (!["disabled","owner-sync"].includes(syncMode)) throw Error("Unknown shared synchronization mode.");

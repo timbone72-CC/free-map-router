@@ -31,8 +31,8 @@
         return planningRecords;
     }
 
-    function persistPlanningRecords(records) {
-        planningRecords = writePlanningRecords(localStorage, records);
+    function persistPlanningRecords(records,ownerEvent=null) {
+        planningRecords = writePlanningRecords(localStorage, records,{ownerEvent});
         return planningRecords;
     }
 
@@ -108,7 +108,8 @@
                 },
                 { now: options.now },
             );
-            persistPlanningRecords([...planningRecords, created]);
+            persistPlanningRecords([...planningRecords, created],
+                {kind:"planning",action:"save",workItemKind:kind,workItemId,before:null,after:created});
             return copyRecord(
                 findPlanningRecord(planningRecords, kind, workItemId),
             );
@@ -122,18 +123,11 @@
             return copyRecord(existing);
         }
 
-        persistPlanningRecords(
-            applyPlanningEdit(
-                planningRecords,
-                kind,
-                workItemId,
-                patch,
-                {
-                    expectedRevision,
-                    now: options.now,
-                },
-            ),
-        );
+        const updated=applyPlanningEdit(planningRecords,kind,workItemId,patch,
+            {expectedRevision,now:options.now});
+        persistPlanningRecords(updated,{kind:"planning",action:"save",
+            workItemKind:kind,workItemId,before:existing,
+            after:findPlanningRecord(updated,kind,workItemId)});
         return copyRecord(
             findPlanningRecord(planningRecords, kind, workItemId),
         );
@@ -153,12 +147,33 @@
     }
 
     function initialize() {
-        refreshPlanningRecords();
-        persistPlanningRecords(planningRecords);
+        if(root.FMRLocalWorkWriterGate?.canWrite()===false){
+            planningRecords=readSyncPlanning();
+        }else{
+            refreshPlanningRecords();
+            persistPlanningRecords(planningRecords);
+        }
         installBackupRestoreHook();
     }
 
+    function readSyncPlanning() {
+        const raw=localStorage.getItem(planningContract.PLANNING_STORAGE_KEY);
+        const rows=raw===null?[]:JSON.parse(raw);
+        if(!Array.isArray(rows)||JSON.stringify(planningContract.normalizePlanningList(rows))!==JSON.stringify(rows))
+            throw Error("Invalid saved planning; keep local work.");
+        return rows;
+    }
+    function applySyncPlanning(expected,next) {
+        const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+        if(!equal(readSyncPlanning(),expected)||!Array.isArray(next)||
+            !equal(planningContract.normalizePlanningList(next),next))
+            throw stalePlanningError();
+        persistPlanningRecords(next);
+        if(!equal(readSyncPlanning(),next))throw Error("Planning projection unconfirmed.");
+    }
+
     root.FMRWorkItemPlanningRuntime = Object.freeze({
+        readSyncPlanning,applySyncPlanning,
         list() {
             refreshPlanningRecords();
             return planningRecords.map((record) => ({ ...record }));
@@ -170,7 +185,13 @@
             );
         },
         save(kind, workItemId, draft, options = {}) {
-            return saveWorkItem(kind, workItemId, draft, options);
+            refreshPlanningRecords();
+            const before=copyRecord(findPlanningRecord(planningRecords,kind,workItemId));
+            const result=saveWorkItem(kind, workItemId, draft, options);
+            try { if(JSON.stringify(before)!==JSON.stringify(result))
+                root.FMRActiveRouteOwnerEvents?.notify?.({kind:"planning",action:"save",workItemKind:kind,workItemId,before:before??null,after:result}); }
+            catch { /* keep local commit */ }
+            return result;
         },
         projectRoute(routeSnapshot, options = {}) {
             refreshPlanningRecords();

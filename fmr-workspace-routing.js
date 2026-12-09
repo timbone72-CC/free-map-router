@@ -7,13 +7,14 @@
     "use strict";
     const origin = "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app";
     const operation = (kind, payload) => {
-        const names = { sharedSync: payload === undefined ? "readSharedSync" : "saveSharedSync", corrections: payload === undefined ? "readCorrections" : "saveCorrections",
+        const names = { activeRouteRead: "readActiveRoute", activeRouteIntent: "prepareActiveRoute",
+            activeRouteSave: "saveActiveRoute", activeRouteRetire: "retireActiveRoute", sharedSync: payload === undefined ? "readSharedSync" : "saveSharedSync", corrections: payload === undefined ? "readCorrections" : "saveCorrections",
             manualWork: payload === undefined ? "readManualWork" : "saveManualWork",
             optimize: "optimize", workbookInbox: "inbox", routeOrder: "routeOrder", gigHandoff: "gigHandoff",
             backupRead: "readBackup", backupSave: "saveBackup", backupClear: "clearBackup" };
         if (!Object.hasOwn(names, kind) ||
-            (["optimize","routeOrder","gigHandoff","backupSave","backupClear"].includes(kind) && payload === undefined) ||
-            (["workbookInbox","backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown workspace operation.");
+            (["activeRouteIntent","activeRouteSave","activeRouteRetire","optimize","routeOrder","gigHandoff","backupSave","backupClear"].includes(kind) && payload === undefined) ||
+            (["activeRouteRead","workbookInbox","backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown workspace operation.");
         return names[kind];
     };
     const messages = {
