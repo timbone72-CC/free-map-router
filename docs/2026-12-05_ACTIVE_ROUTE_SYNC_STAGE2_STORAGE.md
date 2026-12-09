@@ -1563,3 +1563,55 @@ new storage key, service or permission. Activation remains false.
 Rollback by reviewed corrective draft commit preserving any pending
 recovery evidence. Remaining UI/busy/quota/startup and final acceptance
 gates remain open.
+
+## Startup, busy state, quota and recovery presentation — 2026-12-09 Central
+
+Level 3 inactive draft continuation from d08b8eea1fecde2376ae00b45823cf80bdf3fed0.
+Owner approved the consolidated corrections documented in PR #284
+comment 7562495843. Existing scope resynchronization, acceptance ledger,
+protected feature owners, field deferments, and explicit pre-merge
+approval remain in force. No new runtime owner or activation authority.
+
+The manual recovery control now uses the existing serialized owner-event
+path to distinguish an incoming projection journal from an exact local
+route/work-row/compound marker. Incoming recovery requires connectivity
+and retains exact target checks. Local recovery stages only the recorded
+transition through the existing capture guard; it does not drain the
+outbound queue or initiate an unrelated inbound refresh. A plain local-only
+fence does not authorize a publication; unresolved boundaries and unjoined
+devices remain blocked. Existing retry-pending-save control stays separate.
+
+The existing recovery UI disables both top-level and review-specific
+buttons during actions and invalidates removed review buttons. Action
+results, current recovery evidence and last lifecycle status are presented
+separately. Refresh current local review status after actions or lifecycle
+events, using a sequence guard to prevent stale async reads overriding a
+newer state. Do not infer successful recovery from an empty incoming
+journal. Browser quota errors, storage access errors and the existing
+recovery-record size cap are distinguished. The IndexedDB adapter and
+local marker retain their existing transaction/write-ahead rules;
+startup keeps its existing exclusive lock and conceals the app on storage
+failure. No automatic eviction, journal clearance, retry of ambiguous
+remote write, new storage key, or new timer. Update exact asset versions
+and existing offline manifests through their owning renderer.
+
+Focused verification: 44/44 initial affected tests passed; after refining
+status presentation, all 11 UI tests passed. The additional public-assets
+suite initially failed one old startup-version assertion; updated that
+exact expectation and all 7/7 passed. Across the five affected files,
+51 distinct tests passed on their final affected code, without rerunning
+unchanged suites. Includes fault-injected local marker quota before/after
+write, reopened marker, simulated IndexedDB quota/availability,
+exact recovery dispatch and queue isolation, busy and duplicate clicks,
+startup concealment and actual served offline shell. Changed JavaScript
+syntax and diff checks passed. Browser/device evidence remains simulated
+and exact-head full CI, independent preservation, actual device acceptance
+and Level 3 release approval remain outstanding. Some other app storage
+errors may still use their existing owner-specific messages; no general
+storage cleanup or cross-device transaction guarantee is claimed.
+
+No workbook producer or workbook/router handoff logic changed. Existing
+workbook preflight test and accepted field deferments retained; no live
+requests, writes, new permission, deployment or activation. Rollback via
+reviewed corrective commit on this draft, preserving unresolved journals
+and prior authorized queue state. Activation remains false.

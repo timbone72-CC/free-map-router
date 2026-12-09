@@ -35,8 +35,23 @@
             request:connection.request,isConnected:connection.isConnected,
             canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),local,onState});
     }
+    const storageCode=error=>error?.name==="QuotaExceededError"?"SYNC_STORAGE_QUOTA":
+        error?.name==="SecurityError"?"SYNC_STORAGE_UNAVAILABLE":error?.code;
+    function storageMessage(error){
+        const code=storageCode(error);
+        if(code==="SYNC_STORAGE_QUOTA")
+            return "Browser storage capacity is exhausted. Keep saved work and recovery evidence. Do not clear site data.";
+        if(code==="LOCAL_WRITER_BOUNDARY_LIMIT")
+            return "The recovery record exceeds its safe size limit. Keep saved work. Do not clear site data.";
+        if(code==="SYNC_STORAGE_UNAVAILABLE")
+            return "Browser storage could not be accessed. Do not clear site data. Retry when storage is available.";
+        if(["LOCAL_WORK_BUSY","LOCAL_WRITER_CAPTURE_PENDING","ROUTE_RUNTIME_NOT_READY"].includes(code))
+            return "Finish or cancel the current edit or save, then review again.";
+        return null;
+    }
     function describe(state,connected){
         if(state.paused||state.status==="paused"){
+            const message=storageMessage(state);if(message)return message;
             if(["SYNC_ROUTE_REVIEW","SYNC_PROTECTED_REFERENCE"].includes(state.code))
                 return "Sync waiting for route or work review. Saved work kept.";
             return "Sync needs review. Saved work kept.";
@@ -55,7 +70,7 @@
         for(const c of review.conflicts)addLine(doc,container,(c.address??c.type)+": "+c.reason);
         for(const d of review.differences)addLine(doc,container,(d.address??d.type)+" — "+d.field+": This device: "+format(d.local)+" | Shared: "+format(d.shared));
     }
-    function mountRouteRecovery(root,container,runtime){
+    function mountRouteRecovery(root,container,runtime,recoverInterrupted){
         const doc=root.document;
         const section=doc.createElement("section");
         const heading=doc.createElement("h4");
@@ -65,20 +80,49 @@
         status.setAttribute?.("role","status");
         status.textContent="Review shared work or retry an earlier confirmed action.";
         section.appendChild(status);
+        const lifecycleStatus=doc.createElement("p");
+        lifecycleStatus.setAttribute?.("role","status");
+        section.appendChild(lifecycleStatus);
+        const eventStatus=doc.createElement("p");
+        eventStatus.setAttribute?.("role","status");
+        section.appendChild(eventStatus);
         const details=doc.createElement("div");
-        const buttons=[];
-        let busy=false,disposed=false,sequence=0;
+        const buttons=[],detailButtons=[];
+        let busy=false,disposed=false,sequence=0,stateVersion=0;
+        const setDisabled=value=>[...buttons,...detailButtons].forEach(b=>b.disabled=value);
+        const interrupted=s=>s.recovery||["route-slot","work-row","compound-gig","compound-plan","compound-scheduled"].includes(s.boundary);
+        function showReviewState(s){
+            lifecycleStatus.textContent=s.recovery?"Interrupted incoming recovery needs review. Saved work is protected.":
+                interrupted(s)?"An interrupted local work save is being kept for exact recovery.":
+                s.boundary==="local-only"?"This work remains on this device only. Review before publishing.":
+                !s.joined?"Review shared work before joining route synchronization.":
+                s.localChanged?"Local route or gig changes are not acknowledged. Review before applying shared work.":
+                s.pending?"An earlier shared save is pending. Retry when connected.":"No unresolved route recovery was found.";
+        }
+        function refreshReviewState(){
+            if(typeof runtime.localReviewStatus!=="function"||disposed)return;
+            const version=++stateVersion;
+            void runtime.localReviewStatus().then(s=>{
+                if(!disposed&&!busy&&version===stateVersion)showReviewState(s);
+            }).catch(e=>{
+                if(!disposed&&!busy&&version===stateVersion)lifecycleStatus.textContent=storageMessage(e)||
+                    "Synchronization state could not be verified. Saved work is kept.";
+            });
+        }
 
         function addButton(parent,label,fn){
             const b=doc.createElement("button");
             b.type="button";b.className="btn btnSmall";
             b.textContent=label;
+            b.disabled=busy||disposed;
             b.addEventListener("click",fn);
             parent.appendChild(b);
+            if(parent===details)detailButtons.push(b);
             return b;
         }
         function stateMessage(event){
-            if(disposed||busy)return;
+            if(disposed)return;
+            stateVersion++;
             const message={
                 synced:"Route and gig save verified.",
                 offline:"Offline — changes remain on this device.",
@@ -87,23 +131,26 @@
                 paused:"Route and gig synchronization paused.",
                 unchanged:"No shared change was needed."
             }[event?.status];
-            if(message)status.textContent=message+
-                (event?.code?" ("+event.code+")":"");
+            if(message)eventStatus.textContent="Last synchronization: "+(storageMessage(event)||message+
+                (event?.code?" ("+event.code+")":""));
+            if(!busy)refreshReviewState();
         }
         async function run(action){
             if(busy||disposed)return;
-            busy=true;buttons.forEach(b=>b.disabled=true);
+            busy=true;stateVersion++;setDisabled(true);
             status.textContent="Checking saved work…";
             try{await action();}
             catch(e){
-                status.textContent="Not confirmed. Saved work and recovery evidence kept. "+
-                    (typeof e?.code==="string"?"("+e.code+")":"Review again when ready.");
+                status.textContent=storageMessage(e)||("Not confirmed. Saved work and recovery evidence kept. "+
+                    (typeof e?.code==="string"?"("+e.code+")":"Review again when ready."));
             }finally{
-                busy=false;buttons.forEach(b=>b.disabled=disposed);
+                busy=false;setDisabled(disposed);
+                refreshReviewState();
             }
         }
         function invalidate(){
             sequence++;
+            detailButtons.forEach(b=>b.disabled=true);detailButtons.length=0;
             details.replaceChildren();
         }
         function show(label,value){
@@ -250,12 +297,23 @@
         }
         for(const [label,method,message] of [
             ["Retry pending save","resumeOutbound","Retry the exact previously staged saves in order? No unstaged work will be submitted."],
-            ["Resume interrupted recovery","recover","Resume the previously reviewed recovery? The saved target must still be current."]
+            ["Resume interrupted recovery","recoverInterrupted","Resume the exact recorded local save or reviewed incoming recovery? No unrelated queued save will be submitted."]
         ]){
             buttons.push(addButton(section,label,()=>run(async()=>{
                 invalidate();
                 if(!root.confirm(message)){
                     status.textContent="Cancelled. Saved work unchanged.";
+                    return;
+                }
+                if(method==="recoverInterrupted"){
+                    if(typeof recoverInterrupted!=="function")throw Object.assign(Error("Recovery unavailable"),{code:"ROUTE_RUNTIME_NOT_READY"});
+                    const {kind,applied,state}=await recoverInterrupted();
+                    if(disposed)return;
+                    showReviewState(state);
+                    status.textContent=interrupted(state)?"Recovery remains pending. Saved work is kept.":
+                        kind==="local"?"Recorded local save reconciled. No shared save submitted.":
+                        kind==="incoming"&&applied?"Reviewed incoming recovery applied.":
+                        "No interrupted recovery was applied.";
                     return;
                 }
                 const result=await runtime[method]();
@@ -269,21 +327,9 @@
         }
         section.appendChild(details);
         container.appendChild(section);
-        if(typeof runtime.localReviewStatus==="function"){
-            void runtime.localReviewStatus().then(s=>{
-                if(disposed||busy||sequence!==0)return;
-                if(s.recovery)status.textContent="Interrupted recovery needs review. Saved work is protected.";
-                else if(!s.joined)status.textContent="Review shared work before joining route synchronization.";
-                else if(s.boundary==="local-only")status.textContent="This route was kept on this device only. Review before publishing any later route changes.";
-                else if(["route-slot","work-row","compound-gig","compound-plan","compound-scheduled"].includes(s.boundary))status.textContent="An interrupted work save is being kept for exact recovery.";
-                else if(s.localChanged)status.textContent="Local route or gig changes are not acknowledged. Review before applying shared work.";
-                else if(s.pending)status.textContent="An earlier shared save is pending. Retry when connected.";
-            }).catch(()=>{
-                if(!disposed&&!busy&&sequence===0)status.textContent="Synchronization state could not be verified. Saved work is kept.";
-            });
-        }
+        refreshReviewState();
         return Object.freeze({stateMessage,dispose(){
-            disposed=true;invalidate();buttons.forEach(b=>b.disabled=true);
+            disposed=true;invalidate();setDisabled(true);
         }});
     }
     async function mount(root,{blocked,opened}={}){
@@ -310,7 +356,7 @@
                     recoveryControls?.stateMessage(event));
 
             if(activeRoute)
-                recoveryControls=mountRouteRecovery(root,panel,activeRoute.runtime);
+                recoveryControls=mountRouteRecovery(root,panel,activeRoute.runtime,activeRoute.recoverInterrupted);
 
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
@@ -421,7 +467,10 @@
                             if(routeResult?.projected)
                                 root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
                         }
-                    }catch{state={status:"paused",code:"SYNC_UNCONFIRMED",count:0};}
+                    }catch(error){
+                        const code=storageCode(error);
+                        state={status:"paused",code:["SYNC_STORAGE_QUOTA","SYNC_STORAGE_UNAVAILABLE"].includes(code)?code:"SYNC_UNCONFIRMED",count:0};
+                    }
                     finally{sync.disabled=false;display();}
                     return state;
                 })().finally(()=>{running=null;runningPeriodic=false;});

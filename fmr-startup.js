@@ -366,7 +366,13 @@
                     });
                 },
                 unavailable: blocked,
-                failed() { blocked("Startup or recovery could not finish. Saved data was not cleared. Retry; if the problem remains, keep the original recovery file and contact the administrator."); },
+                failed(error) {
+                    if(error?.name==="QuotaExceededError"||error?.code==="SYNC_STORAGE_QUOTA")
+                        blocked("Browser storage capacity is exhausted. Saved data was not cleared. Do not clear site data. Keep your recovery file and contact the administrator if retry fails.");
+                    else if(error?.name==="SecurityError"||error?.code==="SYNC_STORAGE_UNAVAILABLE")
+                        blocked("Browser storage is unavailable. Do not clear it. Retry when storage is available.");
+                    else blocked("Startup or recovery could not finish. Saved data was not cleared. Retry; if the problem remains, keep the original recovery file and contact the administrator.");
+                },
             });
         } catch {
             blocked("Browser storage is unavailable. Do not clear it. Retry after allowing browser storage.");

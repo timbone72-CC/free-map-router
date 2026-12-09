@@ -144,3 +144,21 @@ test("30-second same-page refresh is bounded, single-flight, visible and connect
     connected=true;tick();await settle();assert.equal(checks,3);
     stop();assert.equal(cleared,1);tick();await settle();assert.equal(checks,3);
 });
+
+test("IndexedDB distinguishes quota from unavailable transactions",async()=>{
+    const {createIndexedDBStore}=require("../fmr-shared-sync-queue.js");
+    let errorName="QuotaExceededError",value="old";
+    const db={transaction(){
+        const tx={error:null,objectStore(){return {put(next){
+            queueMicrotask(()=>{if(errorName){tx.error={name:errorName};tx.onabort();}
+                else{value=next;tx.oncomplete();}});return {result:next};}}}};
+        return tx;
+    }};
+    const indexedDB={open(){const req={result:db};queueMicrotask(()=>req.onsuccess());return req;}};
+    const store=createIndexedDBStore(indexedDB);
+    await assert.rejects(store.replace("key","new"),{code:"SYNC_STORAGE_QUOTA"});
+    assert.equal(value,"old");errorName="InvalidStateError";
+    await assert.rejects(store.replace("key","new"),{code:"SYNC_STORAGE_UNAVAILABLE"});
+    assert.equal(value,"old");errorName=null;
+    await store.replace("key","new");assert.equal(value,"new");
+});

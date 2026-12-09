@@ -201,7 +201,10 @@
             check(boundaryKey&&owns()&&started,"LOCAL_WRITER_NOT_OWNER");
             const raw=JSON.stringify(b);
             check(new TextEncoder().encode(raw).length<=3*1024*1024,"LOCAL_WRITER_BOUNDARY_LIMIT");
-            storage.setItem(boundaryKey,raw);
+            try{storage.setItem(boundaryKey,raw);}
+            catch(e){throw Object.assign(Error("Recovery evidence could not be saved."),{
+                code:e?.name==="QuotaExceededError"?"SYNC_STORAGE_QUOTA":"SYNC_STORAGE_UNAVAILABLE"
+            });}
             check(storage.getItem(boundaryKey)===raw,"LOCAL_WRITER_BOUNDARY_INVALID");
         }
         function markLocalOnly(){

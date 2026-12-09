@@ -374,3 +374,52 @@ test("configured Google order and schedule commit one exact route-owner write",(
     assert.deepEqual(saved.pending,history.pending);
     assert.equal(markers[0].v,storage.getItem(routes.STORAGE_KEY));
 });
+
+test("manual recovery selects exact recorded evidence without draining earlier queue",async()=>{
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    let state={joined:true},online=true,ready=true,capturing=false;
+    const calls=[];
+    const events=createOwnerEvents({
+        runtime:{captureRoute:async()=>assert.fail("unrecorded capture"),
+            resumeOutbound:async()=>assert.fail("unrelated queue drain"),
+            receiveNewer:async()=>assert.fail("unrelated read"),
+            localReviewStatus:async()=>state,
+            recover:async()=>{calls.push("incoming");state={joined:true,pending:true};return {applied:true};},
+            recoverRouteWrite:async()=>{assert.ok(capturing);calls.push("route");state={joined:true,pending:true};},
+            recoverWorkWrite:async()=>{assert.ok(capturing);calls.push("work");state={joined:true,boundary:"local-only",pending:true};}},
+        canRun:()=>ready,isConnected:()=>online,isRoutePlanning:()=>true,
+        writerGate:{beginCapture(){assert.equal(capturing,false);capturing=true;return()=>{capturing=false;};}}
+    });
+    assert.equal((await events.recoverInterrupted()).kind,"none");
+    state={joined:true,boundary:"local-only",pending:true};
+    assert.equal((await events.recoverInterrupted()).state.boundary,"local-only");
+    state={joined:true,boundary:"route-slot",pending:true};online=false;
+    assert.deepEqual(await events.recoverInterrupted(),{kind:"local",applied:false,state:{joined:true,pending:true}});
+    state={joined:true,boundary:"compound-scheduled"};
+    assert.equal((await events.recoverInterrupted()).state.boundary,"local-only");
+    assert.equal(capturing,false);
+    state={recovery:true};
+    await assert.rejects(events.recoverInterrupted(),{code:"ROUTE_DEVICE_OFFLINE"});
+    online=true;ready=false;
+    await assert.rejects(events.recoverInterrupted(),{code:"LOCAL_WORK_BUSY"});
+    ready=true;assert.equal((await events.recoverInterrupted()).applied,true);
+    assert.deepEqual(calls,["route","work","incoming"]);
+    events.dispose();await assert.rejects(events.recoverInterrupted(),{code:"LOCAL_WORK_BUSY"});
+});
+test("quota before local marker preserves data; after marker preserves exact evidence",async()=>{
+    const {createWriterGate}=require("../fmr-local-work-writer-gate.js");
+    const values=new Map([["fmr_route_history_v1","before"]]);let full=true;
+    const storage={getItem:k=>values.get(k)??null,setItem(k,v){
+        if(full)throw Object.assign(Error("full"),{name:"QuotaExceededError"});
+        values.set(k,v);},removeItem:k=>values.delete(k)};
+    const make=()=>createWriterGate({storage,ownsStorage:()=>true,readPending:async()=>false,boundaryKey:"marker"});
+    const gate=make();await gate.start();
+    assert.throws(()=>gate.prepareRouteWrite(storage,"fmr_route_history_v1","after"),{code:"SYNC_STORAGE_QUOTA"});
+    assert.equal(values.get("fmr_route_history_v1"),"before");assert.equal(gate.readBoundary(),null);
+    full=false;gate.prepareRouteWrite(storage,"fmr_route_history_v1","after");
+    const boundary=gate.readBoundary();full=true;
+    assert.throws(()=>storage.setItem("fmr_route_history_v1","after"),{name:"QuotaExceededError"});
+    const reopened=make();await reopened.start();
+    assert.deepEqual(reopened.readBoundary(),boundary);
+    assert.equal(reopened.boundaryState(boundary),"prepared");assert.equal(reopened.canWrite(),false);
+});

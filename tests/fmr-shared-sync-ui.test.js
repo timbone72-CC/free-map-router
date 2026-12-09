@@ -59,7 +59,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.8-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.9":"?v=1.0.15");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.9-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.10":"?v=1.0.15");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
@@ -86,7 +86,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.3":file==="fmr-local-work-writer-gate.js"?"?v=1.0.2":["fmr-active-route-runtime.js","fmr-independent-gig-sync.js"].includes(file)?"?v=1.0.1":"?v=1.0.0");
+        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.3":file==="fmr-local-work-writer-gate.js"?"?v=1.0.3":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);
@@ -104,7 +104,7 @@ test("new synchronization modules are served and included in the actual offline 
     }
 
     assert.ok(previous<html.indexOf(
-        '<script src="fmr-startup.js?v=1.3.1">'
+        '<script src="fmr-startup.js?v=1.3.2">'
     ));
 
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
@@ -241,7 +241,9 @@ test("opt-in route recovery requires exact review and explicit confirmation",asy
         recover:async()=>calls.push("recover"),
         resumeOutbound:async()=>calls.push("retry")
     };
-    const controls=ui.mountRouteRecovery(f.root,container,runtime);
+    const controls=ui.mountRouteRecovery(f.root,container,runtime,async()=>{
+        calls.push("recover");return {kind:"incoming",applied:true,state:{joined:true}};
+    });
     const section=container.children[0];
     const find=(parent,label)=>parent.children.find(e=>e.textContent===label);
     const review=find(section,"Review shared route");
@@ -266,4 +268,36 @@ test("opt-in route recovery requires exact review and explicit confirmation",asy
     controls.dispose();
     await review.events.click();
     assert.equal(calls.length,6);
+});
+
+test("manual recovery reports local outcome and protects review controls while busy",async()=>{
+    const f=fixture({initial:true}),container=f.root.document.createElement("div");
+    let state={joined:true,boundary:"compound-gig"},finish,started=0;
+    const history={activePlan:null,pending:null};
+    const runtime={localReviewStatus:async()=>state,
+        inspectOperator:async()=>({current:{history},projection:{target:{history,base:{revision:1}},differences:[]}}),
+        apply:async()=>{},resumeOutbound:async()=>assert.fail("must not drain")};
+    const controls=ui.mountRouteRecovery(f.root,container,runtime,async()=>{
+        started++;await new Promise(resolve=>{finish=resolve;});
+        state={joined:true,boundary:"local-only",pending:true};return {kind:"local",applied:false,state};
+    });
+    const section=container.children[0],find=(parent,label)=>parent.children.find(e=>e.textContent===label);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(section.children[2].textContent,/interrupted local/i);
+    await find(section,"Review shared route").events.click();
+    const detailButton=find(section.children.at(-1),"Apply reviewed shared work");
+    assert.equal(detailButton.disabled,false);
+    const recover=find(section,"Resume interrupted recovery"),first=recover.events.click();
+    assert.equal(recover.disabled,true);assert.equal(detailButton.disabled,true);
+    await recover.events.click();assert.equal(started,1);
+    controls.stateMessage({status:"paused",code:"SYNC_STORAGE_QUOTA"});
+    finish();await first;await new Promise(resolve=>setImmediate(resolve));
+    assert.match(section.children[1].textContent,/No shared save submitted/);
+    assert.match(section.children[2].textContent,/remains on this device only/);
+    assert.equal(recover.disabled,false);
+    assert.match(section.children[3].textContent,/capacity is exhausted/);
+    assert.match(section.children[3].textContent,/Do not clear site data/);
+    controls.stateMessage({status:"paused",code:"LOCAL_WORK_BUSY"});
+    assert.match(section.children[3].textContent,/Finish or cancel/);
+    controls.dispose();assert.equal(recover.disabled,true);
 });

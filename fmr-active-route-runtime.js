@@ -6,6 +6,10 @@
     "use strict";
     const clone=v=>JSON.parse(JSON.stringify(v));
     const fail=code=>Object.assign(Error(code),{code});
+    const errorCode=e=>e?.name==="QuotaExceededError"?"SYNC_STORAGE_QUOTA":
+        e?.name==="SecurityError"?"SYNC_STORAGE_UNAVAILABLE":
+        typeof e?.code==="string"?e.code:"ROUTE_RUNTIME_UNCONFIRMED";
+    const localBoundary=kind=>["route-slot","work-row","compound-gig","compound-plan","compound-scheduled"].includes(kind);
     const same=(a,b)=>a&&b&&["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
     function createTransport(connection,scope){
         if(typeof connection?.request!=="function"||typeof connection?.sharedScope!=="function"||
@@ -44,7 +48,7 @@
             const next=tail.catch(()=>{}).then(async()=>{
                 if(!allowed())return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                 try{return emit(await fn());}
-                catch(e){return emit({status:"paused",code:e?.code??"ROUTE_RUNTIME_UNCONFIRMED"});}
+                catch(e){return emit({status:"paused",code:errorCode(e)});}
             });
             tail=next;return next;
         };
@@ -164,7 +168,7 @@
                     const result=await runtime.resumeOutbound();
                     return emit(result.localChanged?{status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"}:
                         {status:result.pending?"queued":"synced",...result});
-                }catch(error){return emit({status:"paused",code:error?.code??"ROUTE_RUNTIME_UNCONFIRMED"});}
+                }catch(error){return emit({status:"paused",code:errorCode(error)});}
                 finally{release();}
             });
             return tail;
@@ -203,14 +207,41 @@
                     }
                     return emit(await runtime.receiveNewer());
                 }catch(e){
-                    return emit({status:"paused",code:e?.code??"ROUTE_RUNTIME_UNCONFIRMED"});
+                    return emit({status:"paused",code:errorCode(e)});
                 }
             });
             tail=next;
             refreshPending=next.finally(()=>{refreshPending=null;});
             return refreshPending;
         }
-        return Object.freeze({notify,refresh,flush:()=>tail,dispose:()=>{disposed=true;}});
+        // Manual recovery resolves recorded evidence only, not an unrelated
+        // incoming read or a drain of earlier queued saves.
+        function recoverInterrupted(){
+            const next=tail.catch(()=>{}).then(async()=>{
+                if(disposed||canRun()!==true)throw fail("LOCAL_WORK_BUSY");
+                const before=await runtime.localReviewStatus();
+                if(disposed||canRun()!==true)throw fail("LOCAL_WORK_BUSY");
+                let kind="none",applied=false;
+                if(before.recovery){
+                    if(isConnected()!==true)throw fail("ROUTE_DEVICE_OFFLINE");
+                    const result=await runtime.recover();
+                    kind="incoming";applied=result?.applied===true;
+                }else if(localBoundary(before.boundary)){
+                    if(!before.joined)throw fail("ROUTE_DEVICE_JOIN");
+                    let release=()=>{};
+                    try{
+                        if(writerGate)release=writerGate.beginCapture();
+                        if(before.boundary==="route-slot")await runtime.recoverRouteWrite();
+                        else await runtime.recoverWorkWrite();
+                        kind="local";
+                    }finally{release();}
+                }
+                return {kind,applied,state:kind==="none"?before:await runtime.localReviewStatus()};
+            });
+            tail=next;
+            return next;
+        }
+        return Object.freeze({notify,refresh,recoverInterrupted,flush:()=>tail,dispose:()=>{disposed=true;}});
     }
     async function createConfiguredUnified({
         root,addressController,enabled=false,onState=()=>{},prepared=null
@@ -284,7 +315,7 @@
         }
 
         // No automatic adoption, network refresh or startup mount.
-        return Object.freeze({runtime,events,refresh:events.refresh,writerGate,dispose});
+        return Object.freeze({runtime,events,refresh:events.refresh,recoverInterrupted:events.recoverInterrupted,writerGate,dispose});
     }
 
     return Object.freeze({

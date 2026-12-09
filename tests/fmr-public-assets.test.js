@@ -61,12 +61,12 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
     assert.match(res.body, /id="fmrConnectionPanel"/);
     assert.match(res.body, /data-fmr-src="fmr-connection-ui.js\?v=1.4.1"/);
     assert.match(res.body, /<main hidden inert/);
-    assert.match(res.body, /<script src="fmr-startup.js\?v=1.1.0"><\/script>/);
+    assert.match(res.body, /<script src="fmr-startup.js\?v=1.1.1"><\/script>/);
     const oldIndex = fs.readFileSync(path.join(root, "index.html"), "utf8");
     const ordered = [...oldIndex.matchAll(/<script src="([^"]+)"\s*><\/script>/g)].map(m => m[1]);
     const candidate = [...res.body.matchAll(/<script type="application\/json" data-fmr-src="([^"]+)"><\/script>/g)].map(m => m[1]);
     assert.deepEqual(candidate, [...ordered, "fmr-connection-ui.js?v=1.4.1"]);
-    assert.deepEqual([...res.body.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]), ["fmr-startup.js?v=1.1.0"]);
+    assert.deepEqual([...res.body.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]), ["fmr-startup.js?v=1.1.1"]);
     assert.doesNotMatch(oldIndex, /fmrStartupPanel|data-fmr-src/);
     assert.match(oldIndex, /id="deviceRecoveryFile"/);
     assert.doesNotMatch(oldIndex, /id="deviceRecoveryFile"[^>]*checked/);

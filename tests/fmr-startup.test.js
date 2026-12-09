@@ -231,3 +231,23 @@ test("normal startup never loads or activates dormant route sync assets",async()
     assert.equal(root.FMRLocalWorkWriterGate,undefined);
     assert.deepEqual(loaded,["app.js?v=1"]);
 });
+
+test("startup storage failures conceal app and retain ownership with actionable retry",async()=>{
+    for(const [name,message] of [["QuotaExceededError",/capacity is exhausted/],["SecurityError",/storage is unavailable/]]){
+        const nodes=Object.fromEntries(["fmrStartupPanel","fmrStartupStatus","fmrStartupRetry"].map(id=>[id,element()]));
+        const header=element(),main=element(),storage=memory(),locks=lockManager();
+        storage.setItem("saved","keep");storage.getItem=k=>{
+            if(k===MARKER)throw Object.assign(Error("storage failure"),{name});
+            return storage.map.get(k)??null;
+        };
+        const root={localStorage:storage,navigator:{locks,onLine:false},location:{pathname:"/",search:"",hash:""},
+            history:{replaceState(){}},addEventListener(){},removeEventListener(){},
+            document:{getElementById:id=>nodes[id],querySelector:sel=>sel==="header"?header:main,
+                querySelectorAll:()=>[],createElement:()=>element(),head:{appendChild(){assert.fail("loaded owner");}}}};
+        mount(root);await tick();
+        assert.equal(main.inert,true);assert.equal(nodes.fmrStartupRetry.hidden,false);
+        assert.match(nodes.fmrStartupStatus.textContent,message);
+        assert.match(nodes.fmrStartupStatus.textContent,/Do not clear/i);
+        assert.equal(storage.getItem("saved"),"keep");assert.equal(locks.held.size,1);
+    }
+});
