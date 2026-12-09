@@ -1,12 +1,12 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** DEVELOPMENT HOLD — AUTHORIZED CONSISTENCY CLEANUP AND URGENT OPERATIONAL REPAIRS ONLY
+**Status:** RECOVERY ACCEPTED — owner-approved hold lift effective when the isolated protected AGENTS.md amendment merges; ordinary roadmap scope resumes only then.
 
 **Updated:** 2026-12-08
 
 **Primary repo:** `timbone72-CC/free-map-router`
 
-## Temporary owner-directed hold — 2026-12-08
+## Temporary owner-directed hold — 2026-12-08 (historical; conditional release below)
 
 The owner paused all ordinary FRN development following the
 [development process consistency audit](2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md).
@@ -18,16 +18,15 @@ retained plan for after the hold, not current implementation authorization.
 Only owner-authorized consistency cleanup and urgent operational repairs
 defined by the audit record may proceed. Do not block the owner's ordinary
 field use or necessary emergency repair while working or preparing to work.
-Existing safeguards and approval requirements remain. No automatic reopening:
-the owner must explicitly accept closure and lift the hold.
+Existing safeguards and approval requirements remain. The owner explicitly accepted closure and authorized lifting the hold after PR #306 merged. The hold ends only on protected merge of the separate AGENTS.md amendment, as recorded in the [audit release decision](2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md#owner-acceptance-and-effective-hold-release--2026-12-08). Until then the original restrictions above remain binding.
 
 ## Current development checkpoint — 2026-12-08 (Batch 2 continuity)
 
-**Start here before resuming any FRN task.** This dated checkpoint supersedes older next-step/status statements below and in historical evidence; it does not change the product roadmap, accept an unobserved live result, or authorize runtime work. Baseline main `a6e24d358e16b8023ce807f4a1dd99a78589b645` (merged PR #302). Hold remains active.
+**Start here before resuming any FRN task.** This dated checkpoint supersedes older next-step/status statements below and in historical evidence; it does not change the product roadmap, accept an unobserved live result, or authorize runtime work. Baseline main `a6e24d358e16b8023ce807f4a1dd99a78589b645` (merged PR #302). See the owner-approved conditional hold release above and Batch 5 ledger below.
 
 ### Authority and reusable procedures
 
-- [AGENTS.md](../AGENTS.md) and the [hold/audit](2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md) govern permitted work. [CONTRACT.md](../CONTRACT.md), [change control](../CHANGE_CONTROL_CONTRACT.md), [testing](../TESTING_CONTRACT.md), [regression checklist](../REGRESSION_CHECKLIST.md), [single-owner contract](../SINGLE_OWNER_MULTI_DEVICE_CONTRACT.md) and, for affected workbook exchanges, [integration contract](../INTEGRATION_CONTRACT.md) govern scope and acceptance. Conflicts stop the affected action; a historical approval does not override the hold.
+- [AGENTS.md](../AGENTS.md) and the [hold/audit](2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md) govern permitted work. [CONTRACT.md](../CONTRACT.md), [change control](../CHANGE_CONTROL_CONTRACT.md), [testing](../TESTING_CONTRACT.md), [regression checklist](../REGRESSION_CHECKLIST.md), [single-owner contract](../SINGLE_OWNER_MULTI_DEVICE_CONTRACT.md) and, for affected workbook exchanges, [integration contract](../INTEGRATION_CONTRACT.md) govern scope and acceptance. Conflicts stop the affected action; prior approvals never override an active hold or current acceptance gates.
 - Reuse the [merged Batch 1 release utility and evidence](../tools/offline-release-planner/README.md) (PR #302), not reconstructed commands. Owner terminal verified 57/57 utility tests, authenticated GitHub/build/registry/configuration/health and previous image availability. Live rollback PR299→PR298→PR299 was separately proven. Local lock is not cross-host atomic protection; standalone rollback remains manual. The owner accepted these limitations and deferred floating builder pinning at PR #302. New combined live release requires its own authorization and fresh checks. No deployment merely to collect evidence.
 - Reuse the existing exact-head CI and independent preservation publisher (App 6059437). PR #302 CI run 48183877243 and trusted status 61034822056 passed; normal merge confirmed. No parallel verifier, extra polling, new authority or duplicate catalog. PCL-0022 was previously evaluated as offline changed-file diagnostic in Stage 1; PCL-0020/21/23 remain diagnostic validators, not merge authority. See [Stage 1 reuse assessment](2026-12-05_ACTIVE_ROUTE_SYNC_STAGE1.md) and the draft's Stage 2A–3G evidence. No new catalog lookup, component acceptance or runtime dependency claimed here.
 
@@ -58,7 +57,7 @@ Inventory from GitHub on December 8: all seven below are open drafts. Classifica
 
 **Retained Stage 3G next checkpoint for #284:** existing stage record still requires clear/start membership-flag reconciliation, remaining independent gig actions and owner notifications, acknowledged independent deletion projection, conflict/review controls, superseded receipt/journal recovery, inter-tab writer discipline, configured asset/runtime mount and real-device validation. Prior work on private resource claim, authorization, deletion guards, work projection, portable timing and unified queue must be reviewed and reused rather than rebuilt. All remain inactive; no live provisioning or activation established.
 
-**Next permitted work:** Batches 1–4 merged as PRs #302–305. Batch 5 read-only closure audit completed; owner accepted the five residual deferments below on December 8. Complete the protected documentation closeout and obtain the explicit owner hold-lift decision through the existing governance workflow before ordinary roadmap development. Reconcile affected acceptance gates before continuing PR #284 at its actual checkpoint; do not restart the foundation or change roadmap priority.
+**Next permitted work:** Batches 1–5 merged as PRs #302–306. Owner explicitly approved lifting the hold after acceptance. Until the isolated AGENTS.md amendment merges, finish only the protected hold-lift documentation. After effective release, resume the existing Phase 2K consolidated execution queue in order: reconcile outstanding shared-address and workbook acceptance evidence at the affected boundary before progressing to PR #284 at its actual checkpoint. Reuse the [feature ownership map](2026-12-08_FEATURE_DEPENDENCY_OWNERSHIP_MAP.md), [verification efficiency evidence](2026-12-08_VERIFICATION_EFFICIENCY_USABILITY.md) and existing release utility; do not restart the foundation or change roadmap priority. No runtime change or deployment is authorized by the hold lift itself.
 
 ### Batch 5 — closure audit and owner acceptance (2026-12-08)
 
@@ -79,7 +78,7 @@ Reviewed baseline PR #299 merge `e8103e0afdc6ef2251b32eda190d2e86697e4b6f` throu
 | D11 — Drafts | All seven classified and exact heads preserved; no deletion, rebase or automatic merge. |
 | D12 — Tooling | Owner previously accepted deferral of floating build-tool pinning in PR #302; release/build owner retains immutable image identity and separately scopes tooling maintenance. |
 
-Owner acceptance of D03/D04/D05/D07/D09 is acceptance of bounded residual risk and scheduling, not proof of resolution or permission to remove a requirement. The development hold is still active; the audit record requires explicit owner authorization to resume ordinary work. Keep emergency repair and ordinary application use available, mandatory independent checks and all normal change/release approvals in force. No production promotion, new infrastructure, or live release authorized by this closure record.
+Owner acceptance of D03/D04/D05/D07/D09 is acceptance of bounded residual risk and scheduling, not proof of resolution or permission to remove a requirement. The owner explicitly authorized the hold lift after PR #306 merged; the effective-release rule above governs when ordinary work may resume. Keep emergency repair and ordinary application use available, mandatory independent checks and all normal change/release approvals in force. No production promotion, new infrastructure, or live release authorized by this closure record.
 
 **Batch 5 change record:** owner authorized final acceptance audit and explicitly accepted the five identified deferments. Documentation-only correction of this checkpoint and the release utility README status; no workbook/router integration impact. Baseline rollback `916a79dd0dc88f6323cbedb9c85fea60b177ee82` via protected revert of these documentation edits only. Review exact two-file scope and both normal mandatory PR checks. No new local tests or live smoke for documentation; no Desktop Commander usage. No hold lift by this PR.
 

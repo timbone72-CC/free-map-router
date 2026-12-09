@@ -2,11 +2,17 @@
 
 **Date:** 2026-12-08 (Central)  
 **Owner decision:** Halt all ordinary FRN development until consistency cleanup is accepted; emergency fixes are excluded, including when the owner is in the field or needs to leave for work.  
-**Hold status:** ACTIVE — owner lift required.  
+**Hold status:** OWNER APPROVED LIFT — effective upon protected merge of the separate AGENTS.md hold-lift amendment.  
 **Audited baseline:** `e8103e0afdc6ef2251b32eda190d2e86697e4b6f` (merged PR #299).  
 **Scope:** Entire FRN project at the development-process level; repository inventory, selected runtime ownership and tests, recent PR/build history, governance, deployment, synchronization and operator workflows. Read-only audit. Not a line-by-line certification, live cloud IAM/cost audit, or live inspection of every device. No other app or workbook implementation is in scope.
 
-## Binding hold (effective on owner direction)
+## Owner acceptance and effective hold release — 2026-12-08
+
+The owner explicitly approved lifting the development hold on December 8, 2026, after accepting the five deferments and merging PR #306. The lift takes effect only when the separate exact-target protected AGENTS.md amendment merges to main; until then its active hold instruction remains binding. No existing change-control, independent preservation, testing, security, data integrity or release gate is waived. Resume the last approved roadmap scope only. No live release or production promotion is authorized.
+
+All twelve findings are accounted for in the [merged Batch 5 acceptance ledger](FIELD_WORK_EXPANSION_PLAN.md#batch-5--closure-audit-and-owner-acceptance-2026-12-08), PR #306, merge `922f790d584aea5d11568f3a06a643c95d40c1c9`. D03/D04/D05/D07/D09 are accepted deferments, not resolved runtime defects; prior D01/D12 limitations remain accepted. Full administrative protection endpoint access was unavailable; both required trusted checks were confirmed. First combined live release remains untested. No deployment solely for closure. Preserve all seven drafts, prior evidence and affected acceptance gates.
+
+## Binding hold (historical instruction; remains binding until effective release above)
 
 Do not begin, continue, merge, or deploy ordinary feature work, roadmap
 implementation, routine maintenance, speculative changes, refactoring, or
@@ -127,7 +133,7 @@ offline assets.
 | 4. Verification efficiency and usability | D04, D07, D08 | Prove an operator-flow test covers visible success/failure/cancel where relevant; reconcile asset-version checks without weakening integrity; evaluate event-driven status visibility and preserve mandatory independent checks. |
 | 5. Closure decision | D01–D12 | Review evidence against every finding; record each as verified resolved or explicitly owner-accepted residual risk/deferment with rationale and next owner/action. Preserve field usability and normal production access; confirm no safeguard was weakened. |
 
-The active hold remains until the owner explicitly accepts the cleanup
+As originally adopted, the active hold remains until the owner explicitly accepts the cleanup
 closeout and authorizes resuming ordinary FRN development. Passing tests,
 completing a single batch, merging this record, emergency repair, time elapsed,
 and prior roadmap approval do not lift it. The roadmap remains unchanged
