@@ -916,18 +916,60 @@
                 "ROUTE_DEVICE_PENDING");
             return queueTip(root);
         }
+        async function resolveRowBoundary(root,current,event){
+            const b=boundary();
+            if(!b)return {b:null,done:false};
+            check(b.kind==="work-row"&&semantic(b.event,event),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            const phase=writerGate.boundaryState(b);
+            const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
+            if(phase==="prepared"){
+                check(await digest(current)===await digest(boundaryBefore(b)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                writerGate.clearBoundary(b);
+                return {b:null,done:true};
+            }
+            check(phase==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            if(await digest(current)===acknowledged){
+                writerGate.clearBoundary(b);
+                return {b:null,done:true};
+            }
+            check(await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            return {b,done:false};
+        }
         function captureGig(intent,ownerEvent=false){
             check(outbound,"UNIFIED_WORK_CONFIG");
             intent=copy(intent);
             return withProjection(async(p,m)=>{
                 const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 check(!await p.pending(),"LOCAL_WORK_PENDING");
-                requireNoBoundary();
                 const current=snapshot();
-                const s=root.pending?await deferredGigState(root,current,intent,ownerEvent):root;
+                const {b,done}=await resolveRowBoundary(root,current,intent);
+                if(done)return {pending:!!root.pending};
+                const s=root.pending?(b?await queueTip(root):await deferredGigState(root,current,intent,ownerEvent)):root;
                 const queued=root.pending?root:null;
+                const commit=async(fields,expected)=>{
+                    const result=await stage(s,m,current,fields,expected,queued);
+                    if(b)writerGate.clearBoundary(b);
+                    return result;
+                };
                 const route=await canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
                 if(Object.hasOwn(oldRoute,"timing")&&!Object.hasOwn(route,"timing"))route.timing=[];
+                if(ownerEvent==="route-planning"){
+                    check(b&&intent.kind==="planning"&&intent.action==="save","GIG_SYNC_PLANNING_REVIEW");
+                    const {workItemKind:kind,workItemId:id,before,after}=intent;
+                    const sameItem=p=>p.kind===kind&&p.workItemId===id;
+                    const prior=oldRoute.work?.planning??[];
+                    const expected=[...prior.filter(p=>!sameItem(p)),after];
+                    check(work.refs(oldRoute.history).has(kind+":"+id)&&
+                        semantic(prior.find(sameItem)??null,before)&&
+                        semantic(route.history,oldRoute.history)&&
+                        semantic(route.generations,oldRoute.generations)&&
+                        semantic(route.work.gigs,oldRoute.work.gigs)&&
+                        semantic(orderedWork([],route.work.planning),orderedWork([],expected)),
+                        "GIG_SYNC_PLANNING_REVIEW");
+                    for(const row of s.payload.independentGigs??[])localRow(current,m,row);
+                    return commit({payload:route},{...route,...(Object.hasOwn(s.payload,"independentGigs")?
+                        {independentGigs:s.payload.independentGigs}:{})});
+                }
                 if(ownerEvent===true&&intent.action==="delete"&&intent.before&&intent.after===null){
                     const before=intent.before,prior=oldRoute.work?.gigs.find(g=>g.id===before.id);
                     if(prior){
@@ -946,7 +988,7 @@
                         const rows=membership.apply(s.payload,route,transfers);
                         for(const row of rows)localRow(current,m,row);
                         const expected={...route,independentGigs:rows};
-                        return stage(s,m,current,{payload:route,transfers},expected,queued);
+                        return commit({payload:route,transfers},expected);
                     }
                 }
                 if(ownerEvent&&intent.action==="edit"&&intent.before&&intent.after){
@@ -970,7 +1012,7 @@
                             for(const row of rows)localRow(current,m,row);
                             const expected={...route,...(rows.length||Object.hasOwn(s.payload,"independentGigs")?
                                 {independentGigs:rows}:{})};
-                            return stage(s,m,current,{payload:route,transfers},expected,queued);
+                            return commit({payload:route,transfers},expected);
                         }
                         const expectedWork={...oldRoute.work,gigs:oldRoute.work.gigs.map(g=>
                             g.id===prior.id?{...after,stopId:ref.serverId}:g)};
@@ -980,7 +1022,7 @@
                         const expected={...route,...(Object.hasOwn(s.payload,"independentGigs")?
                             {independentGigs:s.payload.independentGigs}:{})};
                         if(semantic(expected,s.payload))return {pending:!!queued};
-                        return stage(s,m,current,{payload:route},expected,queued);
+                        return commit({payload:route},expected);
                     }
                 }
                 // A legacy empty seed has no work field. No nonempty
@@ -1041,7 +1083,7 @@
                 for(const row of result.gigs)localRow(current,m,row);
                 if(gigIntent.kind==="delete")check(!current.gigs.some(g=>g.id===gigIntent.id),"UNIFIED_WORK_LOCAL_CHANGED");
                 if(!result.changed)return {pending:!!queued};
-                return stage(s,m,current,{gigIntent},{...s.payload,independentGigs:result.gigs},queued);
+                return commit({gigIntent},{...s.payload,independentGigs:result.gigs});
             },isConnected()===true);
         }
         function resumeOutbound(){
@@ -1076,6 +1118,15 @@
                     localChanged:await digest(snapshot())!==(s.tail?.at(-1)?.localDigest??s.pending.localDigest)};
             });
         }
+        async function recoverWorkWrite(event=null){
+            const b=boundary();
+            check(b?.kind==="work-row"&&(!event||semantic(event,b.event)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            const e=b.event;
+            if(e.kind==="gig")return captureGigOwner(e);
+            if(work.refs(snapshot().history).has(e.workItemKind+":"+e.workItemId))
+                return captureGig(e,"route-planning");
+            return capturePlanningOwner(e);
+        }
         function recoverRouteWrite(){
             return captureRoute({coalesceUnsent:true,routeWrite:true});
         }
@@ -1094,7 +1145,7 @@
             });
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
-        return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,recoverRouteWrite,resumeOutbound,
+        return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,recoverRouteWrite,recoverWorkWrite,resumeOutbound,
             inspectConflict,acceptRemote,
             inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }

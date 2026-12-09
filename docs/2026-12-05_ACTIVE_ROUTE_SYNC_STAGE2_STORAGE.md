@@ -1078,3 +1078,49 @@ preservation, workbook reality gate, Level 3 approval and candidate
 acceptance requirements. Activation stays false. No live data, workbook,
 resources, configuration or deployment changes. Rollback through reviewed
 corrective commit on draft; do not erase unresolved local metadata.
+
+## Single-occurrence work write boundary — inactive draft
+
+Baseline `136c1ecc7cc37476f9f4bb526bac8e4f26ca9297`. Owner requested
+continuation, not merge or activation.
+
+Extend the existing scoped localStorage boundary with a `work-row`
+variant. No additional key, queue, cloud schema, permission or service.
+The actual gig/planning contract writers prepare exact before-owner bytes,
+intended serialized owner value and the explicit occurrence event before
+committing a single-field mutation. Verify the before/after row and all
+other rows; preserve the local-only fence. While a route-slot or work-row
+boundary is unresolved, other ordinary owner writes are refused (including
+startup initialization); the capture owner may recover the exact marker.
+Reopened recovery distinguishes prepared, committed, already staged and
+ambiguous changes. Compare the before snapshot to the acknowledged or
+queued tip digest, retain earlier pending envelopes, and clear the marker
+only after exact staging or a proved no-commit/already-staged outcome.
+Existing explicit review, restore protection and exact signed replay
+remain. Scope covers single-row gig creation, independent edit/move/delete,
+same-address routed detail/completion edit, and explicit planning saves.
+Routed planning uses an exact one-item work-bundle replacement, preserving
+other rows and route identity. No generic shared route replacement to
+recover a planning event. Unsupported or ambiguous cases remain paused.
+
+Verification: initial 79/81, one startup fixture missing getItem and one
+whitespace-sensitive source assertion; fixed the fixture and preserved
+format. New authenticated recovery test initially exposed synchronous
+validation rejection; made recovery consistently asynchronous. Final
+focused suite 82/82 with no failures or skips, changed runtime syntax and
+diff checks passed. Tests exercise actual gig and planning contract
+writers, prepared/no-commit, committed/reopen, duplicate marker cleanup,
+wrong-event rejection, pending independent planning, routed workbook
+planning and backup preservation. These are storage/runtime fixtures,
+not an actual browser or approved-device acceptance. Do not claim that
+all compound owner actions are crash-atomic. The marker only covers one
+owner field per operation; existing compound membership, routed move,
+routed deletion, bulk clear and other multi-owner route actions need
+exact precommit multi-field evidence and recovery. Other local owner
+paths and UI busy/retry sequencing need integration acceptance, including
+route timing invalidation after planning edits. Local metadata quota,
+retired-generation reconciliation, broader conflict isolation, accepted
+field deferments and existing release/independent verification gates
+remain. No activation, merge, deployment or live data/workbook changes.
+Rollback via reviewed corrective commit on the draft, retaining any
+unresolved boundary evidence.

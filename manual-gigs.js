@@ -74,8 +74,8 @@
         return new Set(jobs.map((job) => job.id));
     }
 
-    function persistManualGigs(nextGigs) {
-        manualGigs = writeGigs(localStorage, nextGigs, currentStopIds());
+    function persistManualGigs(nextGigs,ownerEvent=null) {
+        manualGigs = writeGigs(localStorage, nextGigs, currentStopIds(),{ownerEvent});
         return manualGigs;
     }
 
@@ -465,7 +465,8 @@
         if (gig.routeIncluded) {
             changeGigRouteMembership(gig, false);
         }
-        persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()));
+        persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()),
+            gig.routeIncluded?null:{kind:"gig",action:"delete",before:gig,after:null});
         if (editingGigId === gig.id) resetGigForm();
         notifyGigCommit("delete",gig,null);
         renderManualGigsList();
@@ -477,14 +478,10 @@
         const gig = manualGigs.find((item) => item.id === gigId);
         if (!gig || gig.completedDate) return;
         try {
-            persistManualGigs(
-                applyGigEdit(
-                    manualGigs,
-                    gig.id,
-                    { completedDate: localCalendarDate(new Date()) },
-                    { validStopIds: currentStopIds() },
-                ),
-            );
+            const next=applyGigEdit(manualGigs,gig.id,
+                {completedDate: localCalendarDate(new Date())},{validStopIds:currentStopIds()});
+            persistManualGigs(next,{kind:"gig",action:"edit",before:gig,
+                after:next.find(g=>g.id===gig.id)});
             renderManualGigsList();
             if (editingGigId === gig.id) startGigEdit(gig.id);
             notifyGigCommit("edit",gig,
@@ -1003,7 +1000,9 @@
                 ) {
                     changeGigRouteMembership(previous, false);
                 }
-                persistManualGigs(nextGigs);
+                persistManualGigs(nextGigs,previous.stopId===nextGig.stopId||
+                    !previous.routeIncluded&&!nextGig.routeIncluded?
+                    {kind:"gig",action:"edit",before:previous,after:nextGig}:null);
                 if (
                     nextGig.routeIncluded &&
                     (!previous.routeIncluded || previous.stopId !== nextGig.stopId)
@@ -1025,7 +1024,8 @@
                     },
                     { validStopIds: currentStopIds() },
                 );
-                persistManualGigs([...manualGigs, nextGig]);
+                persistManualGigs([...manualGigs, nextGig],
+                    {kind:"gig",action:"create",before:null,after:nextGig});
                 if (nextGig.routeIncluded) {
                     changeGigRouteMembership(nextGig, true);
                 }

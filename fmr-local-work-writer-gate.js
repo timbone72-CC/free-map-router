@@ -113,8 +113,10 @@
             return started;
         }
 
+        const available=()=>started&&owns()&&!blocked&&!running&&!capturing;
         function canWrite(){
-            return started&&owns()&&!blocked&&!running&&!capturing;
+            if(!available())return false;
+            try{const b=readBoundary();return !b||b.kind==="local-only";}catch{return false;}
         }
 
         function assertWrite(target,key){
@@ -146,7 +148,11 @@
                 b.kind==="local-only"&&exact(b,["version","kind"])||
                 b.kind==="route-slot"&&exact(b,["version","kind","before","afterHistory"])&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
-                    typeof b.afterHistory==="string"
+                    typeof b.afterHistory==="string"||
+                b.kind==="work-row"&&exact(b,["version","kind","before","field","after","event"])&&
+                    exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
+                    ["gigs","planning"].includes(b.field)&&typeof b.after==="string"&&
+                    b.event?.kind===(b.field==="gigs"?"gig":"planning")
             ),"LOCAL_WRITER_BOUNDARY_INVALID");
             return b;
         }
@@ -174,12 +180,38 @@
             if(before.history===afterHistory)return;
             writeBoundary({version:1,kind:"route-slot",before,afterHistory});
         }
+        function prepareRowWrite(target,key,after,event){
+            if(!boundaryKey)return;
+            check(canWrite()&&target===storage,"LOCAL_WRITER_NOT_OWNER");
+            const field=Object.keys(keys).find(f=>keys[f]===key);
+            check(["gigs","planning"].includes(field)&&event?.kind===(field==="gigs"?"gig":"planning"),
+                "LOCAL_WRITER_BOUNDARY_INVALID");
+            const b=readBoundary();
+            if(b?.kind==="local-only")return;
+            check(!b,"LOCAL_WRITER_BOUNDARY_PENDING");
+            const before=rawWork();
+            if(before[field]===after)return;
+            // The real owner supplied an exact occurrence edit. Validate
+            // all other rows, not just the changed record.
+            const rows=JSON.parse(before[field]??"[]"),next=JSON.parse(after);
+            const identify=field==="gigs"?r=>r.id:r=>r.kind+":"+r.workItemId;
+            const id=field==="gigs"?(event.before??event.after)?.id:event.workItemKind+":"+event.workItemId;
+            const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+            check(Array.isArray(rows)&&Array.isArray(next)&&id&&
+                same(rows.find(r=>identify(r)===id)??null,event.before)&&
+                same(next.find(r=>identify(r)===id)??null,event.after)&&
+                same(rows.filter(r=>identify(r)!==id),next.filter(r=>identify(r)!==id)),
+                "LOCAL_WRITER_BOUNDARY_INVALID");
+            writeBoundary({version:1,kind:"work-row",before,field,after,event});
+        }
         function boundaryState(b){
-            check(b?.kind==="route-slot","LOCAL_WRITER_BOUNDARY_INVALID");
+            check(["route-slot","work-row"].includes(b?.kind),"LOCAL_WRITER_BOUNDARY_INVALID");
+            const field=b.kind==="route-slot"?"history":b.field;
+            const after=b.kind==="route-slot"?b.afterHistory:b.after;
             const now=rawWork();
-            if(now.gigs!==b.before.gigs||now.planning!==b.before.planning)return "changed";
-            if(now.history===b.afterHistory)return "committed";
-            if(now.history===b.before.history)return "prepared";
+            if(Object.keys(keys).some(f=>f!==field&&now[f]!==b.before[f]))return "changed";
+            if(now[field]===after)return "committed";
+            if(now[field]===b.before[field])return "prepared";
             return "changed";
         }
         function clearBoundary(expected){
@@ -191,7 +223,7 @@
         }
 
         function beginCapture(){
-            check(canWrite(),"LOCAL_WRITER_CAPTURE_PENDING");
+            check(available(),"LOCAL_WRITER_CAPTURE_PENDING");
             capturing=true;
             let released=false;
             return ()=>{
@@ -240,7 +272,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
-            readBoundary,markLocalOnly,prepareRouteWrite,boundaryState,clearBoundary,
+            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,boundaryState,clearBoundary,
             runProjection,writeProjection,dispose
         });
     }

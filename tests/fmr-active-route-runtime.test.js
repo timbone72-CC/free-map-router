@@ -110,7 +110,7 @@ test("configured unified runtime stays disabled and reuses existing owners",asyn
                 };
             }
         },
-        localStorage:{},
+        localStorage:{getItem:()=>null},
         navigator:{locks:{}},
         FMRManualGigs:{},
         FMRWorkItemPlanningRuntime:{}

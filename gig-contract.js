@@ -167,12 +167,15 @@
         return normalizeGigList(raw ? safeParse(raw) : [], { validStopIds });
     }
 
-    function writeGigs(storage, records, validStopIds = null) {
+    function writeGigs(storage, records, validStopIds = null, {ownerEvent=null}={}) {
         const normalized = normalizeGigList(records, { validStopIds });
         globalThis.FMRLocalWorkWriterGate?.assertWrite(
             storage, GIGS_STORAGE_KEY
         );
-        storage?.setItem?.(GIGS_STORAGE_KEY, JSON.stringify(normalized));
+        const serialized=JSON.stringify(normalized);
+        if(ownerEvent)globalThis.FMRLocalWorkWriterGate?.prepareRowWrite(
+            storage,GIGS_STORAGE_KEY,serialized,ownerEvent);
+        storage?.setItem?.(GIGS_STORAGE_KEY,serialized);
         return normalized;
     }
 

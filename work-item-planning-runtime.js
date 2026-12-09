@@ -31,8 +31,8 @@
         return planningRecords;
     }
 
-    function persistPlanningRecords(records) {
-        planningRecords = writePlanningRecords(localStorage, records);
+    function persistPlanningRecords(records,ownerEvent=null) {
+        planningRecords = writePlanningRecords(localStorage, records,{ownerEvent});
         return planningRecords;
     }
 
@@ -108,7 +108,8 @@
                 },
                 { now: options.now },
             );
-            persistPlanningRecords([...planningRecords, created]);
+            persistPlanningRecords([...planningRecords, created],
+                {kind:"planning",action:"save",workItemKind:kind,workItemId,before:null,after:created});
             return copyRecord(
                 findPlanningRecord(planningRecords, kind, workItemId),
             );
@@ -122,18 +123,11 @@
             return copyRecord(existing);
         }
 
-        persistPlanningRecords(
-            applyPlanningEdit(
-                planningRecords,
-                kind,
-                workItemId,
-                patch,
-                {
-                    expectedRevision,
-                    now: options.now,
-                },
-            ),
-        );
+        const updated=applyPlanningEdit(planningRecords,kind,workItemId,patch,
+            {expectedRevision,now:options.now});
+        persistPlanningRecords(updated,{kind:"planning",action:"save",
+            workItemKind:kind,workItemId,before:existing,
+            after:findPlanningRecord(updated,kind,workItemId)});
         return copyRecord(
             findPlanningRecord(planningRecords, kind, workItemId),
         );
