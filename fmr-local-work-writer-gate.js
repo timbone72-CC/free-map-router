@@ -13,6 +13,7 @@
         planning:"fmr_work_item_planning_v1"
     });
 
+    const libraryKey="fmr_v1_manual_work_library";
     const check=(ok,code)=>{
         if(!ok)throw Object.assign(Error(code),{code});
     };
@@ -135,6 +136,13 @@
             check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
         }
 
+        // Library ownership stays independent except during this exact
+        // scheduled compound transition. Other journal formats are unchanged.
+        function assertLibraryWrite(target,key,serialized){
+            if(readBoundary()?.kind!=="compound-scheduled")return;
+            check(key===libraryKey&&permit?.key===key,"LOCAL_WRITER_RECOVERY_REQUIRED");
+            assertWrite(target,key,serialized);
+        }
         const routeActions=new Set(["route-slot","complete-stop","map-complete",
             "remaining-replan","day-context","day-assignment","workbook-pending",
             "workbook-start","clear-workbook","google-optimize","google-insert"]);
@@ -168,6 +176,14 @@
                         b.event?.kind==="gig"&&["edit","delete","membership"].includes(b.event.action)||
                         b.event?.kind==="route"&&b.event.action==="clear-manual-work"&&
                             exact(b.event,["kind","action"]))||
+                b.kind==="compound-scheduled"&&exact(b,["version","kind","before","after","libraryBefore","libraryAfter","event","localOnly"])&&
+                    exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
+                    exact(b.after,Object.keys(keys))&&Object.values(b.after).every(textOrNull)&&
+                    typeof b.after.history==="string"&&typeof b.after.gigs==="string"&&
+                    b.before.planning===b.after.planning&&typeof b.libraryBefore==="string"&&
+                    typeof b.libraryAfter==="string"&&typeof b.localOnly==="boolean"&&
+                    exact(b.event,["kind","action","templateId","gigId","at","date"])&&
+                    b.event.kind==="route"&&b.event.action==="scheduled-gig"||
                 b.kind==="compound-plan"&&exact(b,["version","kind","before","after","event"])&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     exact(b.after,Object.keys(keys))&&Object.values(b.after).every(textOrNull)&&
@@ -227,6 +243,37 @@
             writeBoundary({version:1,kind:"work-row",before,field,after,event});
         }
         function validateCompound(b){
+            if(b.kind==="compound-scheduled"){
+                const library=globalThis.FMRManualWorkLibrary,gigApi=globalThis.FMRGigContract,
+                    routes=globalThis.FMRRouteHistory,e=b.event;
+                const same=(a,c)=>JSON.stringify(a)===JSON.stringify(c);
+                const old=JSON.parse(b.before.gigs??"[]"),next=JSON.parse(b.after.gigs);
+                const original=library.parseManualWorkRecord(b.libraryBefore);
+                const t=original.templates.find(t=>t.templateId===e.templateId);
+                const prop=original.properties.find(p=>p.propertyId===t?.propertyId);
+                const g=next.find(g=>g.id===e.gigId);
+                check(t&&prop&&!prop.archived&&g&&e.gigId!==e.templateId&&
+                    typeof e.at==="string"&&Number.isFinite(Date.parse(e.at))&&new Date(e.at).toISOString()===e.at&&
+                    library.normalizeCalendarDate(e.date)===e.date&&["overdue","due-today","due-soon"].includes(library.dueState(t,e.date)?.code)&&
+                    same(original,JSON.parse(b.libraryBefore))&&same(old,gigApi.normalizeGigList(old))&&
+                    same(next,gigApi.normalizeGigList(next))&&!old.some(g=>g.id===e.gigId)&&
+                    same(next,[...old,g])&&g.routeIncluded===true&&g.workOrderId===""&&
+                    g.source===t.source&&g.expectedPay===t.expectedPay&&g.notes===t.notes&&
+                    g.dueDate===t.nextDueDate&&g.completedDate===null&&g.createdAt===e.at&&g.updatedAt===e.at,
+                    "LOCAL_WRITER_BOUNDARY_INVALID");
+                check(JSON.stringify(library.advanceTemplateDue(original,t.templateId,e.date,{now:e.at}))===b.libraryAfter,
+                    "LOCAL_WRITER_BOUNDARY_INVALID");
+                const prior=routes.normalizeRouteHistory(JSON.parse(b.before.history??"null"));
+                check(b.before.history===null||JSON.stringify(prior)===b.before.history,
+                    "LOCAL_WRITER_BOUNDARY_INVALID");
+                const scratch={getItem:k=>k===keys.history?b.before.history:null};
+                const expected=routes.prepareRouteHistoryWrite(scratch,
+                    routes.setGigRouteMembership(prior,g,true),null,{timestamp:e.at});
+                check(JSON.stringify(expected)===b.after.history&&same(prior.pending,expected.pending)&&
+                    ["google","basic"].every(k=>expected[k]?.gigIdsByStopId?.[g.stopId]?.includes(g.id)),
+                    "LOCAL_WRITER_BOUNDARY_INVALID");
+                return;
+            }
             if(b.kind==="compound-plan"){
                 const old=JSON.parse(b.before.planning??"[]"),next=JSON.parse(b.after.planning);
                 const history=JSON.parse(b.before.history??"null");
@@ -291,30 +338,48 @@
             writeBoundary(b);
             return b;
         }
+        function prepareScheduled(gigs,history,libraryAfter,event){
+            check(boundaryKey&&canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
+            const old=readBoundary(),before=rawWork();
+            const b={version:1,kind:"compound-scheduled",before,after:{...before,gigs,history},
+                libraryBefore:storage.getItem(libraryKey),libraryAfter,event,localOnly:old?.kind==="local-only"};
+            validateCompound(b);
+            writeBoundary(b);
+            return b;
+        }
         function finishCompound(b,writers){
             check(started&&owns()&&!blocked&&!running&&!permit&&
                 JSON.stringify(readBoundary())===JSON.stringify(b),"LOCAL_WRITER_BOUNDARY_CHANGED");
             validateCompound(b);
             check(boundaryState(b)!=="changed","LOCAL_WRITER_BOUNDARY_CHANGED");
-            for(const field of [b.kind==="compound-plan"?"planning":"gigs","history"]){
-                if(rawWork()[field]===b.after[field])continue;
+            const scheduled=b.kind==="compound-scheduled";
+            const fields=scheduled?["gigs","history","library"]:[b.kind==="compound-plan"?"planning":"gigs","history"];
+            for(const field of fields){
+                const key=field==="library"?libraryKey:keys[field];
+                const after=field==="library"?b.libraryAfter:b.after[field];
+                if(storage.getItem(key)===after)continue;
                 check(boundaryState(b)!=="changed"&&typeof writers[field]==="function",
                     "LOCAL_WRITER_BOUNDARY_CHANGED");
-                permit={key:keys[field],serialized:b.after[field],used:false};
+                permit={key,serialized:after,used:false};
                 try{
                     const result=writers[field]();
-                    check(!result?.then&&permit.used&&rawWork()[field]===b.after[field],
+                    check(!result?.then&&permit.used&&storage.getItem(key)===after,
                         "LOCAL_WRITER_BOUNDARY_CHANGED");
                 }finally{permit=null;}
             }
             check(boundaryState(b)==="committed","LOCAL_WRITER_BOUNDARY_CHANGED");
         }
         function boundaryState(b){
-            if(["compound-gig","compound-plan"].includes(b?.kind)){
-                const now=rawWork(),fields=Object.keys(keys);
-                if(fields.some(f=>now[f]!==b.before[f]&&now[f]!==b.after[f]))return "changed";
-                if(fields.every(f=>now[f]===b.after[f]))return "committed";
-                if(fields.every(f=>now[f]===b.before[f]))return "prepared";
+            if(["compound-gig","compound-plan","compound-scheduled"].includes(b?.kind)){
+                const now=rawWork(),before={...b.before},after={...b.after};
+                if(b.kind==="compound-scheduled"){
+                    now.library=storage.getItem(libraryKey);
+                    before.library=b.libraryBefore;after.library=b.libraryAfter;
+                }
+                const fields=Object.keys(now);
+                if(fields.some(f=>now[f]!==before[f]&&now[f]!==after[f]))return "changed";
+                if(fields.every(f=>now[f]===after[f]))return "committed";
+                if(fields.every(f=>now[f]===before[f]))return "prepared";
                 return "partial";
             }
             check(["route-slot","work-row"].includes(b?.kind),"LOCAL_WRITER_BOUNDARY_INVALID");
@@ -326,10 +391,20 @@
             if(now[field]===b.before[field])return "prepared";
             return "changed";
         }
+        function verifyScheduledCommit(b){
+            check(b?.kind==="compound-scheduled"&&JSON.stringify(readBoundary())===JSON.stringify(b)&&
+                boundaryState(b)==="committed","LOCAL_WRITER_BOUNDARY_CHANGED");
+            validateCompound(b);
+            return true;
+        }
         function clearBoundary(expected){
             if(!boundaryKey||expected===null)return;
             check(owns()&&started&&JSON.stringify(readBoundary())===JSON.stringify(expected),
                 "LOCAL_WRITER_BOUNDARY_CHANGED");
+            if(expected.kind==="compound-scheduled"){
+                verifyScheduledCommit(expected);
+                if(expected.localOnly){writeBoundary({version:1,kind:"local-only"});return;}
+            }
             storage.removeItem(boundaryKey);
             check(storage.getItem(boundaryKey)===null,"LOCAL_WRITER_BOUNDARY_INVALID");
         }
@@ -363,6 +438,7 @@
         }
 
         async function runProjection(fn){
+            check(readBoundary()?.kind!=="compound-scheduled","LOCAL_WRITER_RECOVERY_REQUIRED");
             check(started&&owns()&&!running&&!capturing,
                 "LOCAL_WRITER_NOT_OWNER");
 
@@ -384,7 +460,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
-            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,finishCompound,boundaryState,clearBoundary,
+            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,assertLibraryWrite,finishCompound,boundaryState,verifyScheduledCommit,clearBoundary,
             runProjection,writeProjection,dispose
         });
     }

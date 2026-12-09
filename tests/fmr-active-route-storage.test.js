@@ -2206,7 +2206,7 @@ test("explicit route-owner history and compound Day assignment recover in order 
     const {webcrypto}=require("node:crypto");
     const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
     const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
-    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js");
+    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js"),library=require("../manual-work-library.js");
     const f=fixture({routeGuard:true}),ws={authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,
         grantSubject:scope.subject,version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
     const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
@@ -2252,6 +2252,11 @@ test("explicit route-owner history and compound Day assignment recover in order 
             applySyncGigs:(before,after)=>{
                 assert.deepEqual(before,gigs.readGigs(routeStorage));
                 gigs.writeGigs(routeStorage,after);
+            },
+            verifyScheduledLocal:b=>{assert.ok(ids.has(JSON.parse(b.after.gigs).find(g=>g.id===b.event.gigId).stopId));return true;},
+            applySyncScheduledLibrary:(before,after)=>{
+                assert.equal(routeStorage.getItem(library.MANUAL_WORK_STORAGE_KEY),before);
+                library.writeManualWork(routeStorage,library.parseManualWorkRecord(after));
             }},
         planningOwner:{readSyncPlanning:()=>planning.readPlanningRecords(routeStorage),applySyncPlanning:(before,after)=>{
             assert.deepEqual(before,planning.readPlanningRecords(routeStorage));
@@ -2381,6 +2386,72 @@ test("explicit route-owner history and compound Day assignment recover in order 
     assert.equal(f.writes().length,beforeCount+2);
     assert.deepEqual(routes.readRouteHistory(routeStorage).activePlan,activeBefore);
     assert.deepEqual(routes.readRouteHistory(routeStorage).pending.orderIdsByStopId,{"local-b":["WO-BACKGROUND"]});
+    assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
+    // Scheduled creation is a third local owner in the same compound
+    // journal. Recovery must finish the exact due cycle before capture.
+    const stamp="2026-12-09T15:00:00.000Z",date="2026-12-09";
+    // Start the newer pending route first: scheduling a new occurrence
+    // at an already completed workbook stop is a separate route boundary.
+    actual(()=>routes.writeRouteHistory(routeStorage,routes.startPendingRoute(
+        routes.readRouteHistory(routeStorage),ids,{...day,routeDate:date}).history,ids,{ownerAction:"workbook-start"}));
+    await recover();await create().resumeOutbound();
+    const initialLibrary=library.upsertRepeatTemplate(library.normalizeLibrary({properties:[{
+        propertyId:"scheduled-property",address:"Fixture address",archived:false,updatedAt:stamp
+    }],templates:[]}),"scheduled-property",{
+        source:"HNP",expectedPay:18,notes:"repeat",recurrenceCount:30,recurrenceUnit:"days",nextDueDate:date
+    },{now:stamp,idFactory:()=>"scheduled-template"});
+    library.writeManualWork(routeStorage,initialLibrary);
+    online=false;
+    actual(()=>routes.writeVerifiedPendingWorkbookRoute(routeStorage,["local-a"],
+        "2026-12-10T12:00:00Z",ids,{"local-a":["WO-QUEUED"]},null,
+        "2026-12-10",{ownerAction:"workbook-pending"}));
+    await recover();
+    const immutable=copy(records.get(key).pending);
+    const count=f.writes().length;
+    const scheduledGig=gigs.createGig({stopId:"local-a",source:"HNP",expectedPay:18,notes:"repeat",
+        workOrderId:"",routeIncluded:true,dueDate:date,completedDate:null},{now:stamp,idFactory:()=>"scheduled-occurrence"});
+    const beforeHistory=routes.readRouteHistory(routeStorage);
+    const nextHistory=routes.prepareRouteHistoryWrite(routeStorage,
+        routes.setGigRouteMembership(beforeHistory,scheduledGig,true,ids),ids,{timestamp:stamp});
+    const nextLibrary=library.advanceTemplateDue(initialLibrary,"scheduled-template",date,{now:stamp});
+    const scheduled=writerGate.prepareScheduled(JSON.stringify([scheduledGig]),JSON.stringify(nextHistory),
+        JSON.stringify(nextLibrary),{kind:"route",action:"scheduled-gig",templateId:"scheduled-template",
+            gigId:scheduledGig.id,at:stamp,date});
+    // Interruption after gig and route writes, before the template write.
+    assert.throws(()=>actual(()=>writerGate.finishCompound(scheduled,{
+        gigs:()=>gigs.writeGigs(routeStorage,[scheduledGig]),
+        history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(nextHistory),ids),
+        library:()=>{throw Error("interrupted recurring template");}
+    })),/interrupted recurring template/);
+    assert.equal(writerGate.boundaryState(scheduled),"partial");
+    assert.equal(library.readManualWork(routeStorage).templates[0].nextDueDate,date);
+    await reopen();
+    await assert.rejects(create().recoverWorkWrite({kind:"route",action:"complete-stop"}),
+        {code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    await assert.rejects(create().captureRoute({ownerAction:"complete-stop"}),
+        {code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+    assert.deepEqual(records.get(key).pending,immutable);
+    assert.equal(f.writes().length,count);
+    await recover("plan");
+    assert.equal(writerGate.readBoundary(),null);
+    assert.deepEqual(records.get(key).pending,immutable);
+    const staged=copy(records.get(key).tail[0]);
+    assert.equal(staged.operation.payload.work.gigs[0].id,scheduledGig.id);
+    assert.equal(library.readManualWork(routeStorage).templates[0].nextDueDate,"2027-01-08");
+    assert.equal(gigs.readGigs(routeStorage).length,1);
+    assert.deepEqual(routes.readRouteHistory(routeStorage).pending,beforeHistory.pending);
+    // Simulate a restart after queue commit but before marker deletion.
+    routeStorage.setItem(boundaryKey,JSON.stringify(scheduled));
+    await reopen();await recover("plan");
+    assert.deepEqual(records.get(key).pending,immutable);
+    assert.deepEqual(records.get(key).tail,[staged]);
+    assert.equal(gigs.readGigs(routeStorage).length,1);
+    online=true;await create().resumeOutbound();
+    assert.equal(f.writes().length,count+2);
+    const published=(await call("activeRouteRead",null)).record.payload;
+    assert.equal(published.work.gigs[0].id,scheduledGig.id);
+    assert.equal(published.work.gigs[0].dueDate,date);
+    assert.equal(Object.hasOwn(published,"library"),false);
     assert.deepEqual(await create().localReviewStatus(),{joined:true,pending:false,localChanged:false});
     f.backupUnchanged();
 });

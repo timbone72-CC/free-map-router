@@ -208,6 +208,10 @@
         const previous = manualWorkSyncPromise;
         const pending = (previous || Promise.resolve()).catch(() => {}).then(async () => {
             try {
+                if(root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled"){
+                    setManualWorkStatus("Finish the interrupted scheduled work save using route synchronization first. Local work is kept.");
+                    return {saved:false,deferred:true,restoredCount:0};
+                }
                 const draftOpen = () => quiet && (editingSchedulePropertyId !== null || editingGigId !== null);
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const api = root.FMRPermanentRecords;
@@ -747,7 +751,45 @@
         }
     }
 
+    function verifyScheduledLocal(b){
+        const ids=currentStopIds();
+        const nextGigs=JSON.parse(b.after.gigs),nextHistory=JSON.parse(b.after.history),
+            nextLibrary=JSON.parse(b.libraryAfter);
+        const gig=nextGigs.find(g=>g.id===b.event.gigId);
+        const template=nextLibrary.templates.find(t=>t.templateId===b.event.templateId);
+        const property=nextLibrary.properties.find(p=>p.propertyId===template?.propertyId);
+        const stop=jobs.find(j=>j.id===gig?.stopId);
+        if(!stop||!property||!propertyMatchesStop(property,stop)||
+            JSON.stringify(gigContract.normalizeGigList(nextGigs,{validStopIds:ids}))!==b.after.gigs||
+            JSON.stringify(routeHistoryContract.normalizeRouteHistory(nextHistory,ids))!==b.after.history)
+            throw Error("Scheduled work references changed. Saved work is kept for review.");
+        return true;
+    }
+    function finishScheduledLocal(b){
+        verifyScheduledLocal(b);
+        const gate=root.FMRLocalWorkWriterGate,ids=currentStopIds();
+        const nextGigs=JSON.parse(b.after.gigs),nextHistory=JSON.parse(b.after.history),
+            nextLibrary=JSON.parse(b.libraryAfter);
+        gate.finishCompound(b,{
+            gigs:()=>persistManualGigs(nextGigs),
+            history:()=>{routeHistory=writeRouteHistory(localStorage,routeHistoryContract.markRestoreReplacement(nextHistory),ids);},
+            library:()=>persistManualWork(nextLibrary)
+        });
+        // Refresh all in-memory owners even if a preceding invocation had
+        // already written one of these exact values before interruption.
+        manualGigs=readSyncGigs();
+        manualWorkLibrary=readManualWork(localStorage);
+        routeHistory=routeHistoryContract.readRouteHistory(localStorage,ids);
+        if(b.localOnly)gate.clearBoundary(b);
+        refreshActiveRouteFromHistory();
+    }
+
     async function addScheduledWorkToRoute(templateId) {
+        const gate=root.FMRLocalWorkWriterGate;
+        if(gate?.readBoundary()?.kind==="compound-scheduled"){
+            alert("A scheduled work save is interrupted. Finish route synchronization or reopen the app before adding another occurrence.");
+            return;
+        }
         const template = manualWorkLibrary.templates.find(
             (item) => item.templateId === templateId,
         );
@@ -759,6 +801,10 @@
         if (state.code === "upcoming") return;
 
         if (gigMutationBusy) return;
+        if(gate&&(!gate.canWrite()||manualWorkSyncPromise)){
+            alert("Finish the current work or library save before adding scheduled work.");
+            return;
+        }
         gigMutationBusy = true;
         let routeCommitted=false;
         try {
@@ -775,6 +821,14 @@
                 throw new Error("The scheduled property could not be restored as a saved address.");
             }
 
+            const now=new Date();
+            if(gate&&(manualWorkSyncPromise||!gate.canWrite()||
+                JSON.stringify(manualWorkLibrary.templates.find(t=>t.templateId===templateId))!==JSON.stringify(template)||
+                JSON.stringify(manualWorkLibrary.properties.find(p=>p.propertyId===property.propertyId))!==JSON.stringify(property)||
+                JSON.stringify(readManualWork(localStorage))!==JSON.stringify(manualWorkLibrary)||
+                JSON.stringify(readSyncGigs())!==JSON.stringify(manualGigs)||
+                JSON.stringify(routeHistoryContract.readRouteHistory(localStorage))!==JSON.stringify(routeHistory)))
+                throw Error("Scheduled work or saved route changed during preparation. Review and retry.");
             const gig = createGig(
                 {
                     stopId: stop.id,
@@ -786,14 +840,30 @@
                     dueDate: template.nextDueDate,
                     completedDate: null,
                 },
-                { validStopIds: currentStopIds() },
+                { validStopIds: currentStopIds(),now:now.toISOString() },
             );
-            persistManualGigs([...manualGigs, gig]);
-            changeGigRouteMembership(gig, true);
-            routeCommitted=true;
-            persistManualWork(
-                advanceTemplateDue(manualWorkLibrary, template.templateId, new Date()),
-            );
+            if(gate){
+                const ids=currentStopIds(),at=now.toISOString(),date=localCalendarDate(now);
+                const nextLibrary=advanceTemplateDue(manualWorkLibrary, template.templateId,date,{now:at});
+                const history=routeHistoryContract.prepareRouteHistoryWrite(localStorage,
+                    setGigRouteMembership(routeHistory,gig,true,ids),ids,{timestamp:at});
+                const b=gate.prepareScheduled(JSON.stringify(gigContract.normalizeGigList([...manualGigs,gig],{validStopIds:ids})),
+                    JSON.stringify(history),JSON.stringify(nextLibrary),
+                    {kind:"route",action:"scheduled-gig",templateId,gigId:gig.id,at,date});
+                finishScheduledLocal(b);
+                // Capture only after all three local owners committed. The
+                // permanent library retains its own governed remote writer.
+                gigMutationBusy=false;
+                if(!b.localOnly)await root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"scheduled-gig"});
+                gigMutationBusy=true;
+            }else{
+                persistManualGigs([...manualGigs, gig]);
+                changeGigRouteMembership(gig, true);
+                persistManualWork(
+                    advanceTemplateDue(manualWorkLibrary, template.templateId, now),
+                );
+                routeCommitted=true;
+            }
 
             const advanced = manualWorkLibrary.templates.find(
                 (item) => item.templateId === template.templateId,
@@ -806,6 +876,10 @@
             setManualWorkStatus(
                 `${template.source} scheduled work added to both saved routes as a new manual gig. Next due ${advanced?.nextDueDate || "date saved"}. Saving the advanced schedule to Google Drive…`,
             );
+            if(gate?.readBoundary()?.kind==="compound-scheduled"){
+                setManualWorkStatus("Scheduled work and the next due date are saved on this device. Finish route synchronization before Sync Library.");
+                return;
+            }
             const result = await syncManualWorkLibrary(
                 `Scheduled work added to the route. Next due ${advanced?.nextDueDate || "date saved"}.`,
             );
@@ -1238,6 +1312,11 @@
         if(!recovering)persistManualGigs(manualGigs);
         manualWorkLibrary = readManualWork(localStorage);
         if(!recovering)captureGigProperties({ touch: false });
+        const scheduled=root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled";
+        if(scheduled){
+            try{finishScheduledLocal(root.FMRLocalWorkWriterGate.readBoundary());}
+            catch(error){setManualWorkStatus(error?.message||"Interrupted scheduled work needs recovery. Saved work is kept.");}
+        }
         installBackupRestoreHook();
 
         document
@@ -1293,7 +1372,9 @@
         renderManualGigsList();
         renderManualWorkList();
         renderHomeDueSummary();
-        if (manualWorkLibrary.properties.length > 0) {
+        if(root.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-scheduled"){
+            setManualWorkStatus("Scheduled work recovery is kept on this device. Finish route synchronization before another scheduled addition or library sync.");
+        }else if (manualWorkLibrary.properties.length > 0) {
             setManualWorkStatus(
                 `${manualWorkLibrary.properties.filter((property) => !property.archived).length} active manual propert${manualWorkLibrary.properties.filter((property) => !property.archived).length === 1 ? "y" : "ies"} saved on this device. Sync Library verifies the permanent Drive copy.`,
             );
@@ -1379,8 +1460,21 @@
         renderManualGigsList();renderHomeDueSummary();
     }
 
+    function applySyncScheduledLibrary(before,after){
+        const gate=root.FMRLocalWorkWriterGate;
+        const b=gate?.readBoundary();
+        if(!canProjectSyncGigs()||b?.kind!=="compound-scheduled"||
+            b.libraryBefore!==before||b.libraryAfter!==after||
+            localStorage.getItem(manualWorkContract.MANUAL_WORK_STORAGE_KEY)!==before)
+            throw Error("Scheduled library changed or needs review.");
+        persistManualWork(manualWorkContract.parseManualWorkRecord(after));
+        if(localStorage.getItem(manualWorkContract.MANUAL_WORK_STORAGE_KEY)!==after)
+            throw Error("Scheduled library recovery unconfirmed.");
+        renderManualWorkList();renderHomeDueSummary();
+    }
+
     root.FMRManualGigs = Object.freeze({
-        readSyncGigs,canProjectSyncGigs,applySyncGigs,
+        readSyncGigs,canProjectSyncGigs,applySyncGigs,verifyScheduledLocal,applySyncScheduledLibrary,
         verifyAddressDeletionGigs,
         verifyIncomingAddressDeletionGigs,
         removeReviewedAddressGigs,

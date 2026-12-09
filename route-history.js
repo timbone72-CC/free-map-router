@@ -900,7 +900,7 @@
         function replaceActiveDay(
             history,
             changes,
-            { touch = true, validIds = null } = {},
+            { touch = true, validIds = null, timestamp = null } = {},
         ) {
             const normalized = normalizeRouteHistory(history, validIds);
             const existingPlan = normalized.activePlan;
@@ -964,7 +964,7 @@
             }
 
             const currentDay = activeDay(existingPlan);
-            const now = touch ? nextTimestamp() : currentDay.updatedAt;
+            const now = touch ? (timestamp ?? nextTimestamp()) : currentDay.updatedAt;
             const nextDay = {
                 ...currentDay,
                 dayContext: Object.hasOwn(changes, "dayContext")
@@ -1014,6 +1014,7 @@
             stored,
             replaceStoredDayContext,
             validIds,
+            timestamp = null,
         ) {
             if (!stored?.activePlan || !incoming?.activePlan) {
                 return incoming;
@@ -1033,7 +1034,7 @@
                     google: incomingDay.google,
                     basic: incomingDay.basic,
                 },
-                { touch: true, validIds },
+                { touch: true, validIds, timestamp },
             );
 
             const active = activeDay(next.activePlan);
@@ -1217,7 +1218,7 @@
             };
         }
 
-        function prepareRouteHistoryWrite(storage, history, validIds = null) {
+        function prepareRouteHistoryWrite(storage, history, validIds = null, {timestamp=null}={}) {
             const replaceStoredDayContext = Boolean(
                 history?.[DAY_CONTEXT_REPLACE],
             );
@@ -1261,6 +1262,7 @@
                     stored,
                     replaceStoredDayContext,
                     validIds,
+                    timestamp,
                 );
             }
 

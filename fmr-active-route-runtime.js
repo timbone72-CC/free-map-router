@@ -139,7 +139,7 @@
                     }else if(e.kind!=="route"||!actions.has(e.action)){
                         return emit({status:"review",code:"ROUTE_OWNER_REVIEW"});
                     }
-                    const staged=["work-row","compound-gig","compound-plan"].includes(writerGate?.readBoundary?.()?.kind)&&
+                    const staged=["work-row","compound-gig","compound-plan","compound-scheduled"].includes(writerGate?.readBoundary?.()?.kind)&&
                         typeof runtime.recoverWorkWrite==="function"
                         ?await runtime.recoverWorkWrite(e)
                         :writerGate?.readBoundary?.()?.kind==="route-slot"&&typeof runtime.recoverRouteWrite==="function"
@@ -151,7 +151,7 @@
                         retainSelection:e.kind==="route"&&e.action==="clear-plan",
                         ...(e.kind==="route"&&(e.action==="route-slot"||writerGate&&
                             ["complete-stop","map-complete","remaining-replan","day-context","workbook-pending",
-                                "workbook-start","clear-workbook","google-optimize","google-insert","day-assignment"].includes(e.action))
+                                "workbook-start","clear-workbook","google-optimize","google-insert","day-assignment","scheduled-gig"].includes(e.action))
                             ?{routeWrite:true,...(e.action==="route-slot"?{}:{ownerAction:e.action})}:{}),
                         ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{}),
                         ...(e.kind==="route"&&["route-slot","complete-stop","map-complete","remaining-replan","day-context"].includes(e.action)
@@ -184,7 +184,7 @@
                         return emit({status:"synced",projected:!!recovered.applied});
                     }
                     if(!s.joined)return emit({status:"review",code:"ROUTE_DEVICE_JOIN"});
-                    if(["route-slot","work-row","compound-gig","compound-plan"].includes(s.boundary)){
+                    if(["route-slot","work-row","compound-gig","compound-plan","compound-scheduled"].includes(s.boundary)){
                         let release=()=>{};
                         try{
                             if(writerGate)release=writerGate.beginCapture();

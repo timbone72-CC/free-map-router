@@ -1326,3 +1326,80 @@ other route version is a distinct owner action; review separately rather
 than changing it as part of implicit preparation. Broader local-only
 recovery and operator acceptance remain open. Rollback by a reviewed
 corrective commit on this draft, retaining unresolved local evidence.
+
+## Scheduled gig materialization compound boundary — 2026-12-09 Central
+
+Level 3 inactive-draft continuation from 101b4c47ca96419210f300c03b2aa99aacc2f0e9.
+Owner authorized extending the existing compound recovery journal to
+cover scheduled gig materialization and exact template advancement.
+Reconciled the current governing scope and affected ownership map. No
+additional storage owner, new journal key, cloud schema, API, permission,
+workbook change, deployment, or activation authorized.
+
+The actual scheduled Add to Route handler previously wrote the new gig,
+route membership, and advanced template separately. Isolated interruption
+at either later write left the template due and a retry generated a
+second occurrence; failure of the library write could still request route
+publication. The configured writer now records the existing history/gigs/
+planning bytes, exact before/after library bytes, immutable new Gig_ID,
+template identity, and original calendar date/timestamp in the existing
+scoped write-ahead journal as a scheduled compound transition.
+
+The journal validates a single new normal gig against its due template,
+the exact anchored next recurrence produced by the existing library
+owner, and the exact route membership produced by the canonical route
+history owner. Preparation captures deterministic timestamps without
+changing defaults for other callers. The three local writes use the
+existing byte-specific permits. Planning, unrelated properties/templates,
+other occurrences and pending workbook data are retained. A prepared or
+partially committed scheduled marker is resumed using the recorded bytes,
+not a new gig or recalculation with the current date. Local startup and
+the unified route recovery path reuse the same owner writers. Another
+scheduled addition, independent library save, or incoming route
+projection cannot supersede an unresolved scheduled marker. If the
+earlier scope was local-only, completing the scheduled transition restores
+that fence; it does not authorize route publication.
+
+A matching scheduled owner notification can capture only after the
+local compound operation is complete. The acknowledged prior digest
+must match for ordinary publication; the exact staged route operation
+appends behind an immutable offline head, and an already staged save
+does not append again on restart. An incomplete marker is not eligible
+for explicit join or review publication. Library data is not embedded
+in the active-route payload. Its remote synchronization remains with
+the existing permanent Manual Work Library owner; the existing Sync
+Library action remains the retry path once local route recovery is clear.
+An incompatible earlier local divergence or changed saved reference
+still requires review, rather than automatic publication or repair.
+
+Evidence: actual Add to Route handler exercised with real local storage
+contracts and injected interruption before the gig, history, template,
+and journal writes, in both ordinary and pre-existing local-only scope.
+Reopened recovery preserved the exact Gig_ID, due date, both route
+versions, pending workbook references and single cadence advancement.
+Duplicate retry, competing library write, incomplete marker deletion and
+projection over interrupted work are blocked. Existing authenticated
+runtime fixture verifies a partial scheduled transition behind an
+immutable offline head, rejection of a mismatched notification, exact
+append, restart after queue commit, and eventual ordered fixture
+acknowledgment with no library field in the route payload. The initial
+runtime fixture targeted a completed workbook stop and failed on the
+existing completed-work invariant. Corrected the fixture to start the
+next pending route before adding scheduled work; did not change that
+separate route behavior. Final affected-owner verification: 111/111
+tests passed, zero failures; changed JavaScript syntax and diff checks
+passed. Updated exact affected workspace cache pins and corresponding
+offline asset assertions; other pins and loading order retained.
+
+No workbook/router integration contract or handoff format change:
+the original exact Order ID/Gig_ID separation and pending inbox are
+preserved. Reuse the existing integration and field evidence. The
+local compound journal is not an atomic transaction across the separate
+Drive files and does not establish concurrent cross-device recurrence
+deduplication, a new authorization, or live-device acceptance. The
+existing library synchronization can still require manual retry. Broader
+local-only compound recovery, other route boundaries, final exact-head
+CI, independent preservation, explicit Level 3 approval and candidate
+acceptance remain open. ACTIVE_ROUTE_SYNC_ENABLED remains false. No
+live writes or deployment. Rollback by reviewed corrective commit on
+this inactive draft, retaining unresolved local recovery evidence.
