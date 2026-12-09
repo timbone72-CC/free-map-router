@@ -1,6 +1,6 @@
 # FRN candidate release utility — Batch 1
 
-**Status (2026-12-08):** normal release entry point and in-transaction rollback integrated and offline-tested; authenticated read-only compatibility passed. Not merged, not accepted for live execution. Development hold remains active; ordinary development is not authorized. No workbook/router integration impact. Historical planner-only records remain evidence, not current execution instructions.
+**Status (2026-12-08):** normal release entry point and in-transaction rollback integrated and offline-tested; authenticated read-only compatibility passed. Merged as PR #302 after both mandatory checks and explicit owner approval of the documented limitations. No live combined transaction has been accepted. Development hold remains active; ordinary development is not authorized. No workbook/router integration impact. Historical planner-only records remain evidence, not current execution instructions.
 
 ## Current entry point and boundaries
 
@@ -25,8 +25,8 @@ Final tested code commit: `5fd8f48e9bb04dceb9801bbfe2863fd2787f37ee`. Owner-supp
 - [Configuration baseline approval](2026-12-08_CONFIGURATION_BASELINE_APPROVAL.md) and pinned approved_configuration_reference.json remain the authoritative drift reference, not security certification.
 - [Historical PR299 release evidence](2026-12-08_PR299_RELEASE_EVIDENCE.md): exact commit-tag digest required; Cloud Build results.images was empty; latestReadyRevision is not proof of a named candidate's readiness.
 
-## Remaining before Batch 1 acceptance
+## Accepted limitations and remaining live verification
 
-Authenticated read-only compatibility is complete within the historical harness scope above. D12 tooling review: npm ci uses the lockfile, but node:22, the pack image, the buildpacks builder:latest and GOOGLE_NODEJS_VERSION=22.x.x remain floating; immutable release digests protect selected deployments, not reproducibility of future builds. Recommend retaining the working build configuration and deferring controlled tool pinning to separately authorized maintenance; owner acceptance of this residual risk is pending. Standalone rollback retains the previously proven manual method; live combined transaction acceptance is deferred to a separately authorized necessary release, subject to owner acceptance and fresh checks. Level 3 pre-merge approval and normal protected PR checks are required. No ordinary development, release activation, merge, hold lift, or new permissions authorized by this README.
+Authenticated read-only compatibility is complete within the historical harness scope above. D12 tooling review: npm ci uses the lockfile, but node:22, the pack image, the buildpacks builder:latest and GOOGLE_NODEJS_VERSION=22.x.x remain floating; immutable release digests protect selected deployments, not reproducibility of future builds. The owner accepted retaining the working build configuration and deferring controlled tool pinning to separately authorized maintenance in PR #302. The owner accepted retaining the previously proven manual standalone rollback method and deferring live combined transaction acceptance to a separately authorized necessary release with fresh checks. Level 3 pre-merge approval and normal protected PR checks passed for PR #302. Future changes and releases retain all applicable approvals and gates. This README does not authorize ordinary development, live release, hold lift, or new permissions.
 
-The branch contains no application runtime changes. No DC calls, live Cloud writes, or permission changes in this CLI integration step.
+PR #302 contains no application runtime changes. No DC calls, live Cloud writes, or permission changes in this CLI integration step.
