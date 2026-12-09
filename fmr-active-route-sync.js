@@ -208,6 +208,12 @@ function prepareRouteUpdate(record, operation, context) {
                     "GIG_SYNC_ROUTE_REVIEW");
                 if(Object.hasOwn(record.payload,"independentGigs"))payload.independentGigs=copy(record.payload.independentGigs);
             }else{
+                for(const t of operation.transfers??[]){
+                    if(t.direction!=="move")continue;
+                    const old=record.payload.work?.gigs.find(g=>g.id===t.id);
+                    requireOk(old&&sharedRecord.stops[old.stopId]?.generation===
+                        record.payload.generations[old.stopId],"ROUTE_SYNC_REFERENCE_CONFLICT");
+                }
                 const rows=membership.apply(record.payload,payload,operation.transfers??[]);
                 if(rows.length||Object.hasOwn(record.payload,"independentGigs")||
                     operation.transfers?.some(t=>t.direction==="delete"))payload.independentGigs=rows;

@@ -50,7 +50,8 @@
                 ...(Object.hasOwn(target,"deletedIndependentGigs")
                     ?["deletedIndependentGigs"]:[]),
                 ...(Object.hasOwn(target,"deletedRoutedGigs")?["deletedRoutedGigs"]:[]),
-                ...(Object.hasOwn(target,"movedIndependentGigs")?["movedIndependentGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
+                ...(Object.hasOwn(target,"movedIndependentGigs")?["movedIndependentGigs"]:[]),
+                ...(Object.hasOwn(target,"movedRoutedGigs")?["movedRoutedGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
                 typeof target.base.epoch==="string"&&Number.isSafeInteger(target.base.revision)&&target.base.revision>=0&&
                 typeof target.base.digest==="string"&&/^[0-9a-f]{64}$/.test(target.base.digest),"LOCAL_WORK_TARGET");
             history(target.history);work.validate(target.history,target.work);
@@ -61,6 +62,13 @@
             const deleted=[...(target.deletedIndependentGigs??[]),...(target.deletedRoutedGigs??[])];
             independent.validateCollection(deleted);
             const present=new Set(rows.map(row=>row.gig.id));
+            const routedMoves=target.movedRoutedGigs??[];
+            independent.validateCollection(routedMoves);
+            check(routedMoves.every(old=>{
+                const next=target.work.gigs.find(g=>g.id===old.gig.id);
+                return validIds().has(old.gig.stopId)&&next&&old.gig.stopId!==next.stopId&&
+                    old.gig.createdAt===next.createdAt;
+            }),"LOCAL_WORK_MAPPING");
             const moved=target.movedIndependentGigs??[];
             independent.validateCollection(moved);
             check(moved.every(old=>{
@@ -82,6 +90,14 @@
             allowed();
         }
         function plan(before,target){
+            for(const incoming of target.work.gigs){
+                const local=before.gigs.find(g=>g.id===incoming.id);
+                if(!local||local.stopId===incoming.stopId)continue;
+                const old=(target.movedRoutedGigs??[]).find(row=>row.gig.id===incoming.id);
+                check(old&&equal(old.gig,local)&&
+                    equal(before.planning.find(p=>p.kind==="gig"&&p.workItemId===incoming.id)??null,old.planning??null),
+                    "LOCAL_WORK_GIG_IDENTITY");
+            }
             const differences=work.review(target.history,target.work,before.gigs,before.planning);
             const next=work.adopt(target.history,target.work,before.gigs,before.planning,differences);
             // Exact reviewed independent upserts only. Absence in a remote

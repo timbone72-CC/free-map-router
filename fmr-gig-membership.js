@@ -2,9 +2,10 @@
     "use strict";
     const node=typeof module==="object"&&module.exports;
     const api=factory(node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync,
-        node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync);
+        node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync,
+        node?require("./route-history.js"):root.FMRRouteHistory);
     if(node)module.exports=api;else root.FMRGigMembership=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(work,independent){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(work,independent,routes){
     "use strict";
     const copy=v=>JSON.parse(JSON.stringify(v));
     const sorted=v=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?
@@ -46,7 +47,7 @@
                 (t.direction!=="unselect"||Object.hasOwn(t,"updatedAt"))&&
                 (!Object.hasOwn(t,"updatedAt")||["out","unselect"].includes(t.direction)&&typeof t.updatedAt==="string"&&
                     Number.isFinite(Date.parse(t.updatedAt))&&new Date(t.updatedAt).toISOString()===t.updatedAt)&&typeof t.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id)&&
-                !ids.has(t.id)&&["in","out","unselect","delete"].includes(t.direction),"GIG_SYNC_INVALID");
+                !ids.has(t.id)&&["in","out","unselect","delete","move"].includes(t.direction),"GIG_SYNC_INVALID");
             ids.add(t.id);
         }
         return transfers;
@@ -72,10 +73,31 @@
         validateTransfers(transfers);
         const before=routed(previous),after=routed(next),saved=independentRows(previous);
         const expected=expectedTransfers(previous,next);
-        check(equal(transfers.filter(t=>t.direction!=="unselect")
+        check(equal(transfers.filter(t=>!["unselect","move"].includes(t.direction))
             .map(({id,direction})=>({id,direction:direction==="delete"?"out":direction})).sort((a,b)=>a.id.localeCompare(b.id)),expected));
         for(const t of transfers){
-            if(t.direction==="unselect"){
+            if(t.direction==="move"){
+                const old=before.get(t.id),dest=after.get(t.id);
+                check(transfers.length===1&&old&&dest&&old.gig.stopId!==dest.gig.stopId&&
+                    equal(old.planning,dest.planning),"GIG_SYNC_IDENTITY");
+                const expectedHistory=routes.prepareRoutedGigMove(previous.history,old.gig,dest.gig,
+                    {now:next.history.activePlan?.updatedAt});
+                check(equal(expectedHistory,next.history)&&
+                    Object.entries(next.generations).every(([id,generation])=>
+                        !Object.hasOwn(previous.generations,id)||previous.generations[id]===generation),
+                    "GIG_SYNC_ROUTE_REVIEW");
+                const sortRows=(rows,key)=>[...rows].sort((a,b)=>key(a).localeCompare(key(b)));
+                check(equal(sortRows(next.work.gigs,g=>g.id),
+                    sortRows(previous.work.gigs.map(g=>g.id===t.id?dest.gig:g),g=>g.id))&&
+                    equal(sortRows(next.work.planning,p=>p.kind+":"+p.workItemId),
+                        sortRows(previous.work.planning,p=>p.kind+":"+p.workItemId)),
+                    "GIG_SYNC_ROUTE_REVIEW");
+                const day=previous.history.activePlan.days.find(d=>
+                    [d.google,d.basic].some(s=>s?.gigIdsByStopId?.[old.gig.stopId]?.includes(t.id)));
+                if(Object.hasOwn(previous,"timing"))check(
+                    equal(next.timing,previous.timing.filter(row=>row.dayId!==day.dayId)),"GIG_SYNC_ROUTE_REVIEW");
+                else check(!next.timing?.length,"GIG_SYNC_ROUTE_REVIEW");
+            }else if(t.direction==="unselect"){
                 const source=saved.get(t.id);
                 check(source?.gig.routeIncluded===true&&!before.has(t.id)&&!after.has(t.id));
                 saved.set(t.id,{...source,gig:{...source.gig,routeIncluded:false,updatedAt:t.updatedAt}});
@@ -104,8 +126,9 @@
         // even where another route action edits their mutable details.
         for(const [id,old] of before){
             const current=after.get(id);
-            if(current)check(current.gig.createdAt===old.gig.createdAt&&current.gig.stopId===old.gig.stopId&&
-                current.generation===old.generation,"GIG_SYNC_IDENTITY");
+            if(current&&!transfers.some(t=>t.id===id&&t.direction==="move"))
+                check(current.gig.createdAt===old.gig.createdAt&&current.gig.stopId===old.gig.stopId&&
+                    current.generation===old.generation,"GIG_SYNC_IDENTITY");
         }
         const result=[...saved.values()].map(copy);
         independent.validateCollection(result);

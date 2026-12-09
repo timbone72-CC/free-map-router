@@ -978,6 +978,23 @@
                 );
                 nextGig = nextGigs.find((gig) => gig.id === previous.id);
 
+                if(root.FMRActiveRouteOwnerEvents&&previous.routeIncluded&&previous.stopId!==nextGig.stopId){
+                    const priorHistory=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
+                    const movedHistory=root.FMRRouteHistory.prepareRoutedGigMove(
+                        priorHistory,previous,nextGig,{validIds:currentStopIds()});
+                    const priorGigs=manualGigs.slice();
+                    persistManualGigs(nextGigs);
+                    try{
+                        routeHistory=writeRouteHistory(localStorage,movedHistory,currentStopIds());
+                    }catch(error){
+                        // No asynchronous handoff between the two writes.
+                        // Only undo the gig if the route write did not commit.
+                        const actual=routeHistoryContract.readRouteHistory(localStorage,currentStopIds());
+                        if(JSON.stringify(actual)===JSON.stringify(priorHistory))persistManualGigs(priorGigs);
+                        throw error;
+                    }
+                    refreshActiveRouteFromHistory();
+                }else{
                 if (
                     previous.routeIncluded &&
                     (previous.stopId !== nextGig.stopId || !nextGig.routeIncluded)
@@ -990,6 +1007,7 @@
                     (!previous.routeIncluded || previous.stopId !== nextGig.stopId)
                 ) {
                     changeGigRouteMembership(nextGig, true);
+                }
                 }
             } else {
                 nextGig = createGig(

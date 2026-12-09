@@ -857,3 +857,56 @@ remain. Preserve accepted field deferments. No live data, workbook,
 configuration, infrastructure, permission or release changes. Keep both
 activation holds and the PR draft; rollback through a reviewed corrective
 commit on the draft only.
+
+## Routed occurrence identity follow-up — inactive draft
+
+Baseline `2db774ed15945ef12df80e253400a7864cbea64d`. Operator requested
+continuation, not activation or merge.
+
+The existing manual-gig remove/add toggle targets the active Day and
+cannot prove preservation of the original Day. The route-history owner
+now provides a deterministic exact routed move preparation using the
+original occurrence's single Day and original Google/Basic membership.
+Keep the plan ID, active Day, exact workbook IDs/pay, unrelated work and
+other Days/completions. Replace a removed gig-only stop in place; insert
+next to the source if unrelated work remains there. Existing destination
+membership keeps its order. Invalidate affected slot timing only. Preserve
+pending workbook state. Reject completed occurrences, ambiguous membership,
+field-origin routes, destination standalone conflicts, and destination
+membership on another Day rather than rewrite those facts.
+
+The configured manual-gig owner uses this preparation before writing;
+legacy/dormant behavior is unchanged. The existing signed route operation
+carries one explicit `move` transfer. Trusted save rederives the exact
+transition, checks both address generations (including a source absent
+from the next route), unchanged unrelated generations/work/planning,
+and retained timing outside the affected Day. Ordinary route replacement
+cannot move a routed occurrence. Receiver requires the acknowledged
+prior row, both live generation mappings and matching local planning
+before changing its address. Existing queue, lock, reservation and
+receipt authority remain. No new service, resource, permission or
+parallel writer. A routed move behind an existing pending operation
+still requires exact deferred route-delta evidence and is not accepted
+by the current tail capture guard.
+
+Focused evidence: initial existing suite 51/51; new signed storage and
+multi-Day tests 2/2; strengthened actual unrelated completion/cross-Day
+boundary test 1/1. Initial new test incorrectly expected full transition
+validation at intent signing; corrected to exercise the trusted save,
+which rejects the implicit move. The fixtures verify existing locked
+planning, exact workbook preservation, original non-active Day,
+unrelated completed work, rejection of completed/cross-Day moves, and
+acknowledged receiving projection. Actual browser/manual UI write and
+crash-boundary acceptance remain unverified. Local gig/history writes
+are still separate owner writes; failure rollback is limited to the
+unchanged prior history case. Do not claim atomic local persistence.
+
+Remaining identity scope: established-collection historical migration
+cannot be made generally safe from current collection absence; durable
+historical identity/deletion evidence would expand the existing storage
+contract and needs a separate owner scope decision. No implicit import
+or permanent history registry introduced. Preserve prior queue capacity,
+rapid capture, retired-generation, integration, independent preservation,
+and field acceptance blockers and accepted deferments. Keep draft and
+activation false. No live data, workbook, deployment or infrastructure
+change. Rollback through reviewed corrective commit on draft only.

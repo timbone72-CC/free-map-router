@@ -311,7 +311,17 @@
                     "GIG_SYNC_IDENTITY");
                 moved.push({...copy(old),gig:{...old.gig,stopId:from.localId}});
             }
+            const routedMoved=[];
+            for(const old of priorRouted){
+                const next=r.payload.work?.gigs.find(g=>g.id===old.gig.id);
+                if(!next||old.gig.stopId===next.stopId)continue;
+                const from=m.references.find(ref=>ref.serverId===old.gig.stopId&&ref.generation===old.generation);
+                const to=m.references.find(ref=>ref.serverId===next.stopId&&ref.generation===r.payload.generations[next.stopId]);
+                check(from&&to&&old.gig.createdAt===next.createdAt,"GIG_SYNC_IDENTITY");
+                routedMoved.push({...copy(old),gig:{...old.gig,stopId:from.localId}});
+            }
             return {...r.target,
+                ...(routedMoved.length?{movedRoutedGigs:routedMoved}:{}),
                 ...(moved.length?{movedIndependentGigs:moved}:{}),
                 ...(deleted.length?{deletedIndependentGigs:deleted}:{}),
                 ...(deletedRouted.length?{deletedRoutedGigs:deletedRouted}:{})};
@@ -818,11 +828,23 @@
                     if(prior){
                         const ref=m.references.find(r=>r.localId===before.stopId&&r.serverId===prior.stopId&&
                             r.generation===oldRoute.generations[prior.stopId]);
-                        check(ref&&after.id===before.id&&after.stopId===before.stopId&&
+                        check(ref&&after.id===before.id&&
                             after.createdAt===before.createdAt&&after.routeIncluded===before.routeIncluded&&
                             semantic(prior,{...before,stopId:ref.serverId})&&
                             semantic(current.gigs.find(g=>g.id===before.id),after),
                             "GIG_SYNC_IDENTITY");
+                        if(after.stopId!==before.stopId){
+                            const dest=m.references.find(r=>r.localId===after.stopId);
+                            check(dest&&route.generations[dest.serverId]===dest.generation&&
+                                semantic(route.work.gigs.find(g=>g.id===before.id),{...after,stopId:dest.serverId}),
+                                "GIG_SYNC_IDENTITY");
+                            const transfers=[{id:before.id,direction:"move"}];
+                            const rows=membership.apply(s.payload,route,transfers);
+                            for(const row of rows)localRow(current,m,row);
+                            const expected={...route,...(rows.length||Object.hasOwn(s.payload,"independentGigs")?
+                                {independentGigs:rows}:{})};
+                            return stage(s,m,current,{payload:route,transfers},expected,queued);
+                        }
                         const expectedWork={...oldRoute.work,gigs:oldRoute.work.gigs.map(g=>
                             g.id===prior.id?{...after,stopId:ref.serverId}:g)};
                         check(semantic(route.history,oldRoute.history)&&semantic(route.generations,oldRoute.generations)&&

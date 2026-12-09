@@ -1493,3 +1493,108 @@ test("pristine migration keeps a deliberately cleared workbook export watermark"
     assert.equal(f.writes().length,2);
     f.backupUnchanged();
 });
+
+test("signed routed gig move retains workbook work, locked planning, Day and receiving identity",async()=>{
+    const {webcrypto}=require("node:crypto");
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const gigs=require("../gig-contract.js"),planning=require("../work-item-planning.js");
+    const f=fixture({routeGuard:true}),ws={authorizeActiveRoute:async(actor,credential)=>({...actor,role:"owner",deviceId:credential.deviceId,
+        grantSubject:scope.subject,version:"v1",folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins})};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
+    const service=createActiveRouteHttpService({...config,existingFileIds:pins,key:"a".repeat(64),
+        workspaceStore:ws,grant,store:f.store,fetchImpl:f.fetchImpl});
+    const ctx={actor:{environment:"candidate",...scope},credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>true};
+    const call=(kind,input)=>service.handle(kind,{...ctx,input});
+    const map={workspaceEpoch:f.addresses.epoch,references:[{localId:"local-a",serverId:f.stopId,generation:1}]};
+    const records=new Map(),values=new Map(),sent=[];
+    const routeStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
+    let savedGigs=[],savedPlanning=[],online=true,lose=false;
+    let afterReceipt=null;
+    const copy=v=>JSON.parse(JSON.stringify(v));
+    const create=()=>createUnifiedWorkRuntime({scope:{environment:"candidate",...scope,deviceId},
+        addressController:{withVerifiedRouteMapping:async(o,fn)=>{assert.ok(!o.online||online);return fn(map);}},
+        transport:{read:()=>call("activeRouteRead",null),
+            prepareIntent:(operation,base)=>call("activeRouteIntent",{operation,base}),
+            save:async(operation,proof)=>{sent.push(JSON.stringify({operation,proof}));
+                const result=await call("activeRouteSave",{operation,proof});if(lose)throw Error("lost receipt");return result;}},
+        store:{read:async k=>copy(records.get(k)??null),replace:async(k,v)=>{
+            records.set(k,copy(v));
+            if(v?.pending?.receipt&&afterReceipt){
+                const next=afterReceipt;
+                afterReceipt=null;
+                await next();
+            }
+        },
+        replacePair:async(k1,v1,k2,v2)=>{
+            records.set(k1,copy(v1));
+            records.set(k2,copy(v2));
+        }},
+        locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,routeStorage,
+        gigOwner:{readSyncGigs:()=>copy(savedGigs),canProjectSyncGigs:()=>true,
+            applySyncGigs:(before,after)=>{assert.deepEqual(before,savedGigs);savedGigs=after;}},
+        planningOwner:{readSyncPlanning:()=>copy(savedPlanning),applySyncPlanning:(before,after)=>{
+            assert.deepEqual(before,savedPlanning);savedPlanning=after;}},
+        canProject:()=>true,canUseLocal:()=>true,isConnected:()=>online});
+
+
+
+
+    const added=await f.addressStorage.save(f.addressAuth,f.addressOp());
+    const other=added.receipt.idRemap["local-b"];
+    map.references.push({localId:"local-b",serverId:other,generation:1});
+    const runtime=create(),ids=new Set(["local-a","local-b"]);
+    const original=routes.startPendingRoute(routes.stageWorkbookRoute(
+        routes.normalizeRouteHistory(null),["local-a"],"2026-12-06T12:00:00Z",ids,
+        {"local-a":["WO-1","WO-2"]}).history,ids).history;
+    const gig=gigs.createGig({id:"move-routed",stopId:"local-a",routeIncluded:true,
+        notes:"before move",expectedPay:20},{now:"2026-12-07T12:00:00Z"});
+    savedGigs=[gig];
+    const plan=planning.createPlanningRecord({kind:"gig",workItemId:gig.id,serviceMinutes:25,
+        assignedDate:"2026-12-07",lockedDay:true},{now:"2026-12-07T12:00:00Z"});
+    savedPlanning=[plan];
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(
+        routes.setGigRouteMembership(original,gig,true,ids)),ids);
+    await runtime.joinLocal(await runtime.inspectLocalJoin());
+    await runtime.resumeOutbound();
+    const key=[...records.keys()].find(k=>k.startsWith("active-route-device:"));
+    const previous=copy(records.get(key)),priorHistory=copy(routes.readRouteHistory(routeStorage));
+    const moved={...gig,stopId:"local-b",notes:"corrected address",updatedAt:"2026-12-07T13:00:00.000Z"};
+    const prepared=routes.prepareRoutedGigMove(priorHistory,gig,moved,{
+        now:"2026-12-07T13:00:00.000Z",validIds:ids});
+    savedGigs=[moved];
+    routes.writeRouteHistory(routeStorage,prepared,ids);
+    const movedHistory=copy(routes.readRouteHistory(routeStorage));
+    await runtime.captureGigOwner({kind:"gig",action:"edit",before:gig,after:moved});
+    const pending=copy(records.get(key).pending);
+    assert.deepEqual(pending.operation.transfers,[{id:gig.id,direction:"move"}]);
+    // The generic replacement must still reject a changed routed identity.
+    const implicit=copy(pending.operation);delete implicit.transfers;
+    const invalidProof=await call("activeRouteIntent",{operation:implicit,base:previous.base});
+    await assert.rejects(call("activeRouteSave",{operation:implicit,proof:invalidProof}),
+        {code:"GIG_SYNC_IDENTITY"});
+    await runtime.resumeOutbound();
+    const result=(await call("activeRouteRead",null)).record.payload;
+    assert.deepEqual(result.work.gigs,[{...moved,stopId:other}]);
+    assert.deepEqual(result.work.planning,[plan]);
+    assert.equal(result.history.activePlan.planId,priorHistory.activePlan.planId);
+    assert.equal(result.history.activePlan.activeDayId,priorHistory.activePlan.activeDayId);
+    for(const slot of ["google","basic"]){
+        const route=result.history.activePlan.days[0][slot];
+        assert.deepEqual(route.routeIds,[f.stopId,other]);
+        assert.deepEqual(route.orderIdsByStopId[f.stopId],["WO-1","WO-2"]);
+        assert.deepEqual(route.gigIdsByStopId,{[other]:[gig.id]});
+    }
+    records.set(key,previous);savedGigs=[gig];
+    routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(priorHistory),ids);
+    savedGigs=[{...gig,notes:"local competing edit"}];
+    assert.equal((await create().receiveNewer()).code,"ROUTE_DEVICE_LOCAL_CHANGED");
+    savedGigs=[gig];
+    assert.deepEqual(await create().receiveNewer(),{status:"synced",projected:true});
+    assert.deepEqual(savedGigs,[moved]);
+    assert.deepEqual(savedPlanning,[plan]);
+    assert.deepEqual(copy(routes.readRouteHistory(routeStorage)),movedHistory);
+    assert.equal(f.writes().length,3);
+    f.backupUnchanged();
+});

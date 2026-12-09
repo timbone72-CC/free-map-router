@@ -204,3 +204,41 @@ test("entire plan clear preserves selected gig and planning",()=>{
         }
     },context),{code:"GIG_SYNC_ROUTE_REVIEW"});
 });
+
+test("routed move keeps the original non-active Day, both slot memberships and unrelated completions",()=>{
+    const f=fixture(),h=clone(f.history);
+    const original=h.activePlan.days[0];
+    const otherRoute={...clone(original.google),routeIds:["other-stop"],
+        orderIdsByStopId:{"other-stop":["WO-OTHER"]},workbookPayByStopId:{},
+        gigIdsByStopId:{},gigManagedStopIds:[],schedule:null};
+    const other={...clone(original),dayId:"other-day",google:otherRoute,basic:otherRoute};
+    h.activePlan.workItems.push({kind:"workbook",workItemId:"WO-OTHER",stopId:"other-stop"});
+    h.activePlan.days.push(other);
+    h.activePlan.activeDayId=other.dayId;
+    const ids=new Set([f.a,f.b,"destination","other-stop"]);
+    const clock=new Date(now).toISOString();
+    const multi=clone(routes.normalizeRouteHistory(h));
+    assert.throws(()=>routes.prepareRoutedGigMove(multi,f.gig,
+        {...f.gig,stopId:"other-stop"},{validIds:ids,now:clock}),
+        {code:"GIG_SYNC_ROUTE_REVIEW"});
+    // Complete a different Day's work before moving this occurrence.
+    const normalized=clone(routes.completeActivePlanStop(multi,"other-stop",ids,clock));
+    assert.equal(normalized.activePlan.days[1].completedWorkItems[0].workItemId,"WO-OTHER");
+    const moved={...f.gig,stopId:"destination"};
+    const next=clone(routes.prepareRoutedGigMove(normalized,f.gig,moved,{validIds:ids,now:new Date(now).toISOString()}));
+    assert.equal(next.activePlan.activeDayId,other.dayId);
+    assert.deepEqual(next.activePlan.days[1],normalized.activePlan.days[1]);
+    for(const slot of ["google","basic"]){
+        const old=normalized.activePlan.days[0][slot],n=next.activePlan.days[0][slot];
+        assert.deepEqual(n.routeIds,old.routeIds.map(id=>id===f.b?"destination":id));
+        assert.deepEqual(n.orderIdsByStopId,old.orderIdsByStopId);
+        assert.deepEqual(n.gigIdsByStopId,{"destination":[f.gig.id]});
+    }
+    assert.deepEqual(next.pending,normalized.pending);
+    assert.throws(()=>routes.prepareRoutedGigMove(normalized,
+        {...f.gig,completedDate:"2026-12-07"},{...moved,completedDate:"2026-12-07"},{validIds:ids,now:new Date(now).toISOString()}),
+        {code:"GIG_SYNC_ROUTE_REVIEW"});
+    const completed=clone(routes.completeActivePlanStop(f.history,f.b,new Set([f.a,f.b]),now));
+    assert.throws(()=>routes.prepareRoutedGigMove(completed,f.gig,moved,{validIds:ids,now:new Date(now).toISOString()}),
+        {code:"GIG_SYNC_ROUTE_REVIEW"});
+});

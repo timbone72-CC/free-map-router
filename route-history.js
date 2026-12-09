@@ -1881,6 +1881,69 @@
             return markCompatibilityMutation(normalized);
         }
 
+        // Exact occurrence move, preserving its existing Day and slot
+        // membership. Never remove/re-add through the active-Day toggle.
+        function prepareRoutedGigMove(history,before,after,{now=nextTimestamp(),validIds=null}={}){
+            const h=normalizeRouteHistory(history,validIds);
+            const p=h.activePlan,from=before?.stopId,to=after?.stopId,id=before?.id;
+            const check=ok=>{if(!ok)throw Object.assign(
+                Error("Routed gig address change needs review; existing work is kept."),
+                {code:"GIG_SYNC_ROUTE_REVIEW"});};
+            check(p&&id&&after?.id===id&&from&&to&&from!==to&&
+                before.createdAt===after.createdAt&&before.routeIncluded===true&&after.routeIncluded===true&&
+                !before.completedDate&&!after.completedDate&&
+                (!validIds||validIds.has(from)&&validIds.has(to))&&normalizedTimestamp(now)===now);
+            const item=p.workItems.find(x=>x.kind==="gig"&&x.workItemId===id);
+            const contains=(s)=>Boolean(s?.gigIdsByStopId?.[from]?.includes(id));
+            const affected=p.days.filter(d=>contains(d.google)||contains(d.basic));
+            check(item?.stopId===from&&affected.length===1&&
+                !p.days.some(d=>(d.completedWorkItems??[]).some(x=>x.kind==="gig"&&x.workItemId===id))&&
+                !Object.values(h.pending?.gigIdsByStopId??{}).some(ids=>ids.includes(id))&&
+                !p.standaloneStops.some(x=>x.stopId===to)&&
+                !p.days.some(d=>(d.completedStandaloneStops??[]).some(x=>x.stopId===to)));
+            const day=affected[0];
+            check(!p.days.some(d=>d.dayId!==day.dayId&&[d.google,d.basic].some(s=>s?.routeIds.includes(to))));
+            const update=(s,slot)=>{
+                if(!contains(s))return s;
+                check(s.fieldStart!==true);
+                const gigIds={...s.gigIdsByStopId};
+                const remaining=gigIds[from].filter(x=>x!==id);
+                if(remaining.length)gigIds[from]=remaining;else delete gigIds[from];
+                gigIds[to]=[...(gigIds[to]??[]),id];
+                const managed=new Set(s.gigManagedStopIds);
+                const remove=!remaining.length&&managed.has(from)&&
+                    !(s.orderIdsByStopId[from]??[]).length;
+                const already=s.routeIds.includes(to);
+                const routeIds=remove?s.routeIds.filter(x=>x!==from):s.routeIds.slice();
+                if(!already){
+                    // A gig-only stop keeps its place; if other work stays
+                    // at the old stop, insert the moved occurrence just after it.
+                    const index=remove?s.routeIds.indexOf(from):routeIds.indexOf(from)+1;
+                    routeIds.splice(index,0,to);
+                    managed.add(to);
+                }
+                if(!remaining.length)managed.delete(from);
+                return normalizeRouteSnapshot({...s,routeIds,gigIdsByStopId:gigIds,
+                    gigManagedStopIds:[...managed],schedule:null,
+                    optimizationStatus:s.optimizationStatus==="not_optimized"?
+                        "not_optimized":"manually_changed"},validIds,slot==="google");
+            };
+            const nextDay={...day,google:update(day.google,"google"),basic:update(day.basic,"basic"),
+                revision:day.revision+1,updatedAt:now};
+            const workItems=p.workItems.map(x=>x===item?{...x,stopId:to}:x);
+            const standaloneStops=p.standaloneStops.slice();
+            if(!workItems.some(x=>x.stopId===from)&&routeStopIds(nextDay.google,nextDay.basic).includes(from)){
+                standaloneStops.push({stopId:from,assignedDate:day.dayContext?.routeDate??null,lockedDay:false});
+            }
+            const next=attachCompatibility({activePlan:normalizeRoutePlan({
+                ...p,workItems,standaloneStops,revision:p.revision+1,updatedAt:now,
+                days:p.days.map(d=>d.dayId===day.dayId?nextDay:d)
+            }),pending:h.pending});
+            Object.defineProperty(next,EXPECTED_REPLAN_BASIS,{value:JSON.stringify(p)});
+            Object.defineProperty(next,DISCARD_GOOGLE_SCHEDULE,{value:true});
+            return next;
+        }
+
         function workbookRouteRelation(history, sourceUpdatedAt) {
             const normalized = normalizeRouteHistory(history);
             const incomingTimestamp = normalizedTimestamp(sourceUpdatedAt);
@@ -2448,6 +2511,7 @@
             replaceDayContext,
             replaceRoute,
             setGigRouteMembership,
+            prepareRoutedGigMove,
             setRouteOptimizationStatus,
             stageWorkbookRoute,
             writeVerifiedPendingWorkbookRoute,
