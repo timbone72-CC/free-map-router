@@ -75,14 +75,15 @@ test("manual route-order controls invalidate an optimizer label", () => {
         app.indexOf("function renderRouteList"),
         app.indexOf("function renderRouteChoice"),
     );
-    assert.match(
-        routeRenderer,
-        /upBtn\.addEventListener[\s\S]*persistActiveRoute\("manually_changed"\)/,
-    );
-    assert.match(
-        routeRenderer,
-        /downBtn\.addEventListener[\s\S]*persistActiveRoute\("manually_changed"\)/,
-    );
+    for (const [button, nextButton] of [["upBtn", "downBtn"], ["downBtn", "removeBtn"]]) {
+        const start = routeRenderer.indexOf(`${button}.addEventListener`);
+        const end = routeRenderer.indexOf(`const ${nextButton} =`, start);
+        assert.ok(start >= 0 && end > start);
+        assert.match(
+            routeRenderer.slice(start, end),
+            /persistActiveRoute\("manually_changed",\s*\{\s*publish:\s*true\s*\}\)/,
+        );
+    }
 });
 
 test("clearing or completing the final stop resets an empty route", () => {
