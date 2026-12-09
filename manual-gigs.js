@@ -1182,6 +1182,9 @@
         if (!pendingStartWasAvailable) return;
         pendingStartWasAvailable = false;
         if (routeHistory.pending?.routeIds.length) return;
+        // Configured app owner already committed the combined workbook
+        // and selected-gig route. Never write or notify a second time.
+        if(root.FMRLocalWorkWriterGate)return;
 
         let nextHistory = routeHistory;
         let includedCount = 0;

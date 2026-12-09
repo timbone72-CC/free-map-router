@@ -760,7 +760,7 @@
         }
         // Explicit owner notification only. No inference of independent
         // creation/deletion from the entire saved-gig collection.
-        function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false,routeWrite=false}={}){
+        function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false,routeWrite=false,ownerAction="route-slot"}={}){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
@@ -768,6 +768,7 @@
                 let current=snapshot();
                 const b=boundary(),compound=b?.kind==="compound-gig"&&
                     b.event.kind==="route"&&b.event.action==="clear-manual-work";
+                const planCompound=b?.kind==="compound-plan";
                 if(!b&&(routeWrite===true||clearIndependentSelections===true)&&writerGate?.readBoundary){
                     // A slot notification without a write-ahead record is
                     // a no-op only if the exact acknowledged tip matches.
@@ -775,13 +776,15 @@
                         root.pending?.localDigest??root.localDigest),"ROUTE_DEVICE_LOCAL_BOUNDARY");
                     return {pending:!!root.pending};
                 }
-                if(compound){
-                    check(clearIndependentSelections===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                if(compound||planCompound){
+                    check(compound?clearIndependentSelections===true:ownerAction==="day-assignment",
+                        "ROUTE_DEVICE_LOCAL_BOUNDARY");
                     const result=await settleCompound(root,m,b);
                     if(result.done)return {pending:!!root.pending};
                     current=result.current;
                 }else if(b){
-                    check(routeWrite===true&&b.kind==="route-slot","ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    check(routeWrite===true&&b.kind==="route-slot"&&(b.action??"route-slot")===ownerAction,
+                        "ROUTE_DEVICE_LOCAL_BOUNDARY");
                     const phase=writerGate.boundaryState(b);
                     const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
                     if(phase==="prepared"){
@@ -802,7 +805,10 @@
                 }
                 const payload=await canonicalRoute(current,m);
                 let s=root,queuedState=null;
-                if(root.pending&&compound){
+                if(root.pending&&(compound||planCompound||b?.kind==="route-slot"&&ownerAction!=="route-slot")){
+                    // The recorded before snapshot was verified above.
+                    // Keep all prior queue entries immutable and append
+                    // this exact owner transition rather than coalescing.
                     s=await queueTip(root);queuedState=root;
                 }else if(root.pending){
                     const head=root.pending,last=root.tail?.at(-1)??head;
@@ -926,7 +932,7 @@
             return queueTip(root);
         }
         async function settleCompound(root,m,b){
-            check(b?.kind==="compound-gig","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(["compound-gig","compound-plan"].includes(b?.kind),"ROUTE_DEVICE_LOCAL_BOUNDARY");
             const phase=writerGate.boundaryState(b);
             const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
             const current=snapshot();
@@ -942,16 +948,18 @@
             }
             check(await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
             const ids=new Set(m.references.map(r=>r.localId));
-            const history=JSON.parse(b.after.history),gigs=JSON.parse(b.after.gigs);
+            const history=JSON.parse(b.after.history),gigs=JSON.parse(b.after.gigs??"[]"),
+                planning=JSON.parse(b.after.planning??"[]");
             check(semantic(history,copy(routes.normalizeRouteHistory(history,ids)))&&
-                gigs.every(g=>ids.has(g.stopId)),"ROUTE_DEVICE_GENERATION");
+                (b.kind==="compound-plan"||gigs.every(g=>ids.has(g.stopId))),"ROUTE_DEVICE_GENERATION");
             if(phase==="partial")writerGate.finishCompound(b,{
                 gigs:()=>gigOwner.applySyncGigs(current.gigs,gigs),
+                planning:()=>planningOwner.applySyncPlanning(current.planning,planning),
                 history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(history),ids)
             });
             const next=snapshot();
-            check(writerGate.boundaryState(b)==="committed"&&semantic(next.history,history)&&semantic(next.gigs,gigs),
-                "ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(writerGate.boundaryState(b)==="committed"&&semantic(next.history,history)&&
+                semantic(next.gigs,gigs)&&semantic(next.planning,planning),"ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(refreshPresentation)check(refreshPresentation(history)===true,"LOCAL_WORK_PRESENTATION");
             return {done:false,current:next};
         }
@@ -1176,11 +1184,12 @@
         }
         async function recoverWorkWrite(event=null){
             const b=boundary();
-            check(["work-row","compound-gig"].includes(b?.kind)&&
+            check(["work-row","compound-gig","compound-plan"].includes(b?.kind)&&
                 (!event||semantic(event,b.event)||b.kind==="compound-gig"&&
                     b.event.action==="membership"&&semantic(event,{kind:"route",action:"gig-membership"})),
                 "ROUTE_DEVICE_LOCAL_BOUNDARY");
             const e=b.event;
+            if(b.kind==="compound-plan")return captureRoute({ownerAction:"day-assignment"});
             if(b.kind==="compound-gig"&&e.kind==="route")
                 return captureRoute({clearIndependentSelections:true});
             if(b.kind==="compound-gig"&&e.action==="membership")return captureGig(e,true);
@@ -1189,8 +1198,10 @@
                 return captureGig(e,"route-planning");
             return capturePlanningOwner(e);
         }
-        function recoverRouteWrite(){
-            return captureRoute({coalesceUnsent:true,routeWrite:true});
+        function recoverRouteWrite(event=null){
+            const b=boundary(),action=b?.action??"route-slot";
+            check(!event||semantic(event,{kind:"route",action}),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            return captureRoute({coalesceUnsent:true,routeWrite:true,ownerAction:action});
         }
         function localReviewStatus(){
             return serial(async()=>{

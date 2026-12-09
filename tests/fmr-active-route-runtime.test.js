@@ -328,3 +328,49 @@ test("actual route slot owner does not publish rolling-backup local-only clear o
     assert.deepEqual(calls,["route-slot"]);
     assert.equal(writes.at(-1).options.recordRouteSlot,true);
 });
+
+test("configured Google order and schedule commit one exact route-owner write",()=>{
+    const vm=require("node:vm"),fs=require("node:fs");
+    const routes=require("../route-history.js");
+    const source=fs.readFileSync(require.resolve("../app.js"),"utf8");
+    const start=source.indexOf("    applyGoogleRouteResult(request, response,");
+    const end=source.indexOf("    googleInsertionContext(",start);
+    assert.ok(start>=0&&end>start);
+    const raw=new Map(),writes=[],markers=[],ids=new Set(["a","b"]);
+    const storage={getItem:k=>raw.get(k)??null,setItem:(k,v)=>{raw.set(k,v);writes.push(k);}};
+    const history=routes.normalizeRouteHistory({version:6,
+        google:{routeIds:["a","b"],orderIdsByStopId:{a:["A"],b:["B"]}},
+        basic:{routeIds:["a","b"],orderIdsByStopId:{a:["A"],b:["B"]}},
+        pending:{routeIds:["b"],sourceUpdatedAt:"2026-12-07T12:00:00Z",orderIdsByStopId:{b:["NEXT"]}}});
+    routes.writeRouteHistory(storage,history,ids);
+    writes.length=0;
+    const gate={assertWrite(){},prepareRouteWrite:(_s,_k,v,action)=>markers.push({v,action})};
+    const context={localStorage:storage,routeHistory:routes.readRouteHistory(storage),jobs:[{id:"a"},{id:"b"}],
+        savedJobIds:()=>ids,replaceRoute:routes.replaceRoute,setRouteOptimizationStatus:routes.setRouteOptimizationStatus,
+        writeRouteHistory:routes.writeRouteHistory,FMRRouteHistory:routes,FMRLocalWorkWriterGate:gate,
+        FMRGoogleRouteContract:{validateBackendResponse:(_r,v)=>v,applyOrderedStopIds:(stops,order)=>order.map(id=>stops.find(s=>s.id===id))},
+        activeRouteSlot:"basic",routeIds:["a","b"],renderRouteList(){},renderJobsList(){},renderRouteChoice(){}};
+    const bridge=vm.runInNewContext("({"+source.slice(start,end)+"})",context);
+    const schedule={basisKey:"fixture",vehicleStartTime:"2026-12-07T13:00:00Z",
+        vehicleEndTime:"2026-12-07T15:00:00Z",travelDurationSeconds:6000,
+        totalServiceDurationSeconds:600,waitDurationSeconds:0,
+        visits:[{stopId:"b",startTime:"2026-12-07T13:30:00Z"},{stopId:"a",startTime:"2026-12-07T14:20:00Z"}]};
+    const response={orderedStopIds:["b","a"],totalDistanceMeters:1000,totalDurationSeconds:6000};
+    globalThis.FMRLocalWorkWriterGate=gate;
+    try{
+        assert.throws(()=>bridge.applyGoogleRouteResult({},response,{atomicSchedule:true,
+            schedule:{...schedule,visits:[]}}),/invalid workday schedule/);
+        assert.equal(writes.length,0);
+        assert.equal(markers.length,0);
+        bridge.applyGoogleRouteResult({},response,{atomicSchedule:true,schedule});
+    }finally{delete globalThis.FMRLocalWorkWriterGate;}
+    assert.equal(writes.length,1);
+    assert.equal(markers.length,1);
+    assert.equal(markers[0].action,"google-optimize");
+    const saved=routes.readRouteHistory(storage);
+    assert.deepEqual(saved.google.routeIds,["b","a"]);
+    assert.equal(saved.google.schedule.basisKey,schedule.basisKey);
+    assert.deepEqual(saved.basic.routeIds,["a","b"]);
+    assert.deepEqual(saved.pending,history.pending);
+    assert.equal(markers[0].v,storage.getItem(routes.STORAGE_KEY));
+});

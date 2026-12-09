@@ -1327,12 +1327,12 @@
             return normalized;
         }
 
-        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false}={}) {
+        function writeRouteHistory(storage, history, validIds = null, {recordRouteSlot=false,ownerAction=null}={}) {
             let normalized=prepareRouteHistoryWrite(storage,history,validIds);
             const serialized=JSON.stringify(canonicalStoredHistory(normalized));
             root.FMRLocalWorkWriterGate?.assertWrite(storage,STORAGE_KEY,serialized);
-            if(recordRouteSlot)root.FMRLocalWorkWriterGate?.prepareRouteWrite(
-                storage,STORAGE_KEY,serialized);
+            if(recordRouteSlot||ownerAction)root.FMRLocalWorkWriterGate?.prepareRouteWrite(
+                storage,STORAGE_KEY,serialized,ownerAction??"route-slot");
             storage?.setItem?.(STORAGE_KEY,serialized);
             normalized = attachCompatibility({
                 activePlan: normalized.activePlan,
@@ -1386,12 +1386,13 @@
             return invalidateSharedTiming(storage, { stopIds });
         }
 
-        function writeDayContext(storage, dayContext, validIds = null) {
+        function writeDayContext(storage, dayContext, validIds = null, options={}) {
             const current = readRouteHistory(storage, validIds);
             return writeRouteHistory(
                 storage,
                 replaceDayContext(current, dayContext, validIds),
                 validIds,
+                options,
             );
         }
 
@@ -2023,7 +2024,7 @@
         // Read the exact persisted plan, reject invalid references/corruption,
         // and do not rebase or touch the active Day merely to stage an inbox.
         function writeVerifiedPendingWorkbookRoute(storage,routeIds,sourceUpdatedAt,validIds,
-            orderIdsByStopId,workbookPayByStopId,planningDate=null) {
+            orderIdsByStopId,workbookPayByStopId,planningDate=null,options={}) {
             const raw=storage.getItem(STORAGE_KEY);
             const parsed=raw!==null?JSON.parse(raw):null;
             const current=normalizeRouteHistory(parsed);
@@ -2035,7 +2036,7 @@
                 orderIdsByStopId,workbookPayByStopId,planningDate);
             if(staged.result!=="newer")return {history:current,result:staged.result};
             const target=attachCompatibility({activePlan:current.activePlan,pending:staged.history.pending});
-            const saved=writeRouteHistory(storage,target,validIds);
+            const saved=writeRouteHistory(storage,target,validIds,options);
             if(JSON.stringify(saved)!==JSON.stringify(target)||
                 JSON.stringify(readRouteHistory(storage))!==JSON.stringify(target))
                 throw new Error("Pending workbook route could not be verified.");
@@ -2216,7 +2217,7 @@
             return writeRouteHistory(storage, next, validIds);
         }
 
-        function commitRemainingReplan(storage, expected, orderedIds, validIds = null) {
+        function commitRemainingReplan(storage, expected, orderedIds, validIds = null, options={}) {
             if (typeof storage?.getItem !== "function" ||
                 typeof storage?.setItem !== "function") {
                 throw new Error("Route storage is unavailable. Nothing was changed.");
@@ -2276,7 +2277,7 @@
                 Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
             }
             Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: expected.planBasis });
-            return writeRouteHistory(storage, next, validIds);
+            return writeRouteHistory(storage, next, validIds, options);
         }
 
         function commitGoogleInsertion(
@@ -2292,6 +2293,7 @@
                 fieldStart = false,
             },
             validIds = null,
+            options={},
         ) {
             const current = readRouteHistory(storage, validIds);
             const plan = current.activePlan;
@@ -2357,17 +2359,10 @@
                 { validIds },
             );
             // One storage commit. Any validation or plan conflict leaves all route slots intact.
-            return writeRouteHistory(storage, next, validIds);
+            return writeRouteHistory(storage, next, validIds, options);
         }
 
-        function writeGoogleSchedule(
-            storage,
-            schedule,
-            basisKey,
-            routeIds,
-            validIds = null,
-        ) {
-            const current = readRouteHistory(storage, validIds);
+        function prepareGoogleSchedule(current,schedule,basisKey,routeIds,validIds=null) {
             if (
                 !current.google ||
                 !sameIds(current.google.routeIds, routeIds)
@@ -2385,7 +2380,7 @@
                     "Google returned an invalid workday schedule.",
                 );
             }
-            const next = replaceActiveDay(
+            return replaceActiveDay(
                 current,
                 {
                     google: {
@@ -2395,6 +2390,9 @@
                 },
                 { validIds },
             );
+        }
+        function writeGoogleSchedule(storage,schedule,basisKey,routeIds,validIds=null) {
+            const next=prepareGoogleSchedule(readRouteHistory(storage,validIds),schedule,basisKey,routeIds,validIds);
             const written = writeRouteHistory(storage, next, validIds);
             return written.google.schedule;
         }
@@ -2523,6 +2521,7 @@
             validateDayContext,
             workbookRouteRelation,
             writeDayContext,
+            prepareGoogleSchedule,
             writeGoogleSchedule,
             prepareRouteHistoryWrite,
             writeRouteHistory,

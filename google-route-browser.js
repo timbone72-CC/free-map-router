@@ -1165,8 +1165,9 @@
                     }));
                 }
 
-                bridge.applyGoogleRouteResult(result.request, result.response);
-
+                const atomicSchedule=Boolean(runtimeRoot.FMRLocalWorkWriterGate);
+                if(!atomicSchedule)bridge.applyGoogleRouteResult(result.request, result.response);
+                let acceptedSchedule=null;
                 const routeIds = result.response.orderedStopIds.slice();
                 let scheduleOutcome = "";
                 if (prepared.snapshot.timing && result.response.schedule) {
@@ -1177,10 +1178,12 @@
                         timing: prepared.snapshot.timing,
                         avoidTolls: prepared.snapshot.avoidTolls,
                     });
-                    persistGoogleSchedule(
+                    const schedule={...result.response.schedule,...(syncObservation?{syncObservation}:{})};
+                    if(atomicSchedule)acceptedSchedule=normalizeScheduleForStorage(schedule,basisKey,routeIds);
+                    else persistGoogleSchedule(
                         runtimeRoot.localStorage,
                         runtimeRoot.FMRRouteHistory,
-                        {...result.response.schedule,...(syncObservation?{syncObservation}:{})},
+                        schedule,
                         basisKey,
                         routeIds,
                     );
@@ -1190,6 +1193,8 @@
                     );
                 }
 
+                if(atomicSchedule)bridge.applyGoogleRouteResult(result.request,result.response,
+                    {atomicSchedule:true,schedule:acceptedSchedule});
                 try { runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-optimize"}); }
                 catch { /* keep the accepted local result */ }
                 const metrics = formatMetrics(result.response);

@@ -1271,7 +1271,7 @@ function markGoogleMapSectionComplete(sectionNumber, sectionStopIds, expected) {
             next = completeActivePlanStop(next, stopId, validIds, completedAt);
         }
         // One write for the entire map. Failed validation cannot partially complete it.
-        routeHistory = writeRouteHistory(localStorage, next, validIds);
+        routeHistory = writeRouteHistory(localStorage, next, validIds,{ownerAction:"map-complete"});
         try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"map-complete"}); } catch { /* keep committed local work */ }
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
@@ -2135,11 +2135,21 @@ if (els.startNewRoute) {
             savedJobIds(),
             globalThis.FMRWorkdayContext.defaultDayContext(),
         );
+        let nextHistory=started.history;
+        if(globalThis.FMRLocalWorkWriterGate){
+            // Include selected gigs BEFORE the one durable route commit.
+            for(const gig of globalThis.FMRManualGigs.readSyncGigs())
+                if(gig.routeIncluded)nextHistory=globalThis.FMRRouteHistory.setGigRouteMembership(
+                    nextHistory,gig,true,savedJobIds());
+        }
         routeHistory = writeRouteHistory(
             localStorage,
-            started.history,
+            nextHistory,
             savedJobIds(),
+            {ownerAction:"workbook-start"},
         );
+        if(globalThis.FMRLocalWorkWriterGate)
+            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderAll();
@@ -3013,6 +3023,7 @@ function completeCurrentStopAndNavigate() {
         localStorage,
         routeHistory,
         savedJobIds(),
+        {ownerAction:"complete-stop"},
     );
     try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"complete-stop"}); } catch { /* keep committed local work */ }
     routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
@@ -3958,7 +3969,8 @@ async function syncWorkbookInboxFrom(
                         if(verifiedStops&&JSON.stringify(accepted.stops)!==JSON.stringify(verifiedStops))return review();
                         const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
                             localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
-                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null);
+                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null,
+                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{});
                         if(staged.result!=="newer")return review();
                         routeHistory=staged.history;
                         routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
@@ -4064,6 +4076,7 @@ async function syncWorkbookInboxFrom(
             localStorage,
             stagedRoute.history,
             savedJobIds(),
+            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{},
         );
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
@@ -4531,7 +4544,7 @@ globalThis.FMRRouteBridge = Object.freeze({
         };
     },
 
-    applyGoogleRouteResult(request, response) {
+    applyGoogleRouteResult(request, response, {atomicSchedule=false,schedule=null}={}) {
         const validated =
             globalThis.FMRGoogleRouteContract.validateBackendResponse(
                 request,
@@ -4546,7 +4559,16 @@ globalThis.FMRRouteBridge = Object.freeze({
         );
 
         const googleRouteIds = ordered.map((job) => job.id);
-        persistRouteSlot("google", googleRouteIds, "google_optimized");
+        if(atomicSchedule&&globalThis.FMRLocalWorkWriterGate){
+            let next=replaceRoute(routeHistory,"google",googleRouteIds,savedJobIds(),{fromHome:true});
+            next=setRouteOptimizationStatus(next,"google","google_optimized",savedJobIds());
+            // Apply legacy compatibility rebase and schedule preparation
+            // before the actual owner write, never between two writes.
+            next=globalThis.FMRRouteHistory.prepareRouteHistoryWrite(localStorage,next,savedJobIds());
+            if(schedule)next=globalThis.FMRRouteHistory.prepareGoogleSchedule(
+                next,schedule,schedule.basisKey,googleRouteIds,savedJobIds());
+            routeHistory=writeRouteHistory(localStorage,next,savedJobIds(),{ownerAction:"google-optimize"});
+        }else persistRouteSlot("google", googleRouteIds, "google_optimized");
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderRouteList();
@@ -4608,6 +4630,7 @@ globalThis.FMRRouteBridge = Object.freeze({
                 fieldStart: current.fieldStart,
             },
             savedJobIds(),
+            {ownerAction:"google-insert"},
         );
         routeHistory = written;
         activeRouteSlot = "google";
@@ -5304,6 +5327,7 @@ function applyRemainingReplan() {
         }
         const written = globalThis.FMRRouteHistory.commitRemainingReplan(
             localStorage, state.context.expected, state.result.orderedIds, savedJobIds(),
+            {ownerAction:"remaining-replan"},
         );
         routeHistory = written;
         routeIds = written[activeRouteSlot]?.routeIds.slice() || [];

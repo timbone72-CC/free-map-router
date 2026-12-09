@@ -65,11 +65,12 @@
         return new Set(jobs.map((job) => job.id));
     }
 
-    function refreshRouteUi(nextHistory) {
+    function refreshRouteUi(nextHistory,options={}) {
         routeHistory = writeRouteHistory(
             localStorage,
             nextHistory,
             currentStopIds(),
+            options,
         );
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
@@ -89,7 +90,7 @@
             routeHistory,
             currentStopIds(),
         );
-        refreshRouteUi(result.history);
+        refreshRouteUi(result.history,{ownerAction:"clear-workbook"});
         try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"clear-workbook"}); } catch { /* keep committed local work */ }
 
         if (els.routeStatus) {

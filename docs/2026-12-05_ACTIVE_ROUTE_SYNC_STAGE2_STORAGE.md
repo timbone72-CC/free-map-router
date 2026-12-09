@@ -1178,3 +1178,69 @@ pre-merge approval and candidate acceptance remain. Activation stays
 false. No live data, workbook, resources, configuration or deployment
 changes. Rollback via reviewed corrective commit on the draft only;
 retain any unresolved local recovery evidence.
+
+## Consolidated route-owner write protection — inactive draft
+
+Baseline `f10b6a7fec673be6c547d580212df615411b3baf`. Operator requested
+continuation, not merge or activation.
+
+Reuse the existing scoped write-ahead marker for named route-history
+owner actions, retaining the original route-slot marker format for
+compatibility. Bind exact before snapshot, intended history bytes and
+action before the owner writes. A different notification cannot borrow
+that evidence; an absent marker for a protected action cannot publish
+an earlier divergent snapshot. Preserve exact queued/signed head bytes;
+verified additional named actions may append to the existing ordered
+queue. Prepared/no-commit, committed/reopen and already-staged evidence
+use the established recovery path. Local-only scope remains fenced.
+No global history watcher, extra storage key, queue or service.
+
+Explicit protected call sites: single-stop/map completion; remaining
+replan; accepted Google insertion; explicit workday save; explicit
+workbook pending reception, including the verified isolated reference
+writer; confirmed Start New Route; Clear InspectorADE; single-plan Day
+selection; and configured Google optimization result. For configured
+workbook start, prepare selected gig membership with the started plan
+before its one durable write, and suppress the old second reapply write.
+For configured Google optimization, prepare accepted order and optional
+validated schedule before its one durable write, retaining Basic and
+pending route. Legacy/dormant two-write behavior stays available.
+
+Extend the existing compound marker to Day assignment/lock changes with
+exact planning and history bytes and unchanged gigs. Validate retained
+planning rows, prior work identities, unchanged service minutes and
+allowed revision/assignment/lock changes. Complete exact partial writes
+through existing planning/history owners under byte-specific permits.
+Preserve the existing plan revision, pending-route and planning CAS
+checks. Existing local-only compound behavior remains unchanged. No
+new authority or cloud schema.
+
+Evidence: initial 89/89 focused checks; new authenticated fixture
+verifies explicit pending workbook staging, separate start, interrupted
+multi-Day assignment and completion in order behind an immutable queued
+head. Actual Google bridge VM verifies invalid schedule prevents writes
+and valid order+schedule uses one write, with Basic/pending preserved.
+Affected-owner run of 25 suites: 255 passing tests; two backend suites
+failed to load because the temporary worktree had no installed
+@simplewebauthn/server. Compared both package manifests byte-for-byte
+with the existing installed checkout and reran ONLY those two suites
+with its NODE_PATH: 18/18 passed. Total 273 passing tests across these
+two runs, not a single clean full regression. Syntax/diff checks passed.
+No actual Google request, browser power-loss, workbook handoff or
+approved-device acceptance claimed.
+
+Outstanding scope: automatic/background inbox staging and implicit
+Google preparation/default-day writes are not given new publication
+authority; they can still leave local divergence needing explicit review.
+Scheduled gig creation with linked template advancement is a compound
+cross-owner operation that is not covered by the current route/gig marker
+or prior-occurrence transfer contract. Local-only compound recovery and
+selected-but-unrouted edge transitions remain; audit actual busy/UI,
+quota, cache and startup integration. Retired-generation reconciliation
+and broader conflict isolation, workbook reality gate, accepted field
+deferments, final exact-head CI/independent preservation, explicit
+Level 3 merge authorization and candidate acceptance remain. Do not
+claim all remaining route-owner paths closed. Activation remains false.
+No live data, workbook, configuration, deployment or resource changes.
+Rollback by reviewed corrective commit on draft only, retaining any
+unresolved local boundary evidence.
