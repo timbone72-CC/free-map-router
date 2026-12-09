@@ -3,6 +3,33 @@
 This repository publishes the live app from `main`. Every human or automated
 agent must use these guardrails before changing application behavior.
 
+## Owner-directed development hold — released 2026-12-08
+
+The owner accepted the recovery audit and its five documented deferments in
+PR #306, then explicitly approved lifting the hold. PR #307 recorded that
+decision in the [recovery audit](docs/2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md)
+and the [roadmap](docs/FIELD_WORK_EXPANSION_PLAN.md). The temporary hold is
+released only upon the protected merge of this isolated AGENTS.md amendment.
+
+After that merge, resume the last approved roadmap scope under the existing
+contracts. Review the current acceptance ledger and affected feature ownership
+map before changing behavior. The five accepted deferments remain open work,
+not proof of runtime acceptance or permission to waive a requirement. Reuse the
+existing draft and verified release procedures rather than rebuilding them.
+
+Existing risk classification, required approvals, independent preservation,
+tests, protected merges, security, data protection and release safeguards
+remain mandatory. Cite the owner's authorization and exact scope in the change
+record; stop if scope or required evidence is missing. Ordinary application
+use and urgent operational repairs remain available under these safeguards.
+Limit emergency scope to restoring safe operation, without unrelated changes
+or bypasses. This instruction authorizes no live release, production promotion,
+new permission, service, feature removal, or automatic draft merge.
+
+The historical hold and closure evidence remain in the audit and roadmap.
+No technical merge protection or verifier authority is changed by this
+documentation amendment.
+
 ## Engineering signature v1.0 — controlled adoption pilot
 
 Owner-approved foundational principles (2026-12-05):

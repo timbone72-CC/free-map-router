@@ -111,22 +111,35 @@
             ![canRun,isConnected,isRoutePlanning,onState].every(f=>typeof f==="function"))
             throw fail("ROUTE_RUNTIME_CONFIG");
         let disposed=false,tail=Promise.resolve();
-        const actions=new Set(["workbook-start","clear-plan","complete-stop","google-optimize","google-insert","gig-membership"]);
+        const actions=new Set(["workbook-start","clear-plan","complete-stop","google-optimize","google-insert","gig-membership","route-slot","map-complete","remaining-replan","day-assignment","day-context","scheduled-gig","workbook-pending","clear-workbook","clear-manual-work"]);
         const emit=value=>{if(!disposed)try{onState(value);}catch{}return value;};
         function notify(event){
             const e=clone(event);
-            if(disposed)return;
+            if(disposed)return Promise.resolve({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
             tail=tail.catch(()=>{}).then(async()=>{
                 if(disposed)return;
                 if(canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                 try{
-                    if(e.kind==="planning"&&e.action==="save"){
-                        if(isRoutePlanning(e.workItemKind,e.workItemId)!==true)
-                            return emit({status:"review",code:"ROUTE_PLANNING_SCOPE_REVIEW"});
+                    let independentPlanning=false;
+                    if(e.kind==="gig"){
+                        if(typeof runtime.captureGigOwner!=="function")
+                            return emit({status:"review",code:"GIG_SYNC_OWNER_REVIEW"});
+                    }else if(e.kind==="planning"&&e.action==="save"){
+                        if(isRoutePlanning(e.workItemKind,e.workItemId)!==true){
+                            if(e.workItemKind!=="gig"||typeof runtime.capturePlanningOwner!=="function")
+                                return emit({status:"review",code:"ROUTE_PLANNING_SCOPE_REVIEW"});
+                            independentPlanning=true;
+                        }
                     }else if(e.kind!=="route"||!actions.has(e.action)){
                         return emit({status:"review",code:"ROUTE_OWNER_REVIEW"});
                     }
-                    const staged=await runtime.captureRoute();
+                    const staged=e.kind==="gig"
+                        ?await runtime.captureGigOwner(e)
+                        :independentPlanning?await runtime.capturePlanningOwner(e)
+                        :await runtime.captureRoute({
+                        retainSelection:e.kind==="route"&&e.action==="clear-plan",
+                        ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{})
+                    });
                     if(disposed||canRun()!==true)return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
                     if(!staged.pending)return emit({status:"unchanged"});
                     if(isConnected()!==true)return emit({status:"offline",pending:true});
@@ -134,8 +147,118 @@
                     return emit(result.localChanged?{status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"}:{status:"synced",...result});
                 }catch(error){return emit({status:"paused",code:error?.code??"ROUTE_RUNTIME_UNCONFIRMED"});}
             });
+            return tail;
         }
-        return Object.freeze({notify,flush:()=>tail,dispose:()=>{disposed=true;}});
+        let refreshPending=null;
+        function refresh(){
+            if(disposed||isConnected()!==true||typeof runtime.receiveNewer!=="function")
+                return Promise.resolve({status:"offline"});
+            if(refreshPending)return refreshPending;
+            const next=tail.catch(()=>{}).then(async()=>{
+                if(disposed||canRun()!==true)
+                    return emit({status:"paused",code:"ROUTE_RUNTIME_NOT_READY"});
+                try{
+                    let s=await runtime.localReviewStatus();
+                    if(s.recovery){
+                        const recovered=await runtime.recover();
+                        return emit({status:"synced",projected:!!recovered.applied});
+                    }
+                    if(!s.joined)return emit({status:"review",code:"ROUTE_DEVICE_JOIN"});
+                    if(s.pending){
+                        const sent=await runtime.resumeOutbound();
+                        if(sent.localChanged)return emit({
+                            status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"
+                        });
+                        s=await runtime.localReviewStatus();
+                    }
+                    if(s.localChanged)return emit({status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"});
+                    return emit(await runtime.receiveNewer());
+                }catch(e){
+                    return emit({status:"paused",code:e?.code??"ROUTE_RUNTIME_UNCONFIRMED"});
+                }
+            });
+            tail=next;
+            refreshPending=next.finally(()=>{refreshPending=null;});
+            return refreshPending;
+        }
+        return Object.freeze({notify,refresh,flush:()=>tail,dispose:()=>{disposed=true;}});
     }
-    return Object.freeze({createTransport,createLifecycle,createRuntime,createOwnerEvents});
+    async function createConfiguredUnified({
+        root,addressController,enabled=false,onState=()=>{},prepared=null
+    }={}){
+        if(enabled!==true)return null;
+
+        const connection=root?.FMRRouteConnection;
+        const scope=connection?.sharedScope?.();
+        const bridge=root?.FMRRouteBridge;
+
+        if(scope?.environment!=="candidate"||
+            root.FMRStartup?.ownsStorage?.()!==true||
+            connection.canUseLocal()!==true||
+            (root.FMRLocalWorkWriterGate&&root.FMRLocalWorkWriterGate!==prepared?.gate)||
+            root.FMRActiveRouteOwnerEvents||
+            typeof addressController?.withVerifiedRouteMapping!=="function")
+            throw fail("ROUTE_RUNTIME_CONFIG");
+
+        const local=prepared??await root.FMRLocalWorkWriterGuard.prepareLocalWriter(root);
+        if(!same(local.scope,scope))throw fail("ROUTE_RUNTIME_CONFIG");
+        const store=local.store;
+
+        let disposed=false;
+
+        const ownsStorage=()=>!disposed&&
+            root.FMRStartup.ownsStorage()===true;
+
+        const allowed=()=>ownsStorage()&&
+            connection.canUseLocal()===true&&
+            same(connection.sharedScope(),scope);
+
+        const canRun=()=>allowed()&&
+            bridge.canProjectActiveRoute()===true;
+
+        const writerGate=local.gate;
+
+        const runtime=root.FMRUnifiedWorkRuntime.createUnifiedWorkRuntime({
+            scope,addressController,
+            transport:createTransport(connection,scope),
+            store,locks:root.navigator.locks,
+            crypto:root.crypto,
+            routeStorage:root.localStorage,
+            gigOwner:root.FMRManualGigs,
+            planningOwner:root.FMRWorkItemPlanningRuntime,
+            canProject:canRun,
+            canUseLocal:allowed,
+            isConnected:()=>allowed()&&
+                connection.isConnected()===true,
+            timingContextForDay:(day,work)=>
+                bridge.timingContextForDay(day,work),
+            writerGate
+        });
+
+        const events=createOwnerEvents({
+            runtime,canRun,
+            isConnected:()=>allowed()&&
+                connection.isConnected()===true,
+            isRoutePlanning:(kind,id)=>
+                bridge.isCurrentRoutePlanning(kind,id),
+            onState
+        });
+
+        root.FMRLocalWorkWriterGate=writerGate;
+        root.FMRActiveRouteOwnerEvents=events;
+
+        function dispose(){
+            disposed=true;
+            events.dispose();
+            writerGate.dispose();
+        }
+
+        // No automatic adoption, network refresh or startup mount.
+        return Object.freeze({runtime,events,refresh:events.refresh,writerGate,dispose});
+    }
+
+    return Object.freeze({
+        createTransport,createLifecycle,createRuntime,
+        createOwnerEvents,createConfiguredUnified
+    });
 });

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "approvalRecord": "2026-12-08_CONFIGURATION_BASELINE_APPROVAL.md",
+  "approvalRecordBlob": "3cfe6e24b953ea30ecc052c048b5e1cf7ecb8767",
+  "snapshotReference": "frn-governance-recovery/20261207T223128Z/application-service.json",
+  "historicalRevision": "fmr-route-optimizer-pr294-eec4c75",
+  "target": {
+    "project": "free-map-router",
+    "region": "us-central1",
+    "service": "fmr-route-optimizer"
+  },
+  "snapshotSha256": "c931ffc8e8f39e4bd49c6f01a2f208137a8405af0260ee7b53637ebc7cb51b8b",
+  "normalizedConfigSha256": "325beff4fb1358c1c582efb0b8871532e1538e4ce859d92983f6d454dcfb3820",
+  "normalization": {
+    "version": "frn-service-spec-v1",
+    "input": "Complete service spec from the approved snapshot; reject duplicate JSON keys and unexpected snapshot identity or topology.",
+    "exclude": [
+      "spec.traffic",
+      "spec.template.metadata.name",
+      "spec.template.spec.containers[*].image"
+    ],
+    "serialization": "Python json.dumps(sort_keys=True, separators=(',', ':'), allow_nan=False), UTF-8; SHA-256",
+    "boundary": "Traffic, image, revision identity, service-level metadata and external security evidence require separate checks. This service-spec hash is not a hash of a revision spec alone."
+  },
+  "scope": "Owner-approved historical configuration drift reference only. Not evidence authentication, security certification, or execution authority.",
+  "liveExecutionAuthorized": false
+}

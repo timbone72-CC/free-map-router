@@ -74,3 +74,153 @@ test("explicit owner notifications stage only supported route actions and routed
     owner.notify({kind:"route",action:"clear-plan"});await owner.flush();
     assert.deepEqual(calls,["capture","capture","resume"]);
 });
+
+test("configured unified runtime stays disabled and reuses existing owners",async()=>{
+    const {createConfiguredUnified}=require(
+        "../fmr-active-route-runtime.js"
+    );
+
+    assert.equal(await createConfiguredUnified(),null);
+
+    const f=fixture();
+    let owns=true,options;
+    const records=new Map();
+
+    const root={
+        FMRRouteConnection:f.connection,
+        FMRStartup:{ownsStorage:()=>owns},
+        FMRRouteBridge:{
+            canProjectActiveRoute:()=>true,
+            isCurrentRoutePlanning:()=>true
+        },
+        FMRSharedSyncQueue:{
+            createIndexedDBStore:()=>({
+                read:async k=>records.get(k)??null
+            })
+        },
+        FMRLocalWorkWriterGuard:require(
+            "../fmr-local-work-writer-gate.js"
+        ),
+        FMRUnifiedWorkRuntime:{
+            createUnifiedWorkRuntime:o=>{
+                options=o;
+                return {
+                    captureRoute:async()=>({pending:false}),
+                    resumeOutbound:async()=>({pending:false})
+                };
+            }
+        },
+        localStorage:{},
+        navigator:{locks:{}},
+        FMRManualGigs:{},
+        FMRWorkItemPlanningRuntime:{}
+    };
+
+    const addressController={
+        withVerifiedRouteMapping(){}
+    };
+
+    assert.equal(await createConfiguredUnified({
+        root,addressController
+    }),null);
+
+    assert.equal(root.FMRLocalWorkWriterGate,undefined);
+
+    const mounted=await createConfiguredUnified({
+        root,addressController,enabled:true
+    });
+
+    assert.equal(options.addressController,addressController);
+    assert.equal(options.gigOwner,root.FMRManualGigs);
+    assert.equal(
+        options.planningOwner,root.FMRWorkItemPlanningRuntime
+    );
+    assert.equal(options.canUseLocal(),true);
+    assert.equal(mounted.writerGate.canWrite(),true);
+    assert.deepEqual(f.calls,[]);
+
+    owns=false;
+
+    assert.equal(options.canUseLocal(),false);
+    assert.equal(mounted.writerGate.canWrite(),false);
+
+    mounted.dispose();
+});
+test("additional explicit route owners use the existing capture queue",async()=>{
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    const calls=[];
+    const owner=createOwnerEvents({
+        runtime:{captureRoute:async options=>{calls.push(options);return {pending:false};},
+            resumeOutbound:async()=>assert.fail("unchanged route sent")},
+        canRun:()=>true,isConnected:()=>true,isRoutePlanning:()=>true
+    });
+    for(const action of ["route-slot","map-complete","remaining-replan","day-assignment",
+        "day-context","scheduled-gig","workbook-pending","clear-workbook"]){
+        owner.notify({kind:"route",action});
+    }
+    await owner.flush();
+    assert.equal(calls.length,8);
+    assert.ok(calls.every(x=>x.retainSelection===false));
+});
+test("startup gate checks the exact scoped journal before any owner write; restore cannot bypass pending work",async()=>{
+    const guard=require("../fmr-local-work-writer-gate.js");
+    const f=fixture(),records=new Map(),storage={};
+    const reversed=Object.fromEntries(Object.entries(scope).reverse());
+    const keys=guard.scopedKeys(reversed);
+    assert.deepEqual(keys,guard.scopedKeys(scope));
+    records.set(keys.journal,{interrupted:true});
+    let owns=true;
+    const root={
+        FMRRouteConnection:f.connection,FMRStartup:{ownsStorage:()=>owns},
+        FMRSharedSyncQueue:{createIndexedDBStore:()=>({
+            read:async k=>records.get(k)??null
+        })},
+        localStorage:storage,indexedDB:{}
+    };
+    const prepared=await guard.prepareLocalWriter(root);
+    assert.equal(prepared.gate.canWrite(),false);
+    assert.throws(()=>prepared.gate.assertWrite(storage,"fmr_v1_gigs"),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+    await assert.rejects(guard.verifyRestoreBoundary(prepared),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+    records.delete(keys.journal);
+    records.set(keys.device,{version:2,pending:{operation:{}}});
+    await assert.rejects(guard.verifyRestoreBoundary(prepared),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+    records.set(keys.device,{version:2,pending:null});
+    assert.equal(await guard.verifyRestoreBoundary(prepared),true);
+    await prepared.gate.runProjection(async()=>{});
+    assert.equal(prepared.gate.canWrite(),true);
+    f.scope({...scope,deviceId:"other"});
+    assert.equal(prepared.gate.canWrite(),false);
+});
+test("existing refresh owner retries exact pending work and never auto-joins or adopts changed local work",async()=>{
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    const calls=[];
+    let connected=true,state={joined:false};
+    const events=createOwnerEvents({
+        runtime:{
+            captureRoute:async()=>({pending:false}),
+            resumeOutbound:async()=>{calls.push("retry");state={joined:true};return {pending:false};},
+            localReviewStatus:async()=>state,
+            receiveNewer:async()=>{calls.push("receive");return {status:"synced",projected:true};},
+            recover:async()=>{calls.push("recover");return {applied:true};}
+        },
+        canRun:()=>true,isConnected:()=>connected,isRoutePlanning:()=>true
+    });
+    assert.equal((await events.refresh()).code,"ROUTE_DEVICE_JOIN");
+    state={joined:true,localChanged:true};
+    assert.equal((await events.refresh()).code,"ROUTE_DEVICE_LOCAL_CHANGED");
+    assert.deepEqual(calls,[]);
+    state={joined:true,pending:true};
+    connected=false;
+    assert.equal((await events.refresh()).status,"offline");
+    connected=true;
+    const a=events.refresh(),b=events.refresh();
+    assert.equal(a,b);
+    assert.deepEqual(await a,{status:"synced",projected:true});
+    assert.deepEqual(calls,["retry","receive"]);
+    state={recovery:true};
+    assert.deepEqual(await events.refresh(),{status:"synced",projected:true});
+    assert.deepEqual(calls,["retry","receive","recover"]);
+    events.dispose();
+    await events.refresh();
+    assert.equal(calls.length,3);
+});

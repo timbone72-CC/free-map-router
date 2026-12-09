@@ -13,6 +13,8 @@
         "contract.js", "gig-contract.js", "work-item-planning.js",
         "manual-work-library.js", "route-plan.js", "route-history.js", "fmr-device-recovery.js",
     ]);
+    // Activation requires separate reviewed authorization.
+    const ACTIVE_ROUTE_SYNC_ENABLED = false;
     const hold = () => new Promise(() => {});
     // All new-origin documents retain an exclusive lock until destroyed.
     // Shared restore and device recovery must not coexist with a writing tab.
@@ -26,17 +28,24 @@
                 unavailable("Close other Free Map Router tabs on this hosting address, then retry.");
                 return;
             }
+            let held=true;
             try {
-                await action();
-            } catch (error) {
-                failed(error);
+                try {
+                    await action(()=>held);
+                } catch (error) {
+                    failed(error);
+                }
+                // Retain the existing exclusive startup lock.
+                await retain();
+            } finally {
+                held=false;
             }
-            // Even on a partial script-load failure, never release the lock
-            // while loaded application code could still write to storage.
-            await retain();
         });
         try {
-            await run("exclusive", () => recovery ? recover(true) : storage.getItem(MARKER) !== null ? recover(false) : start());
+            await run("exclusive", ownsStorage =>
+                recovery ? recover(true,ownsStorage) :
+                storage.getItem(MARKER) !== null
+                    ? recover(false,ownsStorage) : start(ownsStorage));
         } catch (error) {
             failed(error);
         }
@@ -84,7 +93,15 @@
         const retry = doc.getElementById("fmrStartupRetry");
         const main = doc.querySelector("main");
         const header = doc.querySelector("header");
-        const sources = [...doc.querySelectorAll("script[data-fmr-src]")].map(el => el.dataset.fmrSrc);
+        const registered=[
+            ...doc.querySelectorAll("script[data-fmr-src]")
+        ];
+        const sources=registered
+            .filter(el=>el.dataset.fmrActiveRoute!=="true")
+            .map(el=>el.dataset.fmrSrc);
+        const activeRouteSources=registered
+            .filter(el=>el.dataset.fmrActiveRoute==="true")
+            .map(el=>el.dataset.fmrSrc);
         const workspaceRouting = root.FMRWorkspaceRouting;
         const loaded = new Set();
         const readyCallbacks = [];
@@ -106,7 +123,22 @@
             panel.hidden = false; panel.style.removeProperty("display");
         }
         conceal();
+        let storageOwner=()=>false,preparedRoute=null;
         root.FMRStartup = Object.freeze({
+            ownsStorage:()=>storageOwner(),
+            async prepareActiveRoute(addressController,onState){
+                if(ACTIVE_ROUTE_SYNC_ENABLED!==true)return null;
+
+                if(!workspaceRouting||!storageOwner()||
+                    activeRouteSources.length!==10)
+                    throw Error("Active route startup unavailable.");
+
+                for(const src of activeRouteSources)await load(src);
+
+                return root.FMRActiveRouteRuntime.createConfiguredUnified({
+                    root,addressController,enabled:true,onState,prepared:preparedRoute
+                });
+            },
             onReady(fn) { readyCallbacks.push(fn); },
             enterSharedRestore() {
                 conceal();
@@ -148,10 +180,23 @@
             panel.hidden = true; panel.style.display = "none";
             for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
         }
+        async function prepareRouteStorage(){
+            if(ACTIVE_ROUTE_SYNC_ENABLED!==true||!workspaceRouting)return null;
+            if(preparedRoute)return preparedRoute;
+            const queue=sources.find(s=>s.startsWith("fmr-shared-sync-queue.js?"));
+            const gate=activeRouteSources.find(s=>s.startsWith("fmr-local-work-writer-gate.js?"));
+            if(!queue||!gate||!storageOwner())throw Error("Route recovery storage unavailable.");
+            await load(queue);
+            await load(gate);
+            preparedRoute=await root.FMRLocalWorkWriterGuard.prepareLocalWriter(root);
+            root.FMRLocalWorkWriterGate=preparedRoute.gate;
+            return preparedRoute;
+        }
         async function start() {
             const captureError = () => { failedScript = true; };
             root.addEventListener("error", captureError);
             try {
+                await prepareRouteStorage();
                 for (const src of sources) await load(src);
                 for (const fn of readyCallbacks) fn();
                 if (failedScript) throw Error("Application initialization failed.");
@@ -295,13 +340,31 @@
         }
         try {
             void coordinate({
-                locks: root.navigator.locks, storage: root.localStorage, recovery: recovery || sharedRestore, start: () => gated(start),
-                recover: manual => gated(() => {
-                    if (workspaceRouting && root.navigator.onLine === false) {
-                        blocked("Connect online to restore a backup. Saved work is unchanged."); return;
-                    }
-                    return sharedRestore ? recoverShared() : recover(manual);
-                }),
+                locks: root.navigator.locks, storage: root.localStorage, recovery: recovery || sharedRestore,
+                start: ownsStorage=>{
+                    storageOwner=ownsStorage;
+                    return gated(start);
+                },
+                recover: (manual,ownsStorage) => {
+                    storageOwner=ownsStorage;
+                    return gated(async() => {
+                        if (workspaceRouting && root.navigator.onLine === false) {
+                            blocked("Connect online to restore a backup. Saved work is unchanged."); return;
+                        }
+                        const prepared=await prepareRouteStorage();
+                        if(prepared){
+                            try{
+                                await root.FMRLocalWorkWriterGuard.verifyRestoreBoundary(prepared);
+                            }catch{
+                                blocked("Route or gig synchronization needs recovery before restoring a backup. Open the app and review synchronization. Saved work is kept.");
+                                retry.textContent="Open Field Route Navigator";
+                                retry.onclick=reloadNormal;
+                                return;
+                            }
+                        }
+                        return sharedRestore ? recoverShared() : recover(manual);
+                    });
+                },
                 unavailable: blocked,
                 failed() { blocked("Startup or recovery could not finish. Saved data was not cleared. Retry; if the problem remains, keep the original recovery file and contact the administrator."); },
             });

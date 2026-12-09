@@ -55,6 +55,177 @@
         for(const c of review.conflicts)addLine(doc,container,(c.address??c.type)+": "+c.reason);
         for(const d of review.differences)addLine(doc,container,(d.address??d.type)+" — "+d.field+": This device: "+format(d.local)+" | Shared: "+format(d.shared));
     }
+    function mountRouteRecovery(root,container,runtime){
+        const doc=root.document;
+        const section=doc.createElement("section");
+        const heading=doc.createElement("h4");
+        heading.textContent="Route and gig synchronization";
+        section.appendChild(heading);
+        const status=doc.createElement("p");
+        status.setAttribute?.("role","status");
+        status.textContent="Review shared work or retry an earlier confirmed action.";
+        section.appendChild(status);
+        const details=doc.createElement("div");
+        const buttons=[];
+        let busy=false,disposed=false,sequence=0;
+
+        function addButton(parent,label,fn){
+            const b=doc.createElement("button");
+            b.type="button";b.className="btn btnSmall";
+            b.textContent=label;
+            b.addEventListener("click",fn);
+            parent.appendChild(b);
+            return b;
+        }
+        function stateMessage(event){
+            if(disposed||busy)return;
+            const message={
+                synced:"Route and gig save verified.",
+                offline:"Offline — changes remain on this device.",
+                review:"Route or gig changes need review.",
+                paused:"Route and gig synchronization paused.",
+                unchanged:"No shared change was needed."
+            }[event?.status];
+            if(message)status.textContent=message+
+                (event?.code?" ("+event.code+")":"");
+        }
+        async function run(action){
+            if(busy||disposed)return;
+            busy=true;buttons.forEach(b=>b.disabled=true);
+            status.textContent="Checking saved work…";
+            try{await action();}
+            catch(e){
+                status.textContent="Not confirmed. Saved work and recovery evidence kept. "+
+                    (typeof e?.code==="string"?"("+e.code+")":"Review again when ready.");
+            }finally{
+                busy=false;buttons.forEach(b=>b.disabled=disposed);
+            }
+        }
+        function invalidate(){
+            sequence++;
+            details.replaceChildren();
+        }
+        function show(label,value){
+            const disclosure=doc.createElement("details");
+            const summary=doc.createElement("summary");
+            summary.textContent=label;
+            const pre=doc.createElement("pre");
+            pre.style?.setProperty?.("white-space","pre-wrap");
+            pre.textContent=JSON.stringify(value,null,2);
+            disclosure.appendChild(summary);
+            disclosure.appendChild(pre);
+            details.appendChild(disclosure);
+        }
+        function historySummary(history){
+            return {
+                days:history?.activePlan?.days?.length??0,
+                pendingStops:history?.pending?.routeIds?.length??0,
+                activePlan:history?.activePlan??null,
+                pending:history?.pending??null
+            };
+        }
+        function reviewButton(label,inspect,accept,mode){
+            const b=addButton(section,label,()=>run(async()=>{
+                invalidate();
+                const generation=sequence;
+                const review=await inspect();
+                if(disposed||generation!==sequence)return;
+                const projection=mode==="superseded"?review:review.projection;
+                const current=mode==="conflict"?review.local:review.current;
+                addLine(doc,details,"Review revision "+projection.target.base.revision+
+                    ". Expand the current and proposed records before applying.");
+                if(mode==="conflict")
+                    addLine(doc,details,"Accepting shared work resolves the reviewed pending intent. Local-only records may remain unsynchronized; this is not a promise that your local changes were uploaded.");
+                show("Current route",historySummary(current.history));
+                show("Shared route",historySummary(projection.target.history));
+                if(mode==="superseded"){
+                    show("Current work records",{gigs:current.gigs,planning:current.planning});
+                    show("Proposed work records",{gigs:review.proposed.gigs,planning:review.proposed.planning});
+                }else{
+                    show("Exact gig and planning differences",projection.differences);
+                }
+                const approve=addButton(details,"Apply reviewed shared work",()=>run(async()=>{
+                    if(disposed||generation!==sequence)return;
+                    if(!root.confirm("Apply the reviewed shared route and work changes? This can replace conflicting local route or work values. The exact review will be checked again.")){
+                        status.textContent="Cancelled. Saved work unchanged.";
+                        return;
+                    }
+                    approve.disabled=true;
+                    // Invalidate the review even if the operation is interrupted.
+                    invalidate();
+                    await accept(review);
+                    root.FMRRouteBridge?.setRouteStatus?.("Shared route review applied.");
+                    status.textContent="Reviewed shared work applied.";
+                }));
+                status.textContent="Review ready. Nothing has been applied.";
+            }));
+            buttons.push(b);
+        }
+        reviewButton("Review shared route",()=>runtime.inspectOperator(),
+            r=>runtime.apply(r.projection),"ordinary");
+        reviewButton("Review conflict",()=>runtime.inspectConflict(),
+            r=>runtime.acceptRemote(r),"conflict");
+        reviewButton("Review newer recovery target",()=>runtime.inspectSuperseded(),
+            r=>runtime.acceptSuperseded(r),"superseded");
+        if(typeof runtime.inspectLocalJoin==="function"){
+            buttons.push(addButton(section,"Review publishing this device's route",()=>run(async()=>{
+                invalidate();
+                const generation=sequence;
+                const review=await runtime.inspectLocalJoin();
+                if(disposed||generation!==sequence)return;
+                addLine(doc,details,"The shared route is empty. This action publishes this device's current route and its exact attached work.");
+                show("Route and attached work",review.payload);
+                if(review.localOnly.length){
+                    addLine(doc,details,"The following independent gigs will remain local; they are not silently published.");
+                    show("Local-only gigs",review.localOnly);
+                }
+                addButton(details,"Publish reviewed local route",()=>run(async()=>{
+                    if(disposed||generation!==sequence)return;
+                    if(!root.confirm("Publish this exact reviewed local route to the empty shared plan?"))return;
+                    invalidate();
+                    await runtime.joinLocal(review);
+                    const result=await runtime.resumeOutbound();
+                    status.textContent=result.localChanged
+                        ?"Shared route saved; newer local work needs review."
+                        :"Local route published and verified.";
+                }));
+                status.textContent="Local route review ready. Nothing has been sent.";
+            })));
+        }
+        for(const [label,method,message] of [
+            ["Retry pending save","resumeOutbound","Retry the exact previously staged save? No new work will be submitted."],
+            ["Resume interrupted recovery","recover","Resume the previously reviewed recovery? The saved target must still be current."]
+        ]){
+            buttons.push(addButton(section,label,()=>run(async()=>{
+                invalidate();
+                if(!root.confirm(message)){
+                    status.textContent="Cancelled. Saved work unchanged.";
+                    return;
+                }
+                const result=await runtime[method]();
+                root.FMRRouteBridge?.setRouteStatus?.("Route synchronization checked.");
+                status.textContent=result?.localChanged
+                    ?"Save verified; newer local changes still need review."
+                    :"Recovery or save checked. Review again if needed.";
+            })));
+        }
+        section.appendChild(details);
+        container.appendChild(section);
+        if(typeof runtime.localReviewStatus==="function"){
+            void runtime.localReviewStatus().then(s=>{
+                if(disposed||busy||sequence!==0)return;
+                if(s.recovery)status.textContent="Interrupted recovery needs review. Saved work is protected.";
+                else if(!s.joined)status.textContent="Review shared work before joining route synchronization.";
+                else if(s.localChanged)status.textContent="Local route or gig changes are not acknowledged. Review before applying shared work.";
+                else if(s.pending)status.textContent="An earlier shared save is pending. Retry when connected.";
+            }).catch(()=>{
+                if(!disposed&&!busy&&sequence===0)status.textContent="Synchronization state could not be verified. Saved work is kept.";
+            });
+        }
+        return Object.freeze({stateMessage,dispose(){
+            disposed=true;invalidate();buttons.forEach(b=>b.disabled=true);
+        }});
+    }
     async function mount(root,{blocked,opened}={}){
         const scope=scopeFor(root);
         if(!scope)return true;
@@ -72,7 +243,15 @@
             if(resolve&&resolve.hidden===routePaused())resolve.hidden=!routePaused();};
         const controller=buildController(root,scope,controls.local,event=>{state=event;display();});
         const initial=await controller.onboarding();
-        function start(){
+        async function start(){
+            let recoveryControls=null;
+            const activeRoute=await root.FMRStartup
+                ?.prepareActiveRoute?.(controller,event=>
+                    recoveryControls?.stateMessage(event));
+
+            if(activeRoute)
+                recoveryControls=mountRouteRecovery(root,panel,activeRoute.runtime);
+
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
@@ -143,6 +322,13 @@
             });
             async function resume({periodic=false}={}){
                 if(disposed)return;
+                if(activeRoute?.writerGate.canWrite()===false){
+                    if(connection.isConnected())await activeRoute.refresh();
+                    if(activeRoute.writerGate.canWrite()!==false)return resume({periodic});
+                    state={status:"paused",code:"LOCAL_WORK_PENDING",count:0};
+                    display();
+                    return state;
+                }
                 if(running){
                     // An explicit save or manual sync must not be swallowed by
                     // a read-only periodic pass. Coalesce one full follow-up.
@@ -170,6 +356,11 @@
                                 state={status:"paused",code:"PERMANENT_REVIEW",count:0};
                             else if(library.restoredCount>0&&!periodic)state=await controller.resume();
                         }
+                        if(activeRoute&&connection.isConnected()){
+                            const routeResult=await activeRoute.refresh();
+                            if(routeResult?.projected)
+                                root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
+                        }
                     }catch{state={status:"paused",code:"SYNC_UNCONFIRMED",count:0};}
                     finally{sync.disabled=false;display();}
                     return state;
@@ -185,7 +376,11 @@
             async function periodicRefresh(){
                 if(disposed||running||doc.visibilityState!=="visible"||!connection.isConnected()||
                     !controls.canAutoRefresh()||!root.FMRManualGigs.canAutoRefresh())return;
-                if((state.pending??state.count??0)>0)return;
+                if(activeRoute?.writerGate.canWrite()===false)return resume({periodic:true});
+                if((state.pending??state.count??0)>0){
+                    if(activeRoute)await activeRoute.refresh();
+                    return;
+                }
                 if(state.paused||state.status==="paused"){
                     const block=controls.getProjectionBlock?.();
                     if(!["SHARED_RECORD_CHANGED","SHARED_RECOVERY_REQUIRED"].includes(state.code)&&
@@ -195,12 +390,12 @@
             }
             const stop=root.FMRSharedSyncQueue.attachLifecycle({queue:{resume},connection,document:doc,window:root,
                 pageMenu:doc.getElementById("pageMenu"),periodic:periodicRefresh,onError:()=>{state={status:"paused",count:0};display();}});
-            root.addEventListener("pagehide",()=>{disposed=true;stop();controller.dispose();},{once:true});
+            root.addEventListener("pagehide",()=>{disposed=true;recoveryControls?.dispose();activeRoute?.dispose();stop();controller.dispose();},{once:true});
             display();
             if(!connection.isConnected())void resume();
         }
         if(initial.initialized){
-            mark(root,scope);start();return true;
+            mark(root,scope);await start();return true;
         }
         // App is still concealed. No address mutation or remote write occurs here.
         const setup=doc.getElementById("fmrSharedJoin"),summary=doc.getElementById("fmrSharedJoinDetails"),
@@ -229,7 +424,10 @@
                 if(!connection.isConnected()||!sameScope(connection.sharedScope(),scope))throw Error("Reconnect before joining.");
                 mark(root,scope);
                 await root.FMRManualGigs.adoptReviewedLibrary(libraryReview);
-                await controller.joinReviewed(initial);setup.hidden=true;start();opened();
+                await controller.joinReviewed(initial);
+                setup.hidden=true;
+                await start();
+                opened();
             }catch(e){addLine(doc,summary,e?.message||"Shared setup needs review. Retry online.");}
         });
         return false;
@@ -272,5 +470,5 @@
             }
         };
     }
-    return Object.freeze({mount,restoreVerifier,scopeFor,describe,showDifferences});
+    return Object.freeze({mount,mountRouteRecovery,restoreVerifier,scopeFor,describe,showDifferences});
 });

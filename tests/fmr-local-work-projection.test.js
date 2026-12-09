@@ -35,7 +35,8 @@ function fixture(){
         [{...p,serviceMinutes:20,revision:2},p2]),base:{epoch:randomUUID(),revision:2,digest:"b".repeat(64)}};
     const scope={environment:"candidate",workspaceId:"fixture",subject:"owner",deviceId:randomUUID()};
     const store={read:async k=>copy(records.get(k)??null),replace:async(k,v)=>records.set(k,copy(v))};
-    const create=()=>createProjection({scope,store,locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,
+    const create=(writerGate=null)=>createProjection({
+        writerGate,scope,store,locks:{request:(_n,_o,fn)=>fn()},crypto:webcrypto,
         routeStorage:storage,gigOwner:context.FMRManualGigs,planningOwner:context.FMRWorkItemPlanningRuntime,
         canProject:()=>ready,validIds:()=>ids,verifyTarget:async v=>targetValid&&JSON.stringify(v)===JSON.stringify(target)});
     return {create,target,storage,records,writes,gig,independent,p,p2,old,context,
@@ -118,4 +119,337 @@ test("unified reviewed runtime revalidates authenticated target and preserves in
     assert.deepEqual(copy(routes.readRouteHistory(f.storage)),f.target.history);
     assert.ok(reads>=6);
     f.unchanged();
+});
+
+test("acknowledged deletion protects local-only work and recovers interrupted projection",async()=>{
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const {toCanonicalWork}=require("../fmr-device-route-sync.js");
+    const f=fixture();
+    const scope={
+        environment:"candidate",workspaceId:"fixture",
+        subject:"owner",deviceId:randomUUID()
+    };
+    const mapping={
+        workspaceEpoch:randomUUID(),
+        references:[
+            {localId:"a",serverId:"canonical-a",generation:1},
+            {localId:"b",serverId:"canonical-b",generation:1}
+        ]
+    };
+    const localOnly=gigs.createGig({
+        id:"local-only",stopId:"b",routeIncluded:false
+    },{now});
+    gigs.writeGigs(f.storage,[f.gig,f.independent,localOnly]);
+
+    const canonical=toCanonicalWork(
+        f.target.history,f.target.work,mapping
+    );
+    let record={
+        schemaVersion:1,workspaceId:scope.workspaceId,
+        subject:scope.subject,epoch:randomUUID(),
+        addressEpoch:mapping.workspaceEpoch,revision:2,
+        payload:{...canonical,independentGigs:[{
+            gig:{...f.independent,stopId:"canonical-b"},
+            generation:1,planning:f.p2
+        }]}
+    };
+
+    let failAcknowledgment=true;
+    let loseAcknowledgment=false;
+
+    const runtime=createUnifiedWorkRuntime({
+        scope,
+        transport:{
+            read:async()=>{
+                const digest=String(record.revision).repeat(64);
+                return {record:copy(record),digest,
+                    base:{epoch:record.epoch,
+                        revision:record.revision,digest,
+                        token:"c".repeat(64)}};
+            },
+            prepareIntent:async()=>{throw Error("unexpected write");},
+            save:async()=>{throw Error("unexpected write");}
+        },
+        addressController:{
+            withVerifiedRouteMapping:async(_options,fn)=>fn(mapping)
+        },
+        store:{
+            read:async k=>copy(f.records.get(k)??null),
+            replace:async(k,v)=>f.records.set(k,copy(v)),
+            replacePair:async(k1,v1,k2,v2)=>{
+                if(failAcknowledgment)
+                    throw Error("acknowledgment interrupted");
+
+                f.records.set(k1,copy(v1));
+                f.records.set(k2,copy(v2));
+
+                if(loseAcknowledgment)
+                    throw Error("acknowledgment response lost");
+            }
+        },
+        locks:{request:(_n,_o,fn)=>fn()},
+        crypto:webcrypto,
+        routeStorage:f.storage,
+        gigOwner:f.context.FMRManualGigs,
+        planningOwner:f.context.FMRWorkItemPlanningRuntime,
+        canProject:()=>true,
+        canUseLocal:()=>true,
+        isConnected:()=>true
+    });
+
+    const initialReview=await runtime.inspect();
+
+    await assert.rejects(
+        runtime.apply(initialReview),
+        /acknowledgment interrupted/
+    );
+
+    assert.equal((await runtime.status()).joined,false);
+
+    assert.ok([...f.records.entries()].some(([key,value])=>
+        key.startsWith("active-route-local-work:")&&value
+    ));
+
+    const appliedWrites=f.writes.length;
+
+    failAcknowledgment=false;
+    loseAcknowledgment=true;
+
+    await assert.rejects(
+        runtime.recover(),
+        /acknowledgment response lost/
+    );
+
+    assert.equal((await runtime.status()).joined,true);
+
+    assert.ok([...f.records.entries()].every(([key,value])=>
+        !key.startsWith("active-route-local-work:")||
+        value===null
+    ));
+
+    loseAcknowledgment=false;
+    await runtime.recover();
+
+    assert.equal(f.writes.length,appliedWrites);
+
+    assert.deepEqual(await runtime.receiveNewer(),{status:"unchanged"});
+    const unchangedWrites=f.writes.length;
+    const originalRecord=copy(record);
+    const beforeAutomatic=gigs.readGigs(f.storage);
+    record={...record,revision:3,payload:{
+        ...record.payload,independentGigs:[
+            ...record.payload.independentGigs,
+            {gig:{...localOnly,stopId:"canonical-b",notes:"remote collision"},generation:1}
+        ]
+    }};
+    await assert.rejects(runtime.receiveNewer(),{code:"ROUTE_DEVICE_LOCAL_ONLY_REVIEW"});
+    assert.deepEqual(gigs.readGigs(f.storage),beforeAutomatic);
+    assert.equal(f.writes.length,unchangedWrites);
+    record=originalRecord;
+
+    const before=gigs.readGigs(f.storage);
+    const {independentGigs,...missingCollection}=record.payload;
+    record={...record,revision:3,payload:missingCollection};
+
+    await assert.rejects(runtime.inspect(),{
+        code:"GIG_SYNC_DELETE_REVIEW"
+    });
+
+    const updatedPlanning={
+        ...canonical.work.planning[0],
+        serviceMinutes:25,revision:3
+    };
+    record={...record,payload:{
+        ...canonical,
+        work:{...canonical.work,planning:[updatedPlanning]},
+        independentGigs:[]
+    }};
+
+    gigs.writeGigs(f.storage,before.map(g=>
+        g.id===f.independent.id?{...g,notes:"local edit"}:g));
+
+    await assert.rejects(runtime.inspect(),{
+        code:"GIG_SYNC_DELETE_REVIEW"
+    });
+
+    gigs.writeGigs(f.storage,before);
+
+    const review=await runtime.inspect();
+    assert.ok(review.differences.some(d=>
+        d.kind==="independentGigDeletion"&&
+        d.key===f.independent.id));
+
+    f.fail(true);
+    await assert.rejects(runtime.receiveNewer(),/interrupted planning/);
+
+    assert.ok(!gigs.readGigs(f.storage).some(g=>
+        g.id===f.independent.id));
+
+    // Another device advances the revision while recovery is pending.
+    record={
+        ...record,
+        revision:4,
+        payload:{
+            ...record.payload,
+            work:{
+                ...record.payload.work,
+                planning:[{
+                    ...updatedPlanning,
+                    serviceMinutes:35,revision:4
+                }]
+            }
+        }
+    };
+
+    f.fail(false);
+
+    await assert.rejects(runtime.recover(),{
+        code:"LOCAL_WORK_TARGET_CHANGED"
+    });
+
+    const replacement=await runtime.inspectSuperseded();
+
+    assert.equal(replacement.previousBase.revision,3);
+    assert.equal(replacement.target.base.revision,4);
+
+    const partial=gigs.readGigs(f.storage);
+
+    gigs.writeGigs(f.storage,partial.map(g=>
+        g.id===localOnly.id?{...g,notes:"unexpected edit"}:g
+    ));
+
+    await assert.rejects(
+        runtime.acceptSuperseded(replacement),
+        {code:"LOCAL_WORK_CHANGED"}
+    );
+
+    gigs.writeGigs(f.storage,partial);
+
+    // Even replacement recovery must survive another interruption.
+    f.fail(true);
+
+    await assert.rejects(
+        runtime.acceptSuperseded(replacement),
+        /interrupted planning/
+    );
+
+    f.fail(false);
+    await runtime.recover();
+
+    assert.equal(
+        planning.readPlanningRecords(f.storage)
+            .find(p=>p.workItemId===f.p.workItemId)
+            .serviceMinutes,
+        35
+    );
+
+    assert.ok(gigs.readGigs(f.storage).some(g=>
+        g.id===localOnly.id));
+    assert.ok(gigs.readGigs(f.storage).some(g=>
+        g.id===f.gig.id));
+    assert.ok(planning.readPlanningRecords(f.storage).some(p=>
+        p.workItemId===f.p2.workItemId));
+    assert.equal((await runtime.status()).pending,false);
+    f.unchanged();
+});
+
+test("exclusive tab ownership protects interrupted work projection",async()=>{
+    const {createWriterGate}=require(
+        "../fmr-local-work-writer-gate.js"
+    );
+
+    const f=fixture();
+    let owner="first";
+
+    const config={
+        storage:f.storage,
+        readPending:async()=>
+            [...f.records.values()].some(Boolean)
+    };
+
+    const first=createWriterGate({
+        ...config,ownsStorage:()=>owner==="first"
+    });
+    const second=createWriterGate({
+        ...config,ownsStorage:()=>owner==="second"
+    });
+
+    try{
+        assert.equal(await first.start(),true);
+        assert.equal(await second.start(),false);
+
+        globalThis.FMRLocalWorkWriterGate=second;
+
+        assert.throws(()=>gigs.writeGigs(
+            f.storage,[f.gig]
+        ),{code:"LOCAL_WRITER_NOT_OWNER"});
+
+        globalThis.FMRLocalWorkWriterGate=first;
+        assert.equal(first.canWrite(),true);
+
+        const runtime=f.create(first);
+        const review=await runtime.inspect(f.target);
+
+        f.fail(true);
+
+        await assert.rejects(
+            runtime.apply(review),/interrupted planning/
+        );
+
+        assert.equal(first.canWrite(),false);
+
+        assert.throws(()=>gigs.writeGigs(
+            f.storage,[f.gig]
+        ),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+
+        assert.throws(()=>planning.writePlanningRecords(
+            f.storage,[f.p]
+        ),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+
+        assert.throws(()=>routes.writeRouteHistory(
+            f.storage,f.old
+        ),{code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+
+        // Simulate closing the original tab and opening a new tab.
+        await first.dispose();
+        owner="reopened";
+        const reopened=createWriterGate({
+            ...config,ownsStorage:()=>owner==="reopened"
+        });
+
+        try{
+            assert.equal(await reopened.start(),true);
+            assert.equal(reopened.canWrite(),false);
+
+            globalThis.FMRLocalWorkWriterGate=reopened;
+
+            f.fail(false);
+            await f.create(reopened).recover();
+
+            assert.equal(reopened.canWrite(),true);
+
+            assert.deepEqual(
+                gigs.readGigs(f.storage),
+                [...f.target.work.gigs,f.independent]
+            );
+
+            assert.deepEqual(
+                planning.readPlanningRecords(f.storage),
+                [...f.target.work.planning,f.p2]
+            );
+
+            assert.deepEqual(
+                copy(routes.readRouteHistory(f.storage)),
+                f.target.history
+            );
+
+            f.unchanged();
+        }finally{
+            await reopened.dispose();
+        }
+    }finally{
+        delete globalThis.FMRLocalWorkWriterGate;
+        await first.dispose();
+        await second.dispose();
+    }
 });

@@ -417,6 +417,7 @@ function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null) {
         routeHistory,
         savedJobIds(),
     );
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"route-slot"}); } catch { /* keep committed local work */ }
     if (activeRouteSlot === slot) {
         routeIds = routeHistory[slot]?.routeIds.slice() || [];
         if (els?.workbookRouteOrderStatus) {
@@ -566,6 +567,11 @@ const els = {
     googleInsertStopCounty: document.getElementById("googleInsertStopCounty"),
     googleInsertStopChoice: document.getElementById("googleInsertStopChoice"),
     googleInsertStop: document.getElementById("googleInsertStop"),
+    manualRouteNewAddress: document.getElementById("manualRouteNewAddress"),
+    manualRouteAddressDialog: document.getElementById("manualRouteAddressDialog"),
+    manualRouteAddressFormHost: document.getElementById("manualRouteAddressFormHost"),
+    manualRouteAddressCancel: document.getElementById("manualRouteAddressCancel"),
+    manualRouteInsertionStatus: document.getElementById("manualRouteInsertionStatus"),
     routePage: document.getElementById("routePage"),
     checkWorkbookRoute: document.getElementById("checkWorkbookRoute"),
     workbookRouteCheckStatus: document.getElementById("workbookRouteCheckStatus"),
@@ -1261,6 +1267,7 @@ function markGoogleMapSectionComplete(sectionNumber, sectionStopIds, expected) {
         }
         // One write for the entire map. Failed validation cannot partially complete it.
         routeHistory = writeRouteHistory(localStorage, next, validIds);
+        try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"map-complete"}); } catch { /* keep committed local work */ }
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
         if (els.routeStatus) {
@@ -2014,6 +2021,15 @@ function renderHome() {
     homeDraftLongitude = home?.longitude ?? null;
     homeDraftPinStatus = home?.pinStatus || "unverified";
 
+    if (els.homeLocationStatus) {
+        const hasSavedPin = homeDraftLatitude != null && homeDraftLongitude != null;
+        els.homeLocationStatus.textContent = hasSavedPin
+            ? (homeDraftPinStatus === "manual"
+                ? "Manual Home pin saved on this device. Move the pin and save again only if you need to correct it."
+                : "Home location saved on this device. Check the exact property and correct the pin if needed.")
+            : "No saved Home pin. Find Home Location, then save the address.";
+    }
+
     if (homeDraftLatitude != null && homeDraftLongitude != null) {
         showHomeLocationMap(homeDraftLatitude, homeDraftLongitude);
     }
@@ -2119,7 +2135,6 @@ if (els.startNewRoute) {
             started.history,
             savedJobIds(),
         );
-        try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderAll();
@@ -2442,6 +2457,94 @@ function startEditJob(jobId, returnToRoute = false) {
     if (els.address) els.address.focus();
     refreshAddressSuggestions();
 }
+
+// The route dialog temporarily hosts the existing address editor; it does not
+// own another address form, address writer, or route writer.
+let manualRouteAddressHome = null;
+
+function restoreManualRouteAddressForm() {
+    if (manualRouteAddressHome && els.jobForm) {
+        manualRouteAddressHome.appendChild(els.jobForm);
+        manualRouteAddressHome = null;
+    }
+}
+
+function openManualRouteAddress() {
+    const dialog = els.manualRouteAddressDialog;
+    const form = els.jobForm;
+    if (!dialog || !form || !els.manualRouteAddressFormHost || dialog.open) return;
+    if (activeRouteSlot !== "google" ||
+        !readRouteHistory(localStorage, savedJobIds()).google?.routeIds?.length) {
+        alert("Select an existing Google Route before adding a new stop.");
+        return;
+    }
+    const busy = routeProjectionBusyReason();
+    if (busy || pendingAddressDeletion || els.findLocation?.disabled) {
+        alert(busy || "Finish the current address operation first.");
+        return;
+    }
+    if (editingJobId || [els.address, els.label, els.latitude, els.longitude, els.notes]
+        .some(field => String(field?.value || "").trim())) {
+        alert("An address draft is open. Finish it in Addresses before entering a new route address.");
+        return;
+    }
+    const formHome = form.parentElement;
+    if (!formHome || typeof dialog.showModal !== "function") {
+        alert("The address dialog is unavailable. Use Addresses → Add / Edit instead.");
+        return;
+    }
+    dialog.showModal();
+    manualRouteAddressHome = formHome;
+    els.manualRouteAddressFormHost.appendChild(form);
+    if (els.manualRouteInsertionStatus) els.manualRouteInsertionStatus.textContent = "";
+    els.address?.focus();
+}
+
+function cancelManualRouteAddress() {
+    if (!els.manualRouteAddressDialog?.open) return;
+    if (sharedAddressSaveBusy || els.findLocation?.disabled) {
+        alert("Finish the current address save or location lookup first.");
+        return;
+    }
+    resetForm();
+    restoreManualRouteAddressForm();
+    els.manualRouteAddressDialog.close();
+    els.manualRouteNewAddress?.focus();
+}
+
+function finishManualRouteAddress(stopId) {
+    restoreManualRouteAddressForm();
+    els.manualRouteAddressDialog.close();
+    const status = els.manualRouteInsertionStatus;
+    const select = els.googleInsertStopChoice;
+    // Select only the exact newly saved ID through the existing eligibility
+    // renderer. A stale or remapped ID never becomes an inferred route target.
+    if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = "";
+    if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
+    if (els.googleInsertStopCounty) els.googleInsertStopCounty.value = "All";
+    if (select) select.value = "";
+    renderGoogleInsertionChoices();
+    if (!select || select.disabled || !Array.from(select.options).some(option => option.value === stopId)) {
+        if (status) status.textContent = "Address saved. It is not available for insertion into the current route. Review the saved address and route.";
+        els.manualRouteNewAddress?.focus();
+        return;
+    }
+    select.value = stopId;
+    renderGoogleInsertionChoices();
+    select.dispatchEvent(new Event("change"));
+    if (status) status.textContent = select.value === stopId
+        ? "Address saved and selected. Tap Optimize New Stop Only to review its position. Nothing has been added to the route yet."
+        : "Address saved. Select an eligible address to continue.";
+    select.focus();
+}
+
+els.manualRouteNewAddress?.addEventListener("click", openManualRouteAddress);
+els.manualRouteAddressCancel?.addEventListener("click", cancelManualRouteAddress);
+els.manualRouteAddressDialog?.addEventListener("cancel", event => {
+    event.preventDefault();
+    cancelManualRouteAddress();
+});
+els.manualRouteAddressDialog?.addEventListener("close", restoreManualRouteAddressForm);
 
 function updateLocationPreview(latitude, longitude) {
     if (!els.locationPreview) return;
@@ -3972,12 +4075,17 @@ async function syncWorkbookInboxFrom(
         return stagedRoute.result;
     })();
 
+    let stagedResult;
     try {
-        return await driveInboxSyncPromise;
+        stagedResult=await driveInboxSyncPromise;
+        return stagedResult;
     } finally {
         const applied = workbookInboxApplying;
         workbookInboxApplying = false;
         driveInboxSyncPromise = null;
+        if(stagedResult==="newer"&&allowDeletedReaddConfirmation){
+            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"}); } catch { /* keep committed local work */ }
+        }
         if (applied && sharedAddressController) {
             const controller = sharedAddressController;
             void (controller.resumeAfterImport?.() ?? controller.resume()).catch(() => {
@@ -4103,6 +4211,12 @@ if (els.restoreGoogleDrive) {
 if (els.jobForm) {
     els.jobForm.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const guided = Boolean(els.manualRouteAddressDialog?.open);
+        if (guided && (editingJobId || els.findLocation?.disabled || sharedAddressSaveBusy)) {
+            alert("Finish the current address operation first.");
+            return;
+        }
+        let guidedSavedId = null;
 
         const address = normalizeAddress(els.address?.value);
         const label = (els.label?.value ?? "").toString().trim();
@@ -4151,6 +4265,11 @@ if (els.jobForm) {
         const previousAddress = editingJobId
             ? jobs.find((job) => job.id === editingJobId)?.address || ""
             : "";
+        if (guided && jobs.some(job =>
+            [job.address, ...(job.addressAliases || [])].some(value => addressKey(value) === addressKey(address)))) {
+            alert("This address is already saved. Cancel new address entry and choose the saved address instead.");
+            return;
+        }
         if (editingJobId) {
             try {
                 const edited = applyStopEdit(jobs, editingJobId, draft);
@@ -4211,6 +4330,7 @@ if (els.jobForm) {
                 jobs.push(job);
                 writeJobs(jobs);
             }
+            if (guided) guidedSavedId = job.id;
         }
 
         if (sharedAddressController && typeof globalThis.FMRSharedAddressSaved === "function") {
@@ -4218,6 +4338,7 @@ if (els.jobForm) {
         }
         resetForm();
         renderAll();
+        if (guidedSavedId) finishManualRouteAddress(guidedSavedId);
         if (returnToRouteStopId) {
             showPage("route");
             if (focusPlannerStop(returnToRouteStopId)) {
@@ -5179,6 +5300,7 @@ function applyRemainingReplan() {
         return false;
     }
     closeRemainingReplan();
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"remaining-replan"}); } catch { /* keep committed local work */ }
     try {
         renderAll();
         els.routeStatus.textContent = "Remaining route applied. " + routeIds.length +

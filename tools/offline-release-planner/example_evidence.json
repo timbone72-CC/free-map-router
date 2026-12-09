@@ -1,0 +1,285 @@
+{
+  "schemaVersion": 1,
+  "target": {
+    "project": "free-map-router",
+    "region": "us-central1",
+    "service": "fmr-route-optimizer"
+  },
+  "commit": "e8103e0afdc6ef2251b32eda190d2e86697e4b6f",
+  "build": {
+    "id": "6cd6eedc-75ee-49b3-8dee-8cd58b6578a6",
+    "status": "SUCCESS",
+    "commit": "e8103e0afdc6ef2251b32eda190d2e86697e4b6f",
+    "project": "free-map-router"
+  },
+  "mergeEvidence": {
+    "commit": "e8103e0afdc6ef2251b32eda190d2e86697e4b6f",
+    "protectedMerge": true,
+    "ciPassed": true,
+    "preservationPassed": true
+  },
+  "registry": {
+    "tag": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer:e8103e0afdc6ef2251b32eda190d2e86697e4b6f",
+    "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:0e823462504257f41d9c79879d4def780d7f64969a141af5fc6cd39704a00a1e"
+  },
+  "candidateRevision": "fmr-route-optimizer-pr299-e8103e0",
+  "approvedConfiguration": {
+    "syntheticFixture": true,
+    "serviceAccount": "candidate-fixture",
+    "settings": {
+      "mode": "candidate"
+    }
+  },
+  "before": {
+    "traffic": [
+      {
+        "revision": "fmr-route-optimizer-00098-ln5",
+        "percent": 100
+      },
+      {
+        "revision": "fmr-route-optimizer-pr298-7df936d",
+        "tag": "auth-candidate",
+        "percent": 0
+      }
+    ],
+    "revisions": {
+      "fmr-route-optimizer-00098-ln5": {
+        "name": "fmr-route-optimizer-00098-ln5",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "configuration": {
+          "syntheticProduction": true
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-00098-ln5",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr298-7df936d": {
+        "name": "fmr-route-optimizer-pr298-7df936d",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr298-7df936d",
+          "ok": true
+        }
+      }
+    },
+    "serviceConfiguration": {
+      "syntheticFixture": true,
+      "serviceAccount": "candidate-fixture",
+      "settings": {
+        "mode": "candidate"
+      }
+    },
+    "latestReadyRevision": "fmr-route-optimizer-pr298-7df936d"
+  },
+  "staged": {
+    "traffic": [
+      {
+        "revision": "fmr-route-optimizer-00098-ln5",
+        "percent": 100
+      },
+      {
+        "revision": "fmr-route-optimizer-pr298-7df936d",
+        "tag": "auth-candidate",
+        "percent": 0
+      }
+    ],
+    "revisions": {
+      "fmr-route-optimizer-00098-ln5": {
+        "name": "fmr-route-optimizer-00098-ln5",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "configuration": {
+          "syntheticProduction": true
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-00098-ln5",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr298-7df936d": {
+        "name": "fmr-route-optimizer-pr298-7df936d",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr298-7df936d",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr299-e8103e0": {
+        "name": "fmr-route-optimizer-pr299-e8103e0",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:0e823462504257f41d9c79879d4def780d7f64969a141af5fc6cd39704a00a1e",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr299-e8103e0",
+          "ok": true
+        }
+      }
+    },
+    "serviceConfiguration": {
+      "syntheticFixture": true,
+      "serviceAccount": "candidate-fixture",
+      "settings": {
+        "mode": "candidate"
+      }
+    },
+    "latestReadyRevision": "fmr-route-optimizer-pr298-7df936d"
+  },
+  "activated": {
+    "traffic": [
+      {
+        "revision": "fmr-route-optimizer-00098-ln5",
+        "percent": 100
+      },
+      {
+        "revision": "fmr-route-optimizer-pr299-e8103e0",
+        "tag": "auth-candidate",
+        "percent": 0
+      }
+    ],
+    "revisions": {
+      "fmr-route-optimizer-00098-ln5": {
+        "name": "fmr-route-optimizer-00098-ln5",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "configuration": {
+          "syntheticProduction": true
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-00098-ln5",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr298-7df936d": {
+        "name": "fmr-route-optimizer-pr298-7df936d",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr298-7df936d",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr299-e8103e0": {
+        "name": "fmr-route-optimizer-pr299-e8103e0",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:0e823462504257f41d9c79879d4def780d7f64969a141af5fc6cd39704a00a1e",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr299-e8103e0",
+          "ok": true
+        }
+      }
+    },
+    "serviceConfiguration": {
+      "syntheticFixture": true,
+      "serviceAccount": "candidate-fixture",
+      "settings": {
+        "mode": "candidate"
+      }
+    },
+    "latestReadyRevision": "fmr-route-optimizer-pr298-7df936d"
+  },
+  "rolledBack": {
+    "traffic": [
+      {
+        "revision": "fmr-route-optimizer-00098-ln5",
+        "percent": 100
+      },
+      {
+        "revision": "fmr-route-optimizer-pr298-7df936d",
+        "tag": "auth-candidate",
+        "percent": 0
+      }
+    ],
+    "revisions": {
+      "fmr-route-optimizer-00098-ln5": {
+        "name": "fmr-route-optimizer-00098-ln5",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "configuration": {
+          "syntheticProduction": true
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-00098-ln5",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr298-7df936d": {
+        "name": "fmr-route-optimizer-pr298-7df936d",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr298-7df936d",
+          "ok": true
+        }
+      },
+      "fmr-route-optimizer-pr299-e8103e0": {
+        "name": "fmr-route-optimizer-pr299-e8103e0",
+        "image": "us-central1-docker.pkg.dev/free-map-router/cloud-run-source-deploy/fmr-route-optimizer@sha256:0e823462504257f41d9c79879d4def780d7f64969a141af5fc6cd39704a00a1e",
+        "configuration": {
+          "syntheticFixture": true,
+          "serviceAccount": "candidate-fixture",
+          "settings": {
+            "mode": "candidate"
+          }
+        },
+        "ready": true,
+        "health": {
+          "revision": "fmr-route-optimizer-pr299-e8103e0",
+          "ok": true
+        }
+      }
+    },
+    "serviceConfiguration": {
+      "syntheticFixture": true,
+      "serviceAccount": "candidate-fixture",
+      "settings": {
+        "mode": "candidate"
+      }
+    },
+    "latestReadyRevision": "fmr-route-optimizer-pr298-7df936d"
+  }
+}

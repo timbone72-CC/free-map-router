@@ -164,3 +164,70 @@ test("workspace startup diagnostics give registration actions and keep non-regis
         assert.equal(result.code,code==="private-token"?"AUTH_UNAVAILABLE":code);
     }
 });
+
+test("startup ownership proof ends with the existing exclusive lock",async()=>{
+    const locks=lockManager();
+    let owns;
+
+    await coordinate(options(locks,memory(),{
+        start(proof){
+            owns=proof;
+            assert.equal(owns(),true);
+            assert.equal(locks.held.size,1);
+        }
+    }));
+
+    assert.equal(owns(),false);
+    assert.equal(locks.held.size,0);
+    assert.deepEqual(locks.modes,["exclusive"]);
+});
+
+test("normal startup never loads or activates dormant route sync assets",async()=>{
+    const nodes=Object.fromEntries([
+        "fmrStartupPanel","fmrStartupStatus","fmrStartupRetry"
+    ].map(id=>[id,element()]));
+
+    const header=element(),main=element(),loaded=[];
+
+    const root={
+        localStorage:memory(),
+        navigator:{locks:lockManager(),onLine:false},
+        location:{pathname:"/",search:"",hash:""},
+        history:{replaceState(){}},
+        addEventListener(){},
+        removeEventListener(){},
+        document:{
+            getElementById:id=>nodes[id],
+            querySelector:sel=>sel==="header"?header:main,
+            querySelectorAll:()=>[
+                {dataset:{fmrSrc:"app.js?v=1"}},
+                {dataset:{
+                    fmrSrc:"fmr-active-route-runtime.js?v=1.0.0",
+                    fmrActiveRoute:"true"
+                }}
+            ],
+            createElement:()=>element(),
+            head:{
+                appendChild(script){
+                    loaded.push(script.src);
+                    script.onload();
+                }
+            }
+        }
+    };
+
+    mount(root);
+    await tick();
+
+    assert.deepEqual(loaded,["app.js?v=1"]);
+    assert.equal(main.inert,false);
+
+    assert.equal(
+        await root.FMRStartup.prepareActiveRoute({}),
+        null
+    );
+
+    assert.equal(root.FMRActiveRouteOwnerEvents,undefined);
+    assert.equal(root.FMRLocalWorkWriterGate,undefined);
+    assert.deepEqual(loaded,["app.js?v=1"]);
+});

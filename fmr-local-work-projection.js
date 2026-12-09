@@ -19,7 +19,8 @@
         check(equal(h,value),"LOCAL_WORK_HISTORY");
         return h;
     }
-    function createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,canProject,validIds,verifyTarget,returnSnapshot=false}={}){
+    function createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,canProject,validIds,verifyTarget,returnSnapshot=false,writerGate=null,
+        commitProjection=null}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
             Object.values(scope).every(v=>typeof v==="string"&&v.length>0)&&
             typeof store?.read==="function"&&typeof store?.replace==="function"&&typeof locks?.request==="function"&&
@@ -29,7 +30,9 @@
             typeof planningOwner?.readSyncPlanning==="function"&&typeof planningOwner?.applySyncPlanning==="function"&&
             [canProject,validIds,verifyTarget].every(f=>typeof f==="function"),"LOCAL_WORK_CONFIG");
         scope=Object.freeze({...scope});
-        const key="active-route-local-work:"+JSON.stringify(scope);
+        const key="active-route-local-work:"+JSON.stringify(
+            Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
+        );
         const allowed=()=>check(canProject()===true&&gigOwner.canProjectSyncGigs()===true,"LOCAL_WORK_BUSY");
         const serial=fn=>locks.request("fnr-active-route-local-work:"+key,{mode:"exclusive"},fn);
         async function digest(v){
@@ -43,7 +46,10 @@
             return {gigs:copy(gigOwner.readSyncGigs()),planning:copy(planningOwner.readSyncPlanning()),history:h};
         }
         function validateTarget(target){
-            check(exact(target,["history","work","base",...(Object.hasOwn(target,"independentGigs")?["independentGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
+            check(exact(target,["history","work","base",...(Object.hasOwn(target,"independentGigs")?["independentGigs"]:[]),
+                ...(Object.hasOwn(target,"deletedIndependentGigs")
+                    ?["deletedIndependentGigs"]:[]),
+                ...(Object.hasOwn(target,"deletedRoutedGigs")?["deletedRoutedGigs"]:[])])&&exact(target.base,["epoch","revision","digest"])&&
                 typeof target.base.epoch==="string"&&Number.isSafeInteger(target.base.revision)&&target.base.revision>=0&&
                 typeof target.base.digest==="string"&&/^[0-9a-f]{64}$/.test(target.base.digest),"LOCAL_WORK_TARGET");
             history(target.history);work.validate(target.history,target.work);
@@ -51,6 +57,12 @@
             independent.validateCollection(rows);
             const refs=new Set([...work.refs(target.history).values()].filter(r=>r.kind==="gig").map(r=>r.workItemId));
             check(rows.every(r=>validIds().has(r.gig.stopId)&&!refs.has(r.gig.id)),"LOCAL_WORK_MAPPING");
+            const deleted=[...(target.deletedIndependentGigs??[]),...(target.deletedRoutedGigs??[])];
+            independent.validateCollection(deleted);
+            const present=new Set(rows.map(row=>row.gig.id));
+            check(deleted.every(row=>validIds().has(row.gig.stopId)&&
+                !refs.has(row.gig.id)&&!present.has(row.gig.id)),
+                "LOCAL_WORK_MAPPING");
             check(equal(copy(routes.normalizeRouteHistory(target.history,validIds())),target.history),"LOCAL_WORK_MAPPING");
             check(bytes(target)<=1024*1024,"LOCAL_WORK_LIMIT");
         }
@@ -87,6 +99,30 @@
                     }
                 }
             }
+            const localRefs=new Set(
+                [...work.refs(before.history).values()]
+                    .filter(ref=>ref.kind==="gig")
+                    .map(ref=>ref.workItemId));
+            const routedDeletions=new Set((target.deletedRoutedGigs??[]).map(row=>row.gig.id));
+            for(const row of [...(target.deletedIndependentGigs??[]),...(target.deletedRoutedGigs??[])]){
+                const id=row.gig.id,local=byId.get(id),wasRouted=routedDeletions.has(id);
+                if(localRefs.has(id)){
+                    const prior=work.refs(before.history).get("gig:"+id);
+                    check(wasRouted&&prior?.stopId===row.gig.stopId,"GIG_SYNC_DELETE_REVIEW");
+                }
+                if(!local)continue;
+
+                check(equal(local,row.gig),"GIG_SYNC_DELETE_REVIEW");
+                check(equal(plans.get("gig:"+id)??null,
+                    row.planning??null),"GIG_SYNC_DELETE_REVIEW");
+
+                differences.push({
+                    kind:wasRouted?"routedGigDeletion":"independentGigDeletion",
+                    key:id,local,incoming:null
+                });
+                byId.delete(id);
+                // Preserve planning, matching existing local deletion.
+            }
             return {differences,after:{gigs:[...byId.values()],planning:[...plans.values()],history:copy(target.history)}};
         }
         async function inspect(target){return serial(async()=>{
@@ -95,7 +131,10 @@
             const before=read(),p=plan(before,target);
             return {target,beforeDigest:await digest(before),differences:p.differences};
         });}
-        async function apply(review){return serial(async()=>{
+        const guarded=fn=>writerGate
+            ?writerGate.runProjection(fn):fn();
+
+        async function apply(review){return serial(()=>guarded(async()=>{
             review=copy(review);
             check(await store.read(key)===null,"LOCAL_WORK_PENDING");
             check(exact(review,["target","beforeDigest","differences"]),"LOCAL_WORK_REVIEW");
@@ -109,13 +148,30 @@
             check(equal(read(),before),"LOCAL_WORK_REVIEW_CHANGED");
             await store.replace(key,journal);
             return recoverInternal();
-        });}
-        async function recoverInternal(){
+        }));}
+        async function readJournal(){
             const j=await store.read(key);
-            if(j===null)return {pending:false};
-            check(exact(j,["version","target","before","after","digest"])&&j.version===1&&bytes(j)<=max,"LOCAL_WORK_JOURNAL");
+            if(j===null)return null;
+
+            const names=["version","target","before","after","digest"];
+
+            check((j.version===1&&exact(j,names)||
+                j.version===2&&exact(j,[...names,"basis"]))&&
+                bytes(j)<=max,"LOCAL_WORK_JOURNAL");
+
             const {digest:stored,...content}=j;
-            check(await digest(content)===stored&&equal(plan(j.before,j.target).after,j.after),"LOCAL_WORK_JOURNAL");
+            const basis=j.version===2?j.basis:j.before;
+
+            check(await digest(content)===stored&&
+                equal(plan(basis,j.target).after,j.after),
+                "LOCAL_WORK_JOURNAL");
+
+            return j;
+        }
+
+        async function recoverInternal(){
+            const j=await readJournal();
+            if(j===null)return {pending:false};
             await confirmTarget(j.target);
             const current=read();
             // Before/after exact checks for ALL owners before the first
@@ -126,16 +182,124 @@
                 const now=read();
                 check(fields.every(x=>equal(now[x],j.before[x])||equal(now[x],j.after[x])),"LOCAL_WORK_CHANGED");
                 if(equal(now[k],j.after[k]))continue;
-                if(k==="gigs")gigOwner.applySyncGigs(now.gigs,copy(j.after.gigs));
-                else if(k==="planning")planningOwner.applySyncPlanning(now.planning,copy(j.after.planning));
-                else routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(copy(j.after.history)),validIds());
+                const write=()=>{
+                    if(k==="gigs")
+                        gigOwner.applySyncGigs(now.gigs,copy(j.after.gigs));
+                    else if(k==="planning")
+                        planningOwner.applySyncPlanning(
+                            now.planning,copy(j.after.planning)
+                        );
+                    else routes.writeRouteHistory(
+                        routeStorage,
+                        routes.markRestoreReplacement(copy(j.after.history)),
+                        validIds()
+                    );
+                };
+
+                if(writerGate)writerGate.writeProjection(k,write);
+                else write();
                 check(equal(read()[k],j.after[k]),"LOCAL_WORK_UNCONFIRMED");
             }
             check(equal(read(),j.after),"LOCAL_WORK_UNCONFIRMED");
-            await store.replace(key,null);
+            if(commitProjection){
+                await commitProjection({
+                    journalKey:key,
+                    target:copy(j.target),
+                    snapshot:copy(j.after)
+                });
+            }else{
+                await store.replace(key,null);
+            }
+
             return {pending:false,applied:true,...(returnSnapshot?{snapshot:copy(j.after)}:{})};
         }
-        return Object.freeze({inspect,apply,recover:()=>serial(recoverInternal),pending:()=>serial(async()=>await store.read(key)!==null)});
+        async function supersededReview(target){
+            const j=await readJournal();
+
+            check(j,"LOCAL_WORK_PENDING");
+
+            target=copy(target);
+            await confirmTarget(target);
+
+            check(target.base.epoch===j.target.base.epoch&&
+                target.base.revision>j.target.base.revision,
+                "LOCAL_WORK_TARGET_CHANGED");
+
+            const current=read();
+
+            check(fields.every(k=>
+                equal(current[k],j.before[k])||
+                equal(current[k],j.after[k])),
+                "LOCAL_WORK_CHANGED");
+
+            // Preserve the original pre-projection basis across successive
+            // interruptions. Do not adopt stale partially received work.
+            const basis=j.version===2?j.basis:j.before;
+            const next=plan(basis,target);
+
+            const review={
+                journalDigest:j.digest,
+                previousBase:copy(j.target.base),
+                target,
+                current,
+                proposed:next.after
+            };
+
+            check(equal(read(),current),
+                "LOCAL_WORK_REVIEW_CHANGED");
+
+            return {review,basis};
+        }
+
+        function inspectSuperseded(target){
+            return serial(async()=>
+                (await supersededReview(target)).review
+            );
+        }
+
+        function acceptSuperseded(review){
+            review=copy(review);
+
+            return serial(()=>guarded(async()=>{
+                const v=await supersededReview(review.target);
+
+                check(equal(review,v.review),
+                    "LOCAL_WORK_REVIEW_CHANGED");
+
+                const content={
+                    version:2,
+                    target:review.target,
+                    before:review.current,
+                    after:review.proposed,
+                    basis:v.basis
+                };
+
+                const journal={
+                    ...content,
+                    digest:await digest(content)
+                };
+
+                check(bytes(journal)<=max,
+                    "LOCAL_WORK_LIMIT");
+
+                check(equal(read(),review.current)&&
+                    (await readJournal())?.digest===review.journalDigest,
+                    "LOCAL_WORK_REVIEW_CHANGED");
+
+                // Replace atomically under the same journal lock.
+                // Never clear the old journal before saving its successor.
+                await store.replace(key,journal);
+
+                return recoverInternal();
+            }));
+        }
+
+        return Object.freeze({
+            inspect,apply,
+            recover:()=>serial(()=>guarded(recoverInternal)),
+            inspectSuperseded,acceptSuperseded,
+            pending:()=>serial(async()=>await store.read(key)!==null)
+        });
     }
     return Object.freeze({createProjection});
 });

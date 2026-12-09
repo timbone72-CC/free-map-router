@@ -25,7 +25,7 @@
     const semantic=(a,b)=>equal(stable(a),stable(b));
     const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length,MAX=1024*1024;
     function createUnifiedWorkRuntime({scope,addressController,transport,store,locks,crypto,routeStorage,gigOwner,planningOwner,
-        canProject,canUseLocal=null,isConnected=null,timingContextForDay=null}={}){
+        canProject,canUseLocal=null,isConnected=null,timingContextForDay=null,writerGate=null}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
             typeof addressController?.withVerifiedRouteMapping==="function"&&typeof transport?.read==="function"&&
             typeof canProject==="function","UNIFIED_WORK_CONFIG");
@@ -33,7 +33,9 @@
         const outbound=canUseLocal!==null||isConnected!==null;
         if(outbound)check(typeof canUseLocal==="function"&&typeof isConnected==="function"&&uuid(scope.deviceId)&&
             typeof crypto?.randomUUID==="function"&&typeof crypto?.subtle?.digest==="function"&&
-            typeof transport.prepareIntent==="function"&&typeof transport.save==="function","UNIFIED_WORK_CONFIG");
+            typeof transport.prepareIntent==="function"&&
+            typeof transport.save==="function"&&
+            typeof store?.replacePair==="function","UNIFIED_WORK_CONFIG");
         const key="active-route-device:"+JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
         const allowed=()=>{if(outbound)check(canUseLocal()===true,"ROUTE_DEVICE_DENIED");};
         const online=()=>{allowed();if(outbound)check(isConnected()===true,"ROUTE_DEVICE_OFFLINE");};
@@ -89,23 +91,179 @@
             return s;
         }
         async function persist(s){allowed();check(bytes(s)<=3*MAX,"UNIFIED_WORK_LIMIT");await store.replace(key,copy(s));}
+        async function acknowledgment(r,m,localDigest){
+            return {
+                version:2,
+                base:r.base,
+                addressEpoch:m.workspaceEpoch,
+                payload:r.payload,
+                payloadDigest:await digest(r.payload),
+                localDigest,
+                pending:null
+            };
+        }
+
         async function acknowledge(r,m,localDigest){
-            await persist({version:2,base:r.base,addressEpoch:m.workspaceEpoch,payload:r.payload,
-                payloadDigest:await digest(r.payload),localDigest,pending:null});
+            await persist(await acknowledgment(r,m,localDigest));
+        }
+
+        async function commitProjection(journal,m){
+            const s=await state();
+            const r=await remote(m);
+            const basis=await conflictBase(s,r,m);
+
+            check(equal(
+                reviewedTarget(basis,r,m),journal.target
+            ),"LOCAL_WORK_TARGET_CHANGED");
+
+            const next=await acknowledgment(
+                r,m,await digest(journal.snapshot)
+            );
+
+            check(bytes(next)<=3*MAX,
+                "UNIFIED_WORK_LIMIT");
+
+            online();
+
+            check(semantic(snapshot(),journal.snapshot),
+                "UNIFIED_WORK_LOCAL_CHANGED");
+
+            // Both records use the existing IndexedDB object store.
+            // Neither may be committed independently.
+            await store.replacePair(
+                key,copy(next),journal.journalKey,null
+            );
         }
         function progress(s,r,m){
             if(s)check(s.addressEpoch===m.workspaceEpoch&&r.base.epoch===s.base.epoch&&r.base.revision>=s.base.revision&&
                 (r.base.revision!==s.base.revision||r.base.digest===s.base.digest),"ROUTE_DEVICE_REMOTE_CHANGED");
         }
+        // Establish the exact acknowledged basis for conflict review.
+        // Never infer success from equality with current remote contents.
+        async function conflictBase(s,r,m){
+            progress(s,r,m);
+            if(!s?.pending)return s;
+            const p=s.pending;
+
+            check(p.proof===null||p.receipt!==null,
+                "ROUTE_DEVICE_UNCONFIRMED");
+
+            if(!p.receipt)return s;
+
+            const o=p.operation;
+            let expected;
+
+            if(Object.hasOwn(o,"gigIntent")){
+                const i=o.gigIntent;
+                const generations=Object.fromEntries(
+                    [i.before,i.after].filter(Boolean)
+                        .map(row=>[row.gig.stopId,row.generation])
+                );
+                const protectedGigIds=new Set(
+                    [...work.refs(s.payload.history).values()]
+                        .filter(ref=>ref.kind==="gig")
+                        .map(ref=>ref.workItemId)
+                );
+                const result=independent.prepare({
+                    addressEpoch:s.addressEpoch,
+                    revision:s.base.revision,
+                    gigs:s.payload.independentGigs??[]
+                },i,{
+                    addressEpoch:s.addressEpoch,
+                    generations,protectedGigIds,
+                    approvedDeletion:i.kind==="delete"
+                });
+                expected={
+                    ...s.payload,
+                    independentGigs:result.gigs
+                };
+            }else{
+                const rows=membership.apply(
+                    s.payload,o.payload,o.transfers??[]
+                );
+                expected={
+                    ...o.payload,
+                    ...(rows.length||
+                        Object.hasOwn(s.payload,"independentGigs")||
+                        o.transfers?.some(t=>t.direction==="delete")
+                        ?{independentGigs:rows}:{})
+                };
+            }
+
+            check(await digest(expected)===p.expectedDigest,
+                "ROUTE_DEVICE_RECEIPT");
+
+            const receipt=p.receipt;
+            const basis={
+                ...s,
+                payload:expected,
+                base:{
+                    epoch:s.base.epoch,
+                    revision:receipt.receipt.revision,
+                    digest:receipt.digest
+                }
+            };
+
+            progress(basis,r,m);
+            return basis;
+        }
+
+        function reviewedTarget(s,r,m){
+            progress(s,r,m);
+            const prior=s?.payload.independentGigs??[];
+            const priorRouted=(s?.payload.work?.gigs??[]).map(gig=>({
+                gig,generation:s.payload.generations[gig.stopId],
+                planning:s.payload.work.planning.find(p=>p.kind==="gig"&&p.workItemId===gig.id)??null
+            }));
+            if((!prior.length&&!priorRouted.length)||r.base.revision===s.base.revision)
+                return r.target;
+
+            check(!prior.length||Object.hasOwn(r.payload,"independentGigs"),
+                "GIG_SYNC_DELETE_REVIEW");
+
+            const present=new Set([
+                ...(r.payload.independentGigs??[]).map(row=>row.gig.id),
+                ...[...work.refs(r.payload.history).values()]
+                    .filter(ref=>ref.kind==="gig")
+                    .map(ref=>ref.workItemId)
+            ]);
+
+            const missingRouted=priorRouted.filter(row=>!present.has(row.gig.id));
+            check(!missingRouted.length||Object.hasOwn(r.payload,"independentGigs"),
+                "GIG_SYNC_DELETE_REVIEW");
+            const mapDeleted=rows=>rows.filter(row=>!present.has(row.gig.id)).map(row=>{
+                const ref=m.references.find(ref=>
+                    ref.serverId===row.gig.stopId&&ref.generation===row.generation);
+                check(ref,"ROUTE_DEVICE_GENERATION");
+                return {...copy(row),gig:{...row.gig,stopId:ref.localId}};
+            });
+            const deleted=mapDeleted(prior),deletedRouted=mapDeleted(missingRouted);
+            return {...r.target,
+                ...(deleted.length?{deletedIndependentGigs:deleted}:{}),
+                ...(deletedRouted.length?{deletedRoutedGigs:deletedRouted}:{})};
+        }
+
         function withProjection(fn,connected=true){
             return serial(async()=>{
                 if(connected)online();
-                return addressController.withVerifiedRouteMapping({online:connected},async mapping=>{
+                return addressController.withVerifiedRouteMapping({
+                    online:connected,...(outbound&&connected?{allowDisplayPending:true}:{})
+                },async mapping=>{
                 check(canProject()===true,"LOCAL_WORK_BUSY");
                 const projection=local.createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,
                     canProject:()=>{allowed();return canProject()===true;},
                     validIds:()=>new Set(mapping.references.map(r=>r.localId)),
-                    verifyTarget:async expected=>equal((await remote(mapping)).target,expected),returnSnapshot:outbound});
+                    verifyTarget:async expected=>{
+                        const s=outbound?await state():null;
+                        const r=await remote(mapping);
+                        const basis=await conflictBase(s,r,mapping);
+                        return equal(
+                            reviewedTarget(basis,r,mapping),expected
+                        );
+                    },returnSnapshot:outbound,writerGate,
+                    commitProjection:outbound
+                        ?journal=>commitProjection(journal,mapping)
+                        :null});
                     return fn(projection,mapping);
                 });
             });
@@ -117,32 +275,207 @@
         function inspect(){
             return withProjection(async(p,m)=>{
                 const s=outbound?await noPending(p):null,r=await remote(m);progress(s,r,m);
-                return p.inspect(r.target);
+                return p.inspect(reviewedTarget(s,r,m));
+            });
+        }
+        async function automaticReview(p,s,r,m){
+            const current=snapshot();
+            check(await digest(current)===s.localDigest,
+                "ROUTE_DEVICE_LOCAL_CHANGED");
+            const target=reviewedTarget(s,r,m);
+            const review=await p.inspect(target);
+            const prior=await portable.project(
+                s.payload,m,timingContextForDay,crypto);
+            const knownGigs=new Map(prior.work.gigs.map(g=>[g.id,g]));
+            const knownPlans=new Map(prior.work.planning.map(v=>
+                [v.kind+":"+v.workItemId,v]));
+            for(const row of prior.independentGigs??[]){
+                knownGigs.set(row.gig.id,row.gig);
+                if(row.planning)knownPlans.set("gig:"+row.gig.id,row.planning);
+            }
+            // An acknowledged device may still contain local-only records.
+            // A matching identity newly arriving from another device does
+            // not authorize overwriting those records.
+            for(const d of review.differences){
+                if(d.local===null)continue;
+                const plans=d.kind==="planning"||d.kind==="independentPlanning";
+                const previous=(plans?knownPlans:knownGigs).get(d.key);
+                check(previous&&semantic(previous,d.local),
+                    "ROUTE_DEVICE_LOCAL_ONLY_REVIEW");
+            }
+            check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+            return review;
+        }
+
+        function receiveNewer(){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            return withProjection(async(p,m)=>{
+                const s=await noPending(p);
+                if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
+                const current=snapshot();
+                if(await digest(current)!==s.localDigest)
+                    return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
+                const r=await remote(m);
+                progress(s,r,m);
+                if(r.base.revision===s.base.revision)
+                    return {status:"unchanged"};
+                const review=await automaticReview(p,s,r,m);
+                await p.apply(review);
+                return {status:"synced",projected:true};
+            });
+        }
+
+        // Explicit first-device seed only while the verified remote plan
+        // and independent collection are empty. The operator sees the
+        // exact local and shared work, not a silent last-writer choice.
+        async function localJoinReview(p,m){
+            check(!await noPending(p),"ROUTE_DEVICE_JOINED");
+            const current=snapshot(),r=await remote(m);
+            check(r.base.revision===0&&membership.isClearedPlan(r.payload)&&
+                !(r.payload.independentGigs??[]).length&&
+                !(r.payload.work?.gigs??[]).length&&
+                !(r.payload.work?.planning??[]).length,
+                "ROUTE_DEVICE_JOIN_REMOTE_WORK");
+            const payload=await canonicalRoute(current,m);
+            check(Object.keys(payload.generations).length>0,
+                "ROUTE_DEVICE_JOIN_NO_ROUTE");
+            const ids=new Set(payload.work.gigs.map(g=>g.id));
+            // No implicit migration of unrelated gig occurrences.
+            const localOnly=current.gigs.filter(g=>!ids.has(g.id));
+            check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+            return {current,payload,localOnly,remoteBase:r.base};
+        }
+        function inspectLocalJoin(){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            return withProjection((p,m)=>localJoinReview(p,m));
+        }
+        function joinLocal(review){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            review=copy(review);
+            return withProjection(async(p,m)=>{
+                const current=await localJoinReview(p,m);
+                check(equal(review,current),"ROUTE_DEVICE_REVIEW_CHANGED");
+                const r=await remote(m);
+                check(equal(r.base,review.remoteBase),"ROUTE_DEVICE_REMOTE_CHANGED");
+                const initial=await acknowledgment(r,m,await digest(review.current));
+                const expected={...review.payload,
+                    ...(Object.hasOwn(r.payload,"independentGigs")?{independentGigs:[]}:{}),
+                    ...(Object.hasOwn(r.payload,"timing")&&!Object.hasOwn(review.payload,"timing")?{timing:[]}:{}),
+                };
+                const payload={...review.payload,
+                    ...(Object.hasOwn(expected,"timing")?{timing:expected.timing}:{})};
+                return stage(initial,m,review.current,{payload},expected);
+            });
+        }
+
+        function inspectOperator(){
+            return withProjection(async(p,m)=>{
+                const s=outbound?await noPending(p):null;
+                const current=snapshot(),r=await remote(m);
+                progress(s,r,m);
+                const projection=await p.inspect(reviewedTarget(s,r,m));
+                check(equal(snapshot(),current),"UNIFIED_WORK_LOCAL_CHANGED");
+                return {current,projection};
             });
         }
         function apply(review){
             return withProjection(async(p,m)=>{
                 const s=outbound?await noPending(p):null,r=await remote(m);progress(s,r,m);
-                check(equal(r.target,review.target),"LOCAL_WORK_TARGET_CHANGED");
+                check(equal(reviewedTarget(s,r,m),review.target),
+                    "LOCAL_WORK_TARGET_CHANGED");
                 const result=await p.apply(copy(review));
-                if(outbound){
-                    const after=await remote(m);check(equal(after.base,r.base)&&equal(after.target,r.target),"LOCAL_WORK_TARGET_CHANGED");
-                    check(semantic(snapshot(),result.snapshot),"UNIFIED_WORK_LOCAL_CHANGED");
-                    await acknowledge(after,m,await digest(result.snapshot));
-                }
+
                 const {snapshot:_snapshot,...status}=result;return status;
             });
         }
+        async function conflictReview(s,p,m){
+            check(s,"ROUTE_DEVICE_JOIN");
+            check(!await p.pending(),"LOCAL_WORK_PENDING");
+
+            const before=snapshot();
+            const r=await remote(m);
+            const basis=await conflictBase(s,r,m);
+            const review=await p.inspect(
+                reviewedTarget(basis,r,m)
+            );
+
+            check(equal(snapshot(),before),
+                "UNIFIED_WORK_LOCAL_CHANGED");
+
+            return {
+                r,
+                review:{
+                    pendingId:s.pending?.operation.operationId??null,
+                    local:before,
+                    projection:review
+                }
+            };
+        }
+
+        function inspectConflict(){
+            return withProjection(async(p,m)=>{
+                const v=await conflictReview(await state(),p,m);
+                return v.review;
+            });
+        }
+
+        function acceptRemote(review){
+            review=copy(review);
+            return withProjection(async(p,m)=>{
+                const s=await state();
+                const v=await conflictReview(s,p,m);
+
+                check(equal(review,v.review),
+                    "ROUTE_DEVICE_REVIEW_CHANGED");
+
+                await p.apply(review.projection);
+
+                return {pending:false,projected:true};
+            });
+        }
+
+        function inspectSuperseded(){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+
+            return withProjection(async(p,m)=>{
+                const s=await state();
+                const r=await remote(m);
+                const basis=await conflictBase(s,r,m);
+
+                return p.inspectSuperseded(
+                    reviewedTarget(basis,r,m)
+                );
+            });
+        }
+
+        function acceptSuperseded(review){
+            check(outbound,"UNIFIED_WORK_CONFIG");
+            review=copy(review);
+
+            return withProjection(async(p,m)=>{
+                const s=await state();
+                const r=await remote(m);
+                const basis=await conflictBase(s,r,m);
+
+                check(equal(
+                    reviewedTarget(basis,r,m),review.target
+                ),"LOCAL_WORK_TARGET_CHANGED");
+
+                await p.acceptSuperseded(review);
+
+                return {pending:false,projected:true};
+            });
+        }
+
         function recover(){
             return withProjection(async(p,m)=>{
-                const s=outbound?await state():null;check(!s?.pending,"ROUTE_DEVICE_PENDING");
-                const had=await p.pending(),r=await remote(m);progress(s,r,m);
+                const s=outbound?await state():null;
+                const had=await p.pending();
+
+                check(!s?.pending||had,
+                    "ROUTE_DEVICE_PENDING");
+
                 const result=await p.recover();
-                if(outbound&&had){
-                    const after=await remote(m);check(equal(after.target,r.target),"LOCAL_WORK_TARGET_CHANGED");
-                    check(semantic(snapshot(),result.snapshot),"UNIFIED_WORK_LOCAL_CHANGED");
-                    await acknowledge(after,m,await digest(result.snapshot));
-                }
                 const {snapshot:_snapshot,...status}=result;return status;
             });
         }
@@ -170,7 +503,7 @@
         }
         // Explicit owner notification only. No inference of independent
         // creation/deletion from the entire saved-gig collection.
-        function captureRoute(){
+        function captureRoute({retainSelection=false,clearIndependentSelections=false}={}){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
@@ -179,26 +512,110 @@
                 const transfers=membership.expectedTransfers(s.payload,payload).map(t=>{
                     if(t.direction!=="out")return t;
                     const local=current.gigs.find(g=>g.id===t.id);
-                    check(local&&local.routeIncluded===false,"GIG_SYNC_ROUTE_REVIEW");
+                    check(local,"GIG_SYNC_ROUTE_REVIEW");
+                    if(local.routeIncluded===true){
+                        check(retainSelection===true&&membership.isClearedPlan(payload),
+                            "GIG_SYNC_ROUTE_REVIEW");
+                        return {...t,retainSelection:true};
+                    }
+                    check(local.routeIncluded===false,"GIG_SYNC_ROUTE_REVIEW");
                     return {...t,updatedAt:local.updatedAt};
                 });
+                if(clearIndependentSelections===true){
+                    // Clear Manual Gig Work changes selection, never notes,
+                    // pay, completion, planning, identity or occurrence existence.
+                    const entering=new Set(transfers.filter(t=>t.direction==="in").map(t=>t.id));
+                    for(const row of s.payload.independentGigs??[]){
+                        if(row.gig.routeIncluded!==true||entering.has(row.gig.id))continue;
+                        const ref=m.references.find(r=>r.serverId===row.gig.stopId&&r.generation===row.generation);
+                        const gig=current.gigs.find(g=>g.id===row.gig.id);
+                        check(ref&&gig&&semantic(gig,{...row.gig,stopId:ref.localId,
+                            routeIncluded:false,updatedAt:gig.updatedAt}),"GIG_SYNC_ROUTE_REVIEW");
+                        transfers.push({id:row.gig.id,direction:"unselect",updatedAt:gig.updatedAt});
+                    }
+                }
                 const rows=membership.apply(s.payload,payload,transfers);
                 const expected={...payload,...(rows.length||Object.hasOwn(s.payload,"independentGigs")?{independentGigs:rows}:{})};
                 // All governed independent occurrences must still exist.
                 // A transfer-out must be reflected by the existing owner;
                 // do not infer deletion or silently change its checkbox.
-                for(const row of rows)localRow(current,m,row);
+                for(const row of rows){
+                    localRow(current,m,row);
+                    if(transfers.some(t=>t.id===row.gig.id&&t.retainSelection)){
+                        check(semantic(current.planning.find(p=>
+                            p.kind==="gig"&&p.workItemId===row.gig.id)??null,
+                            row.planning??null),"UNIFIED_WORK_LOCAL_CHANGED");
+                    }
+                }
                 if(semantic(expected,s.payload))return {pending:false};
                 return stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected);
             },isConnected()===true);
         }
-        function captureGig(intent){
+        function captureGigOwner(event){
+            check(exact(event,["kind","action","before","after"])&&
+                event.kind==="gig"&&
+                ["create","edit","delete"].includes(event.action),
+                "GIG_SYNC_INVALID");
+            return captureGig(event,true);
+        }
+        function capturePlanningOwner(event){
+            check(exact(event,["kind","action","workItemKind","workItemId","before","after"])&&
+                event.kind==="planning"&&event.action==="save"&&event.workItemKind==="gig"&&
+                event.after?.kind==="gig"&&event.after.workItemId===event.workItemId&&
+                (event.before===null||event.before?.kind==="gig"&&event.before.workItemId===event.workItemId),
+                "GIG_SYNC_INVALID");
+            return captureGig(event,"planning");
+        }
+        function captureGig(intent,ownerEvent=false){
             check(outbound,"UNIFIED_WORK_CONFIG");
             intent=copy(intent);
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 const current=snapshot(),route=await canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
                 if(Object.hasOwn(oldRoute,"timing")&&!Object.hasOwn(route,"timing"))route.timing=[];
+                if(ownerEvent===true&&intent.action==="delete"&&intent.before&&intent.after===null){
+                    const before=intent.before,prior=oldRoute.work?.gigs.find(g=>g.id===before.id);
+                    if(prior){
+                        const ref=m.references.find(r=>r.localId===before.stopId&&r.serverId===prior.stopId&&
+                            r.generation===oldRoute.generations[prior.stopId]);
+                        check(ref&&semantic(prior,{...before,stopId:ref.serverId})&&
+                            !current.gigs.some(g=>g.id===before.id),"GIG_SYNC_DELETE_REVIEW");
+                        const oldRefs=work.refs(oldRoute.history),newRefs=work.refs(route.history);
+                        const key="gig:"+before.id;
+                        check(oldRefs.has(key)&&!newRefs.has(key)&&oldRefs.size===newRefs.size+1&&
+                            [...newRefs].every(([k,v])=>semantic(v,oldRefs.get(k)))&&
+                            semantic(route.work.gigs,oldRoute.work.gigs.filter(g=>g.id!==before.id))&&
+                            semantic(route.work.planning,oldRoute.work.planning.filter(p=>!(p.kind==="gig"&&p.workItemId===before.id))),
+                            "GIG_SYNC_DELETE_REVIEW");
+                        const transfers=[{id:before.id,direction:"delete"}];
+                        const rows=membership.apply(s.payload,route,transfers);
+                        for(const row of rows)localRow(current,m,row);
+                        const expected={...route,independentGigs:rows};
+                        return stage(s,m,current,{payload:route,transfers},expected);
+                    }
+                }
+                if(ownerEvent&&intent.action==="edit"&&intent.before&&intent.after){
+                    const {before,after}=intent;
+                    const prior=oldRoute.work?.gigs.find(g=>g.id===before.id);
+                    if(prior){
+                        const ref=m.references.find(r=>r.localId===before.stopId&&r.serverId===prior.stopId&&
+                            r.generation===oldRoute.generations[prior.stopId]);
+                        check(ref&&after.id===before.id&&after.stopId===before.stopId&&
+                            after.createdAt===before.createdAt&&after.routeIncluded===before.routeIncluded&&
+                            semantic(prior,{...before,stopId:ref.serverId})&&
+                            semantic(current.gigs.find(g=>g.id===before.id),after),
+                            "GIG_SYNC_IDENTITY");
+                        const expectedWork={...oldRoute.work,gigs:oldRoute.work.gigs.map(g=>
+                            g.id===prior.id?{...after,stopId:ref.serverId}:g)};
+                        check(semantic(route.history,oldRoute.history)&&semantic(route.generations,oldRoute.generations)&&
+                            semantic(route.work,expectedWork),"UNIFIED_WORK_ROUTE_CHANGED");
+                        for(const row of s.payload.independentGigs??[])localRow(current,m,row);
+                        const expected={...route,...(Object.hasOwn(s.payload,"independentGigs")?
+                            {independentGigs:s.payload.independentGigs}:{})};
+                        if(semantic(expected,s.payload))return {pending:false};
+                        return stage(s,m,current,{payload:route},expected);
+                    }
+                }
                 // A legacy empty seed has no work field. No nonempty
                 // route/planning edit is acknowledged by an independent op.
                 const {work:routeWork,...routeOnly}=route;
@@ -206,6 +623,47 @@
                     route.history.activePlan===null&&route.history.pending===null&&semantic(routeOnly,oldRoute)&&
                     routeWork.gigs.length===0&&routeWork.planning.length===0,
                     "UNIFIED_WORK_ROUTE_CHANGED");
+                if(ownerEvent==="planning"){
+                    const {workItemId:id,before,after}=intent;
+                    const prior=(s.payload.independentGigs??[]).find(row=>row.gig.id===id);
+                    check(prior&&Object.hasOwn(prior,"planning")&&semantic(prior.planning,before),
+                        "GIG_SYNC_PLANNING_REVIEW");
+                    const ref=m.references.find(r=>r.serverId===prior.gig.stopId&&r.generation===prior.generation);
+                    const gig=current.gigs.find(g=>g.id===id);
+                    check(ref&&gig&&semantic(gig,{...prior.gig,stopId:ref.localId})&&
+                        semantic(current.planning.find(p=>p.kind==="gig"&&p.workItemId===id)??null,after),
+                        "UNIFIED_WORK_LOCAL_CHANGED");
+                    intent={kind:"edit",id,before:{gig,generation:prior.generation,planning:before},
+                        after:{gig,generation:prior.generation,planning:after},observedRevision:s.base.revision};
+                }else if(ownerEvent){
+                    const {action,before,after}=intent;
+                    check(action==="create"?before===null&&after:
+                        action==="edit"?before&&after:
+                        before&&after===null,"GIG_SYNC_INVALID");
+                    const id=(before??after).id;
+                    check(!before||!after||before.id===after.id,
+                        "GIG_SYNC_IDENTITY");
+                    check(semantic(current.gigs.find(g=>g.id===id)??null,after),
+                        "UNIFIED_WORK_LOCAL_CHANGED");
+                    const prior=(s.payload.independentGigs??[])
+                        .find(row=>row.gig.id===id);
+                    check(action==="create"?!prior:!!prior,
+                        "GIG_SYNC_CONFLICT");
+                    const plan=current.planning.find(p=>
+                        p.kind==="gig"&&p.workItemId===id)??null;
+                    if(prior)check(semantic(plan,prior.planning??null),
+                        "UNIFIED_WORK_LOCAL_CHANGED");
+                    const row=gig=>{
+                        if(gig===null)return null;
+                        const ref=m.references.find(r=>r.localId===gig.stopId);
+                        check(ref,"ROUTE_DEVICE_GENERATION");
+                        return {gig,generation:ref.generation,
+                            ...(!prior||Object.hasOwn(prior,"planning")
+                                ?{planning:plan}:{})};
+                    };
+                    intent={kind:action,id,before:row(before),
+                        after:row(after),observedRevision:s.base.revision};
+                }
                 const gigIntent=device.toCanonicalGigIntent(intent,m);
                 check(gigIntent.observedRevision===s.base.revision,"ROUTE_DEVICE_REMOTE_CHANGED");
                 const generations=Object.fromEntries(m.references.map(r=>[r.serverId,r.generation]));
@@ -234,8 +692,22 @@
                 return {pending:false,localChanged:await digest(snapshot())!==pending.localDigest};
             });
         }
+        function localReviewStatus(){
+            return serial(async()=>{
+                const s=await state();
+                const journalKey="active-route-local-work:"+JSON.stringify(
+                    Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
+                );
+                if(await store.read(journalKey)!==null)return {recovery:true};
+                if(!s)return {joined:false};
+                return {joined:true,pending:!!s.pending,
+                    localChanged:await digest(snapshot())!==(s.pending?.localDigest??s.localDigest)};
+            });
+        }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
-        return Object.freeze({inspect,apply,recover,captureRoute,captureGig,resumeOutbound,status});
+        return Object.freeze({inspect,inspectOperator,inspectLocalJoin,joinLocal,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,resumeOutbound,
+            inspectConflict,acceptRemote,
+            inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }
     return Object.freeze({createUnifiedWorkRuntime});
 });

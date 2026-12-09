@@ -122,7 +122,21 @@
             });
         }
         return Object.freeze({read:async key=>(await run("readonly",s=>s.get(key)))??null,
-            replace:(key,value)=>run("readwrite",s=>s.put(value,key))});
+            replace:(key,value)=>run("readwrite",s=>s.put(value,key)),
+            replacePair:(firstKey,firstValue,secondKey,secondValue)=>{
+                if(firstKey===secondKey)
+                    throw fail("SYNC_STORAGE_INVALID");
+
+                return run("readwrite",s=>{
+                    try{
+                        s.put(firstValue,firstKey);
+                        return s.put(secondValue,secondKey);
+                    }catch(error){
+                        s.transaction.abort();
+                        throw error;
+                    }
+                });
+            }});
     }
     function createQueue({scope,store,locks,crypto,canUseLocal,isConnected,request,applyIntent,applyReceipt,applyResolution=null,beforeDispatch=()=>true,onState=()=>{}}={}) {
         const key=scopeKey(scope), lockName="fnr-shared-sync:"+key;

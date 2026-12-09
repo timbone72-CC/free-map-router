@@ -1,3 +1,7 @@
+## Owner-authorized scope
+
+Record the owner's authorization and exact permitted scope. Check [AGENTS.md](/AGENTS.md) and the [recovery audit](/docs/2026-12-08_DEVELOPMENT_PROCESS_CONSISTENCY_AUDIT.md) before work. If the hold remains active pending the separate protected AGENTS.md amendment, only owner-authorized consistency cleanup or owner-requested urgent operational repair is permitted. After that amendment merges, ordinary authorized work resumes under all existing safeguards. Emergency repairs retain the normal applicable protections.
+
 ## Change level
 
 Choose the smallest honest level:

@@ -1324,6 +1324,9 @@
                 );
             }
 
+            root.FMRLocalWorkWriterGate?.assertWrite(
+                storage, STORAGE_KEY
+            );
             storage?.setItem?.(
                 STORAGE_KEY,
                 JSON.stringify(canonicalStoredHistory(normalized)),

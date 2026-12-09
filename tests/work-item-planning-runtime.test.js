@@ -503,7 +503,8 @@ test("planning owner notifies only after a successful user save and preserves lo
     const owner=context.FMRWorkItemPlanningRuntime;
     const saved=owner.save("workbook","ORDER-1",{serviceMinutes:12},{expectedRevision:0,now:"2026-12-07T12:00:00Z"});
     assert.equal(saved.serviceMinutes,12);
-    assert.deepEqual(events,[{kind:"planning",action:"save",workItemKind:"workbook",workItemId:"ORDER-1"}]);
+    assert.deepEqual(events,[{kind:"planning",action:"save",workItemKind:"workbook",workItemId:"ORDER-1",
+        before:null,after:JSON.parse(JSON.stringify(saved))}]);
     assert.throws(()=>owner.save("workbook","ORDER-1",{serviceMinutes:13},{expectedRevision:0}));
     assert.equal(events.length,1);
     assert.equal(owner.get("workbook","ORDER-1").serviceMinutes,12);

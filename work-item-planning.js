@@ -219,6 +219,9 @@
 
     function writePlanningRecords(storage, records) {
         const normalized = normalizePlanningList(records);
+        globalThis.FMRLocalWorkWriterGate?.assertWrite(
+            storage, PLANNING_STORAGE_KEY
+        );
         storage?.setItem?.(PLANNING_STORAGE_KEY, JSON.stringify(normalized));
         return normalized;
     }

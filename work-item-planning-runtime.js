@@ -153,8 +153,12 @@
     }
 
     function initialize() {
-        refreshPlanningRecords();
-        persistPlanningRecords(planningRecords);
+        if(root.FMRLocalWorkWriterGate?.canWrite()===false){
+            planningRecords=readSyncPlanning();
+        }else{
+            refreshPlanningRecords();
+            persistPlanningRecords(planningRecords);
+        }
         installBackupRestoreHook();
     }
 
@@ -187,8 +191,11 @@
             );
         },
         save(kind, workItemId, draft, options = {}) {
+            refreshPlanningRecords();
+            const before=copyRecord(findPlanningRecord(planningRecords,kind,workItemId));
             const result=saveWorkItem(kind, workItemId, draft, options);
-            try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"planning",action:"save",workItemKind:kind,workItemId}); }
+            try { if(JSON.stringify(before)!==JSON.stringify(result))
+                root.FMRActiveRouteOwnerEvents?.notify?.({kind:"planning",action:"save",workItemKind:kind,workItemId,before:before??null,after:result}); }
             catch { /* keep local commit */ }
             return result;
         },

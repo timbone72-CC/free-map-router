@@ -212,7 +212,28 @@ test("the existing Google optimize action is separate and the new saved-stop con
     assert.match(html, /id="googleOptimizeRoute"/);
     assert.match(html, /id="googleInsertStopChoice"/);
     assert.match(html, /id="googleInsertStop"/);
-    assert.ok(html.indexOf('id="googleInsertStopChoice"') < html.indexOf('id="routeOptimizeFeedback"'));
+    const driving = html.indexOf('<section class="plannerActionSection"');
+    const panelStart = html.indexOf('<details id="manualRouteInsertion">', driving);
+    const panelEnd = html.indexOf("</details>", panelStart);
+    const drivingEnd = html.indexOf("</section>", driving);
+    assert.ok(driving >= 0 && driving < panelStart && panelStart < panelEnd && panelEnd < drivingEnd);
+    const panel = html.slice(panelStart, panelEnd);
+    assert.match(panel, /Add Job to Current Route/);
+    assert.match(panel, /Select Google Route above/);
+    assert.match(panel, /Continue or Cancel/);
+    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Enter New Address/);
+    assert.match(panel, /Manual Gigs and Include in Route/);
+    for (const id of ["googleInsertStopSearch", "googleInsertStopCity", "googleInsertStopCounty", "googleInsertStopChoice", "googleInsertStop"]) {
+        assert.match(panel, new RegExp('id="' + id + '"'));
+        assert.equal(html.split('id="' + id + '"').length - 1, 1);
+    }
+    assert.match(panel, /id="googleInsertStop"[^>]*disabled/);
+    const insertionStatusIndex = panel.indexOf('id="manualRouteInsertionStatus"');
+    assert.ok(insertionStatusIndex > panel.indexOf('id="googleInsertStop"'));
+    assert.match(panel, /id="manualRouteInsertionStatus"[^>]*role="status"[^>]*aria-live="polite"/);
+    assert.ok(html.indexOf('id="routeStatus"', panelEnd) < drivingEnd);
+    assert.ok(html.indexOf('id="googleOptimizeRoute"') < driving);
+    assert.ok(html.indexOf('id="routeOptimizeFeedback"') < driving);
     assert.match(app, /function googleInsertionContext\(newStopId, fieldOrigin = null\)/);
     assert.match(app, /commitGoogleInsertion\(/);
     assert.match(app, /function renderGoogleInsertionChoices\(/);
@@ -228,12 +249,15 @@ async function runAuthenticatedInsertion({
     assumedStopId = "s2",
     fieldOrigin = null,
     originEcho = true,
+    missingHome = false,
+    signedIn = true,
 } = {}) {
     let authorize = null;
     let insertClick = null;
     let applied = null;
     let request = null;
     let status = "";
+    const localMessages = [];
     let guard = "unchanged";
     let previewSnapshot = null;
     const actionHandlers = new Map();
@@ -280,6 +304,7 @@ async function runAuthenticatedInsertion({
         googleInsertStop: newStopButton,
         googleInsertStopChoice: newStopSelect,
         googleRouteAuthStatus: { textContent: "" },
+        manualRouteInsertionStatus: { set textContent(value) { localMessages.push(value); } },
         googleInsertionPreviewDialog: previewDialog,
         googleInsertionPreviewAddress: { textContent: "" },
         googleInsertionPreviewPosition: { textContent: "" },
@@ -345,6 +370,7 @@ async function runAuthenticatedInsertion({
             },
             async prepareGoogleInsertionSnapshot(newStopId, selectedOrigin) {
                 assert.deepEqual(selectedOrigin ?? null, fieldOrigin);
+                if (missingHome) throw new Error("Verify the Home location before inserting a stop.");
                 return {
                     home: { address: "Home Base", latitude: 35, longitude: -99 },
                     ...(selectedOrigin ? { origin: selectedOrigin.origin } : {}),
@@ -394,12 +420,12 @@ async function runAuthenticatedInsertion({
     };
     try {
         assert.equal(GoogleBrowser.initializeBrowserUi(root), true);
-        await authorize({ credential: "approved-test-token" });
+        if (signedIn) await authorize({ credential: "approved-test-token" });
         await insertClick();
     } finally {
         globalThis.fetch = originalFetch;
     }
-    return { applied, request, status, preview: previewSnapshot };
+    return { applied, request, status, preview: previewSnapshot, localMessages };
 }
 
 test("signed-in insertion sends the unchanged two-stop chain plus new address and applies only the validated answer", async () => {
@@ -472,7 +498,7 @@ test("new stop review requires Continue and Cancel controls before a route write
     ]) {
         assert.match(html, new RegExp('id="' + id + '"'));
     }
-    assert.match(html, /google-route-browser\.js\?v=1\.13\.2/);
+    assert.match(html, /google-route-browser\.js\?v=1\.13\.3/);
 });
 
 
@@ -791,4 +817,27 @@ test("actual field insertion bridge refuses a mismatched origin or changed assum
         expected, request, response: { ...response, origin: request.origin },
     }), /Heading Here changed/);
     assert.equal(f.h.storage.count(), changed);
+});
+
+test("insertion feedback is local throughout progress, preview, success, cancellation and failures", async () => {
+    const accepted = await runAuthenticatedInsertion();
+    assert.match(accepted.localMessages[0], /Preparing locked route order/);
+    assert.match(accepted.localMessages[1], /Google is finding the best place/);
+    assert.match(accepted.localMessages[2], /Review the proposed map and stop order/);
+    assert.equal(accepted.localMessages.at(-1), accepted.status);
+    assert.match(accepted.status, /New stop inserted/);
+    for (const options of [{ decision: "cancel" }, { changeDuringCalculation: true }, { changeDuringPreview: true }]) {
+        const result = await runAuthenticatedInsertion(options);
+        assert.equal(result.applied, null);
+        assert.equal(result.localMessages.at(-1), result.status);
+        assert.match(result.status, /cancelled|Nothing was inserted/i);
+    }
+    const missing = await runAuthenticatedInsertion({ missingHome: true });
+    assert.equal(missing.request, null);
+    assert.equal(missing.applied, null);
+    assert.equal(missing.localMessages.at(-1), "Verify the Home location before inserting a stop.");
+    const unauthorized = await runAuthenticatedInsertion({ signedIn: false });
+    assert.equal(unauthorized.request, null);
+    assert.equal(unauthorized.applied, null);
+    assert.match(unauthorized.localMessages.at(-1), /Sign in with the company Google account first/);
 });

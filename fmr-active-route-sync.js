@@ -209,7 +209,8 @@ function prepareRouteUpdate(record, operation, context) {
                 if(Object.hasOwn(record.payload,"independentGigs"))payload.independentGigs=copy(record.payload.independentGigs);
             }else{
                 const rows=membership.apply(record.payload,payload,operation.transfers??[]);
-                if(rows.length||Object.hasOwn(record.payload,"independentGigs"))payload.independentGigs=rows;
+                if(rows.length||Object.hasOwn(record.payload,"independentGigs")||
+                    operation.transfers?.some(t=>t.direction==="delete"))payload.independentGigs=rows;
             }
         }
     }

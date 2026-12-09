@@ -126,3 +126,60 @@ test("existing backup restore path consumes parsed gig data only when restoreRou
     assert.match(manualGigSource, /backupContract\.takeParsedGigsForRestore\(\)/);
     assert.match(manualGigSource, /persistManualGigs\(restoredGigs\)/);
 });
+
+test("workbook start notifies only after included gigs are reapplied", () => {
+    const vm = require("node:vm");
+    const events = [];
+    const source = manualGigSource.slice(
+        manualGigSource.indexOf(
+            "    function reapplyIncludedGigsAfterWorkbookStart()"
+        ),
+        manualGigSource.indexOf(
+            "    function installBackupRestoreHook()"
+        )
+    );
+    const context = {
+        pendingStartWasAvailable: true,
+        routeHistory: { pending: null },
+        manualGigs: [
+            { id: "included", routeIncluded: true },
+            { id: "excluded", routeIncluded: false }
+        ],
+        currentStopIds: () => [],
+        setGigRouteMembership(history, gig) {
+            events.push("include:" + gig.id);
+            return history;
+        },
+        persistRouteHistory() {
+            events.push("persist");
+        },
+        root: {
+            FMRActiveRouteOwnerEvents: {
+                notify(event) {
+                    events.push(event.action);
+                }
+            }
+        }
+    };
+
+    vm.createContext(context);
+    vm.runInContext(source, context);
+    vm.runInContext(
+        "reapplyIncludedGigsAfterWorkbookStart()", context
+    );
+
+    assert.deepEqual(events, [
+        "include:included",
+        "persist",
+        "workbook-start"
+    ]);
+
+    events.length = 0;
+    context.pendingStartWasAvailable = true;
+    context.routeHistory.pending = { routeIds: ["a"] };
+
+    vm.runInContext(
+        "reapplyIncludedGigsAfterWorkbookStart()", context
+    );
+    assert.deepEqual(events, []);
+});

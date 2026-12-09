@@ -220,6 +220,7 @@
 
             try {
                 writeDayContext(storage, validation.dayContext);
+                try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"day-context"}); } catch { /* keep committed local work */ }
                 setStatus(
                     `Route timing saved for ${validation.dayContext.routeDate} • ${validation.dayContext.timeZone}.`,
                     "saved",

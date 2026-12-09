@@ -883,31 +883,62 @@
         // keys; the server ID and generation make their meaning portable.
         // Inactive route-sync mapping boundary. Reuse the existing approved
         // mapping and address lock; never infer a match from address text.
-        function withVerifiedRouteMapping({online},commit){
+        function withVerifiedRouteMapping({online,allowDisplayPending=false},commit){
             return serial(async()=>{
                 const state=await baseline();
                 requireOk(typeof online==="boolean"&&typeof commit==="function"&&
                     state.journal===null&&(!online||isConnected()),"SYNC_ROUTE_REVIEW");
-                requireOk((await queue.inspect()).length===0,"SYNC_PENDING_REVIEW");
+                const pending=await queue.inspect(),head=pending[0];
+                const displayOnly=Boolean(allowDisplayPending===true&&online&&pending.length===1&&
+                    head.intentApplied&&!head.receipt&&!head.resolution&&
+                    head.envelope.operation.epoch===state.snapshot.record.epoch&&
+                    head.envelope.operation.changes.length>0&&
+                    head.envelope.operation.changes.every(c=>c.kind==="edit"&&
+                        Object.keys(c.fields).length>0&&
+                        Object.keys(c.fields).every(f=>f==="label"||f==="notes")));
+                requireOk(pending.length===0||displayOnly,"SYNC_PENDING_REVIEW");
                 const current=byId(local.readStops());
                 const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
                 checkProgress(state.snapshot,fresh);
                 checkMappedGenerations(state,fresh);
+                const expected=clone(state.applied.stops);
+                if(displayOnly){
+                    // Reconstruct only the exact known local edit. No
+                    // guessing, dispatch, resolution or baseline change.
+                    for(const c of head.envelope.operation.changes){
+                        const localId=findLocal(state,c.id),old=expected[localId],
+                            prior=state.snapshot.record.stops[c.id];
+                        requireOk(old&&prior?.generation===c.generation&&
+                            Object.entries(c.fields).every(([f,d])=>
+                                d.baseFieldRevision===prior[f].revision&&
+                                equal(groups(old)[f],prior[f].value)),"SYNC_PENDING_REVIEW");
+                        expected[localId]=contract.normalizeStop({
+                            ...old,...Object.fromEntries(Object.entries(c.fields).map(([f,d])=>[f,d.value]))
+                        });
+                    }
+                    requireOk(equal(local.readHome(),state.applied.home)&&
+                        equal(homeValue(state.applied.home),fresh.record.ownerPrivate.home.value)&&
+                        local.readPreference()===state.applied.homeByEnabled&&
+                        (pref(fresh.record).value===null||pref(fresh.record).value===state.applied.homeByEnabled),
+                        "SYNC_ROUTE_REVIEW");
+                }
                 requireOk(exact(current,Object.keys(state.mapping))&&
-                    equal(current,state.applied.stops)&&
+                    equal(current,expected)&&
                     Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length,
                     "SYNC_ROUTE_REVIEW");
                 const references=[];
                 for(const [localId,serverId] of Object.entries(state.mapping)){
                     const stop=current[localId],prior=state.snapshot.record.stops[serverId],
                         next=fresh.record.stops[serverId];
+                    const fields=displayOnly?["identity","pin","source"]:FIELDS;
                     requireOk(prior&&next&&prior.generation===next.generation&&
-                        equal(groups(stop),remoteGroups(prior))&&
-                        equal(groups(stop),remoteGroups(next)),"SYNC_ROUTE_REVIEW");
+                        fields.every(f=>equal(groups(stop)[f],prior[f].value)&&
+                            equal(groups(stop)[f],next[f].value)),"SYNC_ROUTE_REVIEW");
                     references.push({localId,serverId,generation:next.generation});
                 }
                 authorized();
-                requireOk((!online||isConnected())&&equal(byId(local.readStops()),current),"SYNC_ROUTE_REVIEW");
+                requireOk((!online||isConnected())&&equal(byId(local.readStops()),current)&&
+                    equal(await queue.inspect(),pending),"SYNC_ROUTE_REVIEW");
                 return commit({workspaceEpoch:fresh.record.epoch,references});
             });
         }

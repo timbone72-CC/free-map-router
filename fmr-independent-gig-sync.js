@@ -49,7 +49,8 @@
             after=intent.after===null?null:row(intent.after);
         check((before===null||before.gig.id===intent.id)&&(after===null||after.gig.id===intent.id)&&
             (intent.kind==="create"?before===null&&after!==null:intent.kind==="edit"?before!==null&&after!==null:before!==null&&after===null));
-        check(!protectedGigIds.has(intent.id)&&!before?.gig.routeIncluded&&!after?.gig.routeIncluded,
+        check(!protectedGigIds.has(intent.id)&&
+            (!after?.gig.routeIncluded||before?.gig.routeIncluded===true),
             "GIG_SYNC_ROUTE_REVIEW");
         if(intent.kind==="delete")check(approvedDeletion===true,"GIG_SYNC_DELETE_REVIEW");
         if(before&&after)check(before.gig.createdAt===after.gig.createdAt&&before.gig.stopId===after.gig.stopId&&
@@ -68,7 +69,8 @@
     }
     function validateCollection(rows){
         const m=list(rows);
-        check([...m.values()].every(r=>r.gig.routeIncluded===false),"GIG_SYNC_ROUTE_REVIEW");
+        // A confirmed entire-plan clear can retain a saved selection.
+        // Actual route references, not that preference, determine membership.
         check(new TextEncoder().encode(JSON.stringify(rows)).length<=1024*1024,"GIG_SYNC_LIMIT");
         return rows;
     }

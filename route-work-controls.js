@@ -90,6 +90,7 @@
             currentStopIds(),
         );
         refreshRouteUi(result.history);
+        try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"clear-workbook"}); } catch { /* keep committed local work */ }
 
         if (els.routeStatus) {
             els.routeStatus.textContent = result.removedOrderIdCount
@@ -117,7 +118,9 @@
         return { current, next, changedCount, validIds };
     }
 
-    function clearManualGigWork() {
+    let clearManualBusy=false;
+    async function clearManualGigWork() {
+        if(clearManualBusy)return;
         const ok = confirm(
             "Clear manual gig work from both Google Route and Basic Route? " +
                 "The gig records, pay, notes, work-order IDs, and saved addresses will be kept, but their Include in route setting will be turned off.",
@@ -152,9 +155,27 @@
         }
 
         const clearedCount = gigChange.changedCount;
-        const message = clearedCount
+        let message = clearedCount
             ? `Manual gig route work cleared from both saved routes. ${clearedCount} gig${clearedCount === 1 ? "" : "s"} kept and marked Not included in route.`
             : "No manual gigs were marked Include in route. Route gig metadata was cleared.";
+
+        if(root.FMRActiveRouteOwnerEvents){
+            clearManualBusy=true;
+            try{
+                const result=await root.FMRActiveRouteOwnerEvents.notify({
+                    kind:"route",action:"clear-manual-work"
+                });
+                message+=result?.status==="synced"||result?.status==="unchanged"
+                    ?" Shared route save verified."
+                    :result?.pending===true
+                        ?" Shared route save queued."
+                        :" Local work saved. Review route and gig synchronization before replacing it.";
+            }catch{
+                message+=" Local work saved. Review route and gig synchronization before replacing it.";
+            }finally{
+                clearManualBusy=false;
+            }
+        }
 
         // manual-gigs.js owns its in-memory list. Reload once so that its list and
         // edit form are rebuilt from the just-saved durable gig records.

@@ -476,39 +476,6 @@
                                         Optimize Google Route
                                     </button>
                                 </div>
-                                <div class="btnRow" aria-label="Search insertable saved addresses">
-                                    <label for="googleInsertStopSearch" class="tiny">Search saved addresses</label>
-                                    <input
-                                        id="googleInsertStopSearch"
-                                        type="search"
-                                        placeholder="Street, town, label, or notes"
-                                        aria-label="Search saved addresses to insert"
-                                        autocomplete="off"
-                                    />
-                                </div>
-                                <div class="addressFilterRow" aria-label="Filter insertable saved addresses">
-                                    <label for="googleInsertStopCity" class="tiny">
-                                        City
-                                        <select id="googleInsertStopCity" aria-label="Filter new stops by city">
-                                            <option value="All">All cities</option>
-                                        </select>
-                                    </label>
-                                    <label for="googleInsertStopCounty" class="tiny">
-                                        County
-                                        <select id="googleInsertStopCounty" aria-label="Filter new stops by county">
-                                            <option value="All">All counties</option>
-                                        </select>
-                                    </label>
-                                </div>
-                                <div class="btnRow" aria-label="Insert one saved stop">
-                                    <label for="googleInsertStopChoice" class="tiny">New stop</label>
-                                    <select id="googleInsertStopChoice" aria-label="Saved address to insert">
-                                        <option value="">Choose a saved address</option>
-                                    </select>
-                                    <button id="googleInsertStop" type="button" class="btn btnSmall" disabled>
-                                        Optimize New Stop Only
-                                    </button>
-                                </div>
                                 <p id="routeOptimizeFeedback" class="tiny muted" role="status" aria-live="polite" aria-atomic="true">
                                     Optimization progress and results appear here.
                                 </p>
@@ -694,6 +661,48 @@
                 <div class="btnRow">
                     <button id="replanRemaining" type="button" class="btn" disabled>Replan Remaining From Here</button>
                 </div>
+                <details id="manualRouteInsertion">
+                    <summary class="btn" style="box-sizing:border-box;">Add Job to Current Route</summary>
+                    <p class="tiny">1. Select Google Route above. 2. Enter a new address or choose a saved address below. 3. Tap Optimize New Stop Only, review the placement, then Continue or Cancel.</p>
+                    <div class="btnRow">
+                        <button id="manualRouteNewAddress" type="button" class="btn">Enter New Address</button>
+                    </div>
+                    <p class="tiny muted">This inserts an address-only stop. For paid work, use Addresses → Manual Gigs and Include in Route. Already routed or assigned addresses may not be eligible here.</p>
+                <div class="btnRow" aria-label="Search insertable saved addresses">
+                    <label for="googleInsertStopSearch" class="tiny">Search saved addresses</label>
+                    <input
+                        id="googleInsertStopSearch"
+                        type="search"
+                        placeholder="Street, town, label, or notes"
+                        aria-label="Search saved addresses to insert"
+                        autocomplete="off"
+                    />
+                </div>
+                <div class="addressFilterRow" aria-label="Filter insertable saved addresses">
+                    <label for="googleInsertStopCity" class="tiny">
+                        City
+                        <select id="googleInsertStopCity" aria-label="Filter new stops by city">
+                            <option value="All">All cities</option>
+                        </select>
+                    </label>
+                    <label for="googleInsertStopCounty" class="tiny">
+                        County
+                        <select id="googleInsertStopCounty" aria-label="Filter new stops by county">
+                            <option value="All">All counties</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="btnRow" aria-label="Insert one saved stop">
+                    <label for="googleInsertStopChoice" class="tiny">New stop</label>
+                    <select id="googleInsertStopChoice" aria-label="Saved address to insert">
+                        <option value="">Choose a saved address</option>
+                    </select>
+                    <button id="googleInsertStop" type="button" class="btn btnSmall" disabled>
+                        Optimize New Stop Only
+                    </button>
+                </div>
+                    <p id="manualRouteInsertionStatus" class="tiny" role="status" aria-live="polite" aria-atomic="true"></p>
+                </details>
                 <p id="assumedRouteLocationStatus" class="tiny" role="status" aria-live="polite" hidden></p>
                 <p class="tiny muted routeNavigationHint">
                     Start Navigation opens the first stop. Done &amp; Navigate Next
@@ -803,6 +812,13 @@
                     <button id="googleInsertionUseGps" type="button" class="btn btnSmall">Use GPS</button>
                     <button id="googleInsertionOriginCancel" type="button" class="btn btnSmall">Cancel</button>
                 </div>
+            </dialog>
+
+            <dialog id="manualRouteAddressDialog" class="panel" aria-labelledby="manualRouteAddressTitle" style="max-width: min(480px, 90vw); max-height: 85vh; overflow: auto; border-radius: 12px;">
+                <h3 id="manualRouteAddressTitle">Enter New Address</h3>
+                <p class="tiny muted">Save the address, then review where to add it. Saving alone does not change your route.</p>
+                <div id="manualRouteAddressFormHost"></div>
+                <button id="manualRouteAddressCancel" type="button" class="btn">Cancel</button>
             </dialog>
 
             <dialog id="googleInsertionPreviewDialog" class="panel" aria-labelledby="googleInsertionPreviewTitle" aria-describedby="googleInsertionPreviewBacktrack" style="max-width: min(480px, 90vw); border-radius: 12px;">
@@ -979,8 +995,8 @@
         <script src="route-plan-controls.js?v=1.0.2"></script>
         <script src="assumed-route-location.js?v=1.0.0"></script>
         <script src="remaining-replan.js?v=1.5.0"></script>
-        <script src="app.js?v=3.36.27"></script>
-        <script src="google-route-browser.js?v=1.13.2"></script>
+        <script src="app.js?v=3.36.29"></script>
+        <script src="google-route-browser.js?v=1.13.3"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
 </html>

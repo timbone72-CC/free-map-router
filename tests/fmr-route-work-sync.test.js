@@ -139,3 +139,68 @@ test("exact membership transfer atomically moves gig and planning out and back w
     assert.throws(()=>engine.prepareRouteUpdate(active,{...clear,transfers:[...clear.transfers,...clear.transfers]},
         {...ctx,sharedRecord:f.address}),{code:"GIG_SYNC_INVALID"});
 });
+
+test("entire plan clear preserves selected gig and planning",()=>{
+    const f=fixture();
+    const base=engine.createRecord({
+        ...scope,addressEpoch:f.address.epoch
+    });
+    const payload={
+        history:f.history,
+        generations:{[f.a]:1,[f.b]:1},
+        work:f.bundle
+    };
+    const op={
+        schemaVersion:1,epoch:base.epoch,
+        baseRevision:0,operationId:"0:"+randomUUID(),payload
+    };
+    const context={...ctx,sharedRecord:f.address};
+    const active=engine.prepareRouteUpdate(base,op,context).record;
+    const clear={
+        ...op,baseRevision:1,operationId:"1:"+randomUUID(),
+        payload:{
+            history:clone(routes.normalizeRouteHistory(null)),
+            generations:{},work:{gigs:[],planning:[]}
+        },
+        transfers:[{
+            id:f.gig.id,direction:"out",retainSelection:true
+        }]
+    };
+    const actualClear=clone(require("../route-work-clear.js").clearEntireLocalPlan(
+        f.history,new Set([f.a,f.b])
+    ));
+    const actual=engine.prepareRouteUpdate(active,{
+        ...clear,payload:{...clear.payload,history:actualClear}
+    },context).record;
+    assert.deepEqual(actual.payload.independentGigs,[{
+        gig:f.gig,generation:1,planning:f.records[1]
+    }]);
+    assert.deepEqual(actual.payload.history,actualClear);
+    const saved=engine.prepareRouteUpdate(active,clear,context).record;
+    assert.deepEqual(saved.payload.independentGigs,[{
+        gig:f.gig,generation:1,planning:f.records[1]
+    }]);
+    assert.equal(saved.payload.history.activePlan,null);
+    assert.equal(
+        engine.prepareRouteUpdate(saved,clear,context).receipt.outcome,
+        "replay"
+    );
+    const restored=engine.prepareRouteUpdate(saved,{
+        ...op,baseRevision:2,operationId:"2:"+randomUUID(),
+        transfers:[{id:f.gig.id,direction:"in"}]
+    },context).record;
+    assert.deepEqual(restored.payload.independentGigs,[]);
+    assert.deepEqual(restored.payload.work,f.bundle);
+
+    const remaining=clone(routes.setGigRouteMembership(
+        f.history,f.gig,false,new Set([f.a,f.b])
+    ));
+    assert.throws(()=>engine.prepareRouteUpdate(active,{
+        ...clear,
+        payload:{
+            history:remaining,
+            generations:{[f.a]:1},
+            work:work.capture(remaining,[f.gig],f.records)
+        }
+    },context),{code:"GIG_SYNC_ROUTE_REVIEW"});
+});

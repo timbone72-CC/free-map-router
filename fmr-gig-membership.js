@@ -38,10 +38,15 @@
         check(Array.isArray(transfers)&&transfers.length<=10000,"GIG_SYNC_INVALID");
         const ids=new Set();
         for(const t of transfers){
-            check(exact(t,["id","direction",...(Object.hasOwn(t??{},"updatedAt")?["updatedAt"]:[])])&&
-                (!Object.hasOwn(t,"updatedAt")||t.direction==="out"&&typeof t.updatedAt==="string"&&
+            check(exact(t,["id","direction",...(Object.hasOwn(t??{},"updatedAt")?["updatedAt"]:[]),
+                    ...(Object.hasOwn(t??{},"retainSelection")?["retainSelection"]:[])])&&
+                (!Object.hasOwn(t,"retainSelection")||
+                    t.direction==="out"&&t.retainSelection===true&&
+                    !Object.hasOwn(t,"updatedAt"))&&
+                (t.direction!=="unselect"||Object.hasOwn(t,"updatedAt"))&&
+                (!Object.hasOwn(t,"updatedAt")||["out","unselect"].includes(t.direction)&&typeof t.updatedAt==="string"&&
                     Number.isFinite(Date.parse(t.updatedAt))&&new Date(t.updatedAt).toISOString()===t.updatedAt)&&typeof t.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(t.id)&&
-                !ids.has(t.id)&&["in","out"].includes(t.direction),"GIG_SYNC_INVALID");
+                !ids.has(t.id)&&["in","out","unselect","delete"].includes(t.direction),"GIG_SYNC_INVALID");
             ids.add(t.id);
         }
         return transfers;
@@ -53,16 +58,40 @@
         return a.generation===b.generation&&equal(strip(a.gig),strip(b.gig))&&
             equal(a.planning??null,b.planning??null);
     }
+    function isClearedPlan(payload){
+        const h=payload.history,p=h.activePlan;
+        if(h.pending!==null||Object.keys(payload.generations).length!==0)return false;
+        return p===null||(
+            p.days.length===1&&p.workItems.length===0&&p.standaloneStops.length===0&&
+            p.days.every(d=>!d.completedWorkItems?.length&&!d.completedStandaloneStops?.length&&
+                [d.google,d.basic].every(s=>s===null||
+                    s.routeIds.length===0&&!s.schedule&&s.optimizationStatus==="not_optimized"))
+        );
+    }
     function apply(previous,next,transfers){
         validateTransfers(transfers);
         const before=routed(previous),after=routed(next),saved=independentRows(previous);
         const expected=expectedTransfers(previous,next);
-        check(equal(transfers.map(({id,direction})=>({id,direction})).sort((a,b)=>a.id.localeCompare(b.id)),expected));
+        check(equal(transfers.filter(t=>t.direction!=="unselect")
+            .map(({id,direction})=>({id,direction:direction==="delete"?"out":direction})).sort((a,b)=>a.id.localeCompare(b.id)),expected));
         for(const t of transfers){
-            if(t.direction==="out"){
+            if(t.direction==="unselect"){
+                const source=saved.get(t.id);
+                check(source?.gig.routeIncluded===true&&!before.has(t.id)&&!after.has(t.id));
+                saved.set(t.id,{...source,gig:{...source.gig,routeIncluded:false,updatedAt:t.updatedAt}});
+            }else if(t.direction==="delete"){
+                check(before.has(t.id)&&!saved.has(t.id)&&!after.has(t.id),
+                    "GIG_SYNC_DELETE_REVIEW");
+            }else if(t.direction==="out"){
                 const source=before.get(t.id);
                 check(source&&!saved.has(t.id)&&!after.has(t.id));
-                const row={gig:{...source.gig,routeIncluded:false,...(t.updatedAt?{updatedAt:t.updatedAt}:{})},generation:source.generation,
+                if(t.retainSelection===true){
+                    check(source.gig.routeIncluded===true&&isClearedPlan(next));
+                }
+                const row={gig:{...source.gig,
+                    routeIncluded:t.retainSelection===true,
+                    ...(t.updatedAt?{updatedAt:t.updatedAt}:{})},
+                    generation:source.generation,
                     ...(source.planning?{planning:copy(source.planning)}:{})};
                 saved.set(t.id,row);
             }else{
@@ -82,5 +111,5 @@
         independent.validateCollection(result);
         return result;
     }
-    return Object.freeze({expectedTransfers,validateTransfers,apply});
+    return Object.freeze({expectedTransfers,validateTransfers,isClearedPlan,apply});
 });

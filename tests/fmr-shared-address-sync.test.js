@@ -2344,3 +2344,26 @@ test("route mapping reuses approved generations; pending edits and remote remova
     await assert.rejects(read(true));
     assert.equal(f.local.readStops()[0].id,a.id);
 });
+test("unified route mapping isolates exact pending display-only edit without touching its queue",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
+    const sid=f.seed(a),bid=f.seed(b),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid,[b.id]:bid});
+    f.online(false);
+    await c.saveStop(stop(a.id,a.address,{notes:"local note"}),a);
+    const pending=await c.inspect();
+    f.remote([remoteEdit(f.record(),sid,"notes","remote note")]);
+    f.online(true);
+    assert.equal((await c.resume()).code,"FIELD_CONFLICT");
+    const calls=f.calls.length;
+    await assert.rejects(c.withVerifiedRouteMapping({online:true},v=>v),{code:"SYNC_PENDING_REVIEW"});
+    const mapping=await c.withVerifiedRouteMapping({online:true,allowDisplayPending:true},v=>v);
+    assert.equal(mapping.references.length,2);
+    assert.ok(mapping.references.some(r=>r.localId===b.id&&r.serverId===bid));
+    assert.deepEqual(await c.inspect(),pending);
+    assert.equal(f.calls.length,calls);
+    assert.equal(f.local.readStops()[0].notes,"local note");
+    // A route-sensitive remote change still stops mapping.
+    f.remote([remoteEdit(f.record(),bid,"source","GIS")]);
+    await assert.rejects(c.withVerifiedRouteMapping({online:true,allowDisplayPending:true},v=>v),{code:"SYNC_ROUTE_REVIEW"});
+    assert.deepEqual(await c.inspect(),pending);
+});

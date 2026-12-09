@@ -169,6 +169,9 @@
 
     function writeGigs(storage, records, validStopIds = null) {
         const normalized = normalizeGigList(records, { validStopIds });
+        globalThis.FMRLocalWorkWriterGate?.assertWrite(
+            storage, GIGS_STORAGE_KEY
+        );
         storage?.setItem?.(GIGS_STORAGE_KEY, JSON.stringify(normalized));
         return normalized;
     }

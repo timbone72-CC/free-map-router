@@ -444,6 +444,16 @@
         document.getElementById("gigAddress")?.focus();
     }
 
+    function notifyGigCommit(action,before,after) {
+        try {
+            root.FMRActiveRouteOwnerEvents?.notify?.({
+                kind:"gig",action,
+                before:before?{...before}:null,
+                after:after?{...after}:null
+            });
+        } catch { /* keep committed local work */ }
+    }
+
     function deleteManualGig(gigId) {
         const gig = manualGigs.find((item) => item.id === gigId);
         if (!gig) return;
@@ -456,6 +466,7 @@
         }
         persistManualGigs(deleteGig(manualGigs, gig.id, currentStopIds()));
         if (editingGigId === gig.id) resetGigForm();
+        notifyGigCommit("delete",gig,null);
         renderManualGigsList();
         renderManualWorkList();
         renderHomeDueSummary();
@@ -475,6 +486,8 @@
             );
             renderManualGigsList();
             if (editingGigId === gig.id) startGigEdit(gig.id);
+            notifyGigCommit("edit",gig,
+                manualGigs.find(item=>item.id===gig.id));
         } catch (error) {
             alert(error?.message || "The manual gig could not be completed.");
         }
@@ -720,6 +733,7 @@
 
         if (gigMutationBusy) return;
         gigMutationBusy = true;
+        let routeCommitted=false;
         try {
             let stop = jobs.find(job=>propertyMatchesStop(property,job));
             if(!stop){
@@ -749,6 +763,7 @@
             );
             persistManualGigs([...manualGigs, gig]);
             changeGigRouteMembership(gig, true);
+            routeCommitted=true;
             persistManualWork(
                 advanceTemplateDue(manualWorkLibrary, template.templateId, new Date()),
             );
@@ -776,6 +791,7 @@
             alert(error?.message || "The scheduled work could not be added to the route.");
         } finally {
             gigMutationBusy = false;
+            if(routeCommitted){ try { root.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"scheduled-gig"}); } catch { /* keep committed local work */ } }
         }
     }
 
@@ -936,6 +952,7 @@
 
         if (gigMutationBusy) return;
         gigMutationBusy = true;
+        let committedGigEvent=null;
         try {
             const stop = await findOrCreateStop(address);
             const previous = editingGigId
@@ -994,6 +1011,10 @@
                 }
             }
 
+            committedGigEvent={
+                action:previous?"edit":"create",
+                before:previous,after:nextGig
+            };
             resetGigForm();
             renderManualGigsList();
             renderJobsList();
@@ -1003,6 +1024,10 @@
             alert(error?.message || "The manual gig could not be saved.");
         } finally {
             gigMutationBusy = false;
+            if(committedGigEvent){
+                const {action,before,after}=committedGigEvent;
+                notifyGigCommit(action,before,after);
+            }
         }
     }
 
@@ -1132,6 +1157,12 @@
             includedCount += 1;
         }
         if (includedCount > 0) persistRouteHistory(nextHistory);
+        try {
+            root.FMRActiveRouteOwnerEvents?.notify?.({
+                kind: "route",
+                action: "workbook-start"
+            });
+        } catch { /* keep committed local work */ }
     }
 
     function installBackupRestoreHook() {
@@ -1160,10 +1191,11 @@
     }
 
     function initialize() {
-        manualGigs = readGigs(localStorage, currentStopIds());
-        persistManualGigs(manualGigs);
+        const recovering=root.FMRLocalWorkWriterGate?.canWrite()===false;
+        manualGigs = recovering?readSyncGigs():readGigs(localStorage, currentStopIds());
+        if(!recovering)persistManualGigs(manualGigs);
         manualWorkLibrary = readManualWork(localStorage);
-        captureGigProperties({ touch: false });
+        if(!recovering)captureGigProperties({ touch: false });
         installBackupRestoreHook();
 
         document

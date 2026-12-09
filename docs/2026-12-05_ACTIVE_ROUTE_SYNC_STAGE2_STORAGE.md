@@ -643,3 +643,83 @@ dependencies before the passing full run. Syntax checks passed.
 No live device acceptance, provisioning, infrastructure or permission
 changes, activation, merge or deployment. Final exact-head CI and
 independent preservation approval remain required before merge.
+
+## December 8 consolidated inactive checkpoint
+
+**Level 3. Development evidence only; not merge-ready, not activated.**
+
+Owner-directed Phase 2K Package 3 continuation on December 8 follows the
+protected hold release in #308 and checkpoint reconciliation in #309.
+Retain the existing draft #284 (prior head
+`9a3c6f7a96833c8e41990ca4435304f80b2857ad`) and reconcile main at
+`c4a164fd9b49360574ae89988f566c46219f0220`. The owner authorized essential
+Desktop Commander calls for this package only beyond the previous usage
+threshold. No Level 3 pre-merge approval or live activation is inferred.
+All accepted deferments remain open; the three natural Package 2 field
+checks are explicitly deferred, not waived (see #294 discussion).
+
+### Scope and ownership
+
+- Preserve one authoritative private current-plan record, existing approved
+  workspace/device authorization, signed observed-base/intent proof and
+  shared manualWork reservation. No additional service, permission, timer,
+  historical route archive, or competing route owner.
+- Unified runtime and current-plan work owners: explicit route/gig/planning
+  capture, exact membership transfers, independent selection clearing,
+  retained selection on whole-plan clear, routed edits and routed deletion.
+  Deletion is a signed explicit transfer, not inference from a local missing
+  row. Receiving projection derives absence from the newer authenticated
+  governed collection and the exact acknowledged prior occurrence; check
+  the current local row, planning and address generation. Retain saved
+  addresses and planning. This is not a new gig tombstone or historical
+  identity registry.
+- Local projection and existing IndexedDB adapter: exact reviewed targets,
+  interrupted/superseded journal recovery, and atomic journal clearance
+  with durable device acknowledgment. Reuse exclusive startup ownership
+  and protect startup/backup restore against unresolved recovery. Keep the
+  rolling backup independent and preserve its existing conditional clear.
+- Workspace startup/UI: dormant assets, review controls, exact explicit
+  first-device route publish only for pristine revision zero, verified
+  incoming changes, retry of exact pending saves through existing refresh
+  lifecycle, and narrow pending display-field isolation. No automatic
+  joining, overwrite of unacknowledged local work, or new polling service.
+- Workbook reception remains explicit and pending-only until Start New
+  Route. Do not modify the workbook, its source data, export schema or
+  Drive file pins. The changed receiving/sync workflow still needs the
+  affected Cross-System Reality Gate before any merge or deployment.
+
+### Evidence at this checkpoint
+
+Existing focused development runs were followed by one complete local
+checkpoint suite: **1357/1357 passed**, no failures or skips; all root
+JavaScript syntax checks passed. Node v22.23.5; reused the original
+checkout's installed dependencies after comparing both package.json and
+package-lock.json byte-for-byte. A prior run in the temporary worktree
+could not load 13 suites until those existing dependencies were supplied;
+that earlier failed run is not claimed as passing. The final routed
+removal focused run passed 43/43. Test coverage includes authenticated
+storage fixtures and simulated interrupted/reopened/receiving device
+checkpoints, not actual multi-device browser acceptance.
+
+### Explicit unresolved gates (do not merge or enable)
+
+- Address-changing gig edits and historical local-only gig migration need
+  a separately reviewed exact old/new identity and stale/replay design;
+  do not loosen the present identity guard or silently publish old work.
+- Full offline multi-action intent coverage, routed/independent edge
+  cases, safe isolation beyond verified display fields, and actual browser
+  mount/startup, transaction, recovery and approved-device soak evidence
+  remain to be independently evaluated. Focused passing fixtures are not
+  proof of all owner paths or the final acceptance contract.
+- Preserve Package 2 deferrals and #308 recovery-audit limitations. Reuse
+  existing exact-head CI and independent preservation publisher; satisfy
+  affected workbook reality gate, Level 3 explicit pre-merge approval,
+  and applicable candidate acceptance before activation. The startup
+  activation constant remains false; no live provisioning, configuration,
+  release or data change was performed in this package.
+
+Rollback before merge: retain prior draft head and main reconciliation
+parent above; use a reviewed corrective commit on the existing draft, not
+force push. No production rollback or private-resource deletion is needed
+for this unpublished checkpoint. Re-evaluate any later deployment and
+rollback against the current release contract before activation.
