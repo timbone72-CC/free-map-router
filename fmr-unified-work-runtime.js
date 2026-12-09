@@ -7,9 +7,10 @@
         node?require("./fmr-route-work-sync.js"):root.FMRRouteWorkSync,
         node?require("./fmr-gig-membership.js"):root.FMRGigMembership,
         node?require("./fmr-independent-gig-sync.js"):root.FMRIndependentGigSync,
-        node?require("./fmr-portable-route-state.js"):root.FMRPortableRouteState);
+        node?require("./fmr-portable-route-state.js"):root.FMRPortableRouteState,
+        node?require("./route-work-clear.js"):root.FMRRouteWorkClear);
     if(node)module.exports=api;else root.FMRUnifiedWorkRuntime=api;
-})(typeof globalThis!=="undefined"?globalThis:this,function build(device,local,routes,work,membership,independent,portable){
+})(typeof globalThis!=="undefined"?globalThis:this,function build(device,local,routes,work,membership,independent,portable,clear){
     "use strict";
     // One opt-in device state/lock, shared with the inactive route-only
     // controller. Modes cannot coexist or silently migrate pending work.
@@ -134,7 +135,8 @@
             const s=await store.read(key);
             if(s===null)return null;
             check(exact(s,["version","base","addressEpoch","payload","payloadDigest","localDigest","pending",
-                    ...(Object.hasOwn(s,"tail")?["tail"]:[])])&&
+                    ...(Object.hasOwn(s,"tail")?["tail"]:[]),
+                    ...(Object.hasOwn(s,"retirementBasis")?["retirementBasis"]:[])])&&
                 s.version===2&&validBase(s.base)&&uuid(s.addressEpoch)&&hash(s.payloadDigest)&&hash(s.localDigest)&&
                 bytes(s)<=3*MAX&&await digest(s.payload)===s.payloadDigest&&
                 (!Object.hasOwn(s,"tail")||Array.isArray(s.tail)&&s.tail.length>0&&
@@ -145,7 +147,7 @@
         }
         async function persist(s){allowed();check(bytes(s)<=3*MAX,"UNIFIED_WORK_LIMIT");await store.replace(key,copy(s));}
         async function acknowledgment(r,m,localDigest){
-            return {
+            const next={
                 version:2,
                 base:r.base,
                 addressEpoch:m.workspaceEpoch,
@@ -154,6 +156,23 @@
                 localDigest,
                 pending:null
             };
+            // Retain only current acknowledged identity/order metadata.
+            // The payload and localDigest already bind the prior work.
+            // No second route snapshot or history is stored.
+            const current=snapshot();
+            if(await digest(current)===localDigest){
+                const generations=new Map(Object.entries(r.payload.generations));
+                for(const row of r.payload.independentGigs??[])
+                    generations.set(row.gig.stopId,row.generation);
+                const basis={
+                    references:copy(m.references.filter(ref=>generations.get(ref.serverId)===ref.generation)),
+                    gigIds:current.gigs.map(g=>g.id)
+                };
+                if(basis.references.length===generations.size&&
+                    bytes({...next,retirementBasis:basis})<=3*MAX)
+                    next.retirementBasis=basis;
+            }
+            return next;
         }
 
         async function acknowledge(r,m,localDigest){
@@ -386,13 +405,57 @@
                 return p.inspect(reviewedTarget(s,r,m));
             });
         }
-        async function automaticReview(p,s,r,m){
-            const current=snapshot();
-            check(await digest(current)===s.localDigest,
-                "ROUTE_DEVICE_LOCAL_CHANGED");
+        // A tombstone is evidence of canonical retirement, not permission
+        // to acknowledge arbitrary local differences. Reconstruct the
+        // exact acknowledged local work using only its saved identity
+        // mapping, ordered gig IDs, retained rows and prior shared payload.
+        // Accept only the same removal the existing address owner performs.
+        async function verifiedRetirementPrior(s,r,m,current){
+            const basis=s.retirementBasis,tombs=mappingEvidence.get(m)?.retired;
+            if(!exact(basis,["references","gigIds"])||!Array.isArray(basis.references)||
+                !Array.isArray(basis.gigIds)||!Array.isArray(tombs)||
+                r.base.revision<=s.base.revision||typeof clear?.removeSelectedStops!=="function")
+                return null;
+            try{
+                const retired=basis.references.filter(ref=>tombs.some(t=>
+                    t.serverId===ref.serverId&&t.generation===ref.generation)&&
+                    !m.references.some(v=>v.localId===ref.localId||
+                        v.serverId===ref.serverId&&v.generation===ref.generation)&&
+                    r.payload.generations[ref.serverId]!==ref.generation&&
+                    !(r.payload.independentGigs??[]).some(row=>
+                        row.gig.stopId===ref.serverId&&row.generation===ref.generation));
+                if(!retired.length||!basis.references.every(ref=>retired.includes(ref)||
+                    m.references.some(v=>semantic(v,ref))))return null;
+                const ids=new Set(retired.map(ref=>ref.localId));
+                if(current.gigs.some(g=>ids.has(g.stopId)))return null;
+                const prior=await portable.project(s.payload,{
+                    workspaceEpoch:m.workspaceEpoch,references:basis.references
+                },timingContextForDay,crypto);
+                const known=new Map([...prior.work.gigs,
+                    ...(prior.independentGigs??[]).map(row=>row.gig)]
+                    .filter(g=>ids.has(g.stopId)).map(g=>[g.id,g]));
+                const surviving=new Map(current.gigs.map(g=>[g.id,g]));
+                const oldGigs=basis.gigIds.map(id=>surviving.get(id)??known.get(id));
+                if(oldGigs.some(g=>!g)||!semantic(oldGigs.filter(g=>!ids.has(g.stopId)),current.gigs))
+                    return null;
+                const before={history:prior.history,gigs:oldGigs,planning:current.planning};
+                if(await digest(before)!==s.localDigest)return null;
+                const expected=clear.removeSelectedStops(prior.history,[...ids],
+                    current.history.activePlan?.updatedAt??"1970-01-01T00:00:00.000Z");
+                if(!semantic(expected,current.history))return null;
+                return prior;
+            }catch{
+                // Old records, missing mappings, timing or locally retained
+                // work that cannot be proven continue to require review.
+                return null;
+            }
+        }
+
+        async function automaticReview(p,s,r,m,current,retirementPrior=null){
+            check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
             const target=reviewedTarget(s,r,m);
             const review=await p.inspect(target);
-            const prior=await portable.project(
+            const prior=retirementPrior??await portable.project(
                 s.payload,m,timingContextForDay,crypto);
             const knownGigs=new Map(prior.work.gigs.map(g=>[g.id,g]));
             const knownPlans=new Map(prior.work.planning.map(v=>
@@ -424,11 +487,13 @@
                 const current=snapshot();
                 const r=await remote(m,{retire:true});
                 progress(s,r,m);
-                if(await digest(current)!==s.localDigest)
+                const changed=await digest(current)!==s.localDigest;
+                const prior=changed?await verifiedRetirementPrior(s,r,m,current):null;
+                if(changed&&!prior)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
                 if(r.base.revision===s.base.revision)
                     return {status:"unchanged"};
-                const review=await automaticReview(p,s,r,m);
+                const review=await automaticReview(p,s,r,m,current,prior);
                 await p.apply(review);
                 return {status:"synced",projected:true};
             });

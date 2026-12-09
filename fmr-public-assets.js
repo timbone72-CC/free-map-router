@@ -167,7 +167,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null) {
     if(workspace){
         const bundle=ACTIVE_ROUTE_BROWSER_FILES.map(file=>
             '<script type="application/json" data-fmr-src="'+
-            file+'?v=1.0.0" data-fmr-active-route="true"></script>'
+            file+'?v='+(file==="fmr-unified-work-runtime.js"?"1.0.1":"1.0.0")+'" data-fmr-active-route="true"></script>'
         ).join("\n");
 
         html=html.replace(
