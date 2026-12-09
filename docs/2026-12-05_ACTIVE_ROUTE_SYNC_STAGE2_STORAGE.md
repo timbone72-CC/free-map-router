@@ -761,3 +761,51 @@ Keep draft and activation constant false. All prior blockers, accepted
 field deferments and final integration/independent checks remain; no
 production data, resource, permission, workbook or release change.
 Rollback through a reviewed corrective commit on this draft only.
+
+## Durable multi-action offline follow-up — inactive draft
+
+Baseline `7570e3e33e04d4366580d12efa0908f5a67df4f1`. Operator
+requested the next development batch, not merge or activation.
+
+Reuse the same scoped device record, lock, IndexedDB store, reservation,
+server authorization, observed-base and receipt protocol. An optional
+ordered unsigned tail retains later exact actions in that device record;
+no second queue, cloud schema, service, timer, or credential. Each entry
+binds its exact operation, expected result digest, local digest and
+sorted local work/history evidence into the existing intent checksum.
+The predicted prior payload/revision is solely local validation evidence,
+never a server-issued token. Reconstruct and validate the entire chain on
+read. Promote the next entry only with exact authenticated head receipt
+and verified readback, persisting acknowledgment and promotion together.
+Preserve signed head bytes and exact replay after ambiguous dispatch.
+Drain is bounded and uses the existing reconnect/retry owner.
+
+Deferred gig/planning events must reverse to the prior local evidence;
+no unrelated local row or unexplained route change is accepted. Eligible
+route-only changes require unchanged local work and no membership
+transfer. Existing unsent head coalescing remains. A competing remote
+revision stops dispatch, retains the tail, and requires exact review;
+explicit shared adoption shows every queued operation and warns those
+intentions are discarded rather than uploaded. Unknown signed outcomes
+remain blocked. Existing restore guard recognizes the retained head.
+
+Development bound: one head plus eight later operations, subject to the
+existing 3 MiB device-state limit. Excess local changes are retained but
+not acknowledged; no overwrite of earlier intents. This bound is not a
+final approved field-capacity policy. Rapid owner events that have not
+been durably captured, deferred membership-changing/deletion/move
+transitions, full address-retirement reconciliation, historical local-only
+migration and real browser/approved-device acceptance remain activation
+blockers. Do not infer all local work synchronized from a drained queue.
+Older pending entries without the new evidence remain readable but
+cannot accept a deferred action without the required evidence.
+
+Verification: previous focused suite 46/46; expanded 47/47; final
+strengthened mixed sequence 1/1, including two interrupted dispatches,
+reopened runtime, exact signed replay, gig/planning/route sequence,
+unrelated edit and tamper rejection, capacity overflow, known superseded
+head review and preserved backup. No full new exact-head CI result or
+actual device acceptance claimed. Existing protection and all accepted
+Package 2 field deferments remain. No live data, resource, permission,
+workbook, configuration or release changes. Keep activation false and
+PR draft. Rollback through a reviewed corrective commit on the draft.

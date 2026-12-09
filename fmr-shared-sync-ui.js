@@ -134,8 +134,13 @@
                 const current=mode==="conflict"?review.local:review.current;
                 addLine(doc,details,"Review revision "+projection.target.base.revision+
                     ". Expand the current and proposed records before applying.");
-                if(mode==="conflict")
+                if(mode==="conflict"){
                     addLine(doc,details,"Accepting shared work resolves the reviewed pending intent. Local-only records may remain unsynchronized; this is not a promise that your local changes were uploaded.");
+                    if(review.queuedOperations){
+                        addLine(doc,details,"This review includes "+review.queuedOperations.length+" staged saves. Applying shared work discards these reviewed queued intentions without uploading them.");
+                        show("Exact queued operations",review.queuedOperations);
+                    }
+                }
                 show("Current route",historySummary(current.history));
                 show("Shared route",historySummary(projection.target.history));
                 if(mode==="superseded"){
@@ -146,7 +151,9 @@
                 }
                 const approve=addButton(details,"Apply reviewed shared work",()=>run(async()=>{
                     if(disposed||generation!==sequence)return;
-                    if(!root.confirm("Apply the reviewed shared route and work changes? This can replace conflicting local route or work values. The exact review will be checked again.")){
+                    if(!root.confirm("Apply the reviewed shared route and work changes? This can replace conflicting local route or work values. "+
+                        (review.queuedOperations?"All displayed queued intentions will be discarded, not uploaded. ":"")+
+                        "The exact review will be checked again.")){
                         status.textContent="Cancelled. Saved work unchanged.";
                         return;
                     }
@@ -193,7 +200,7 @@
             })));
         }
         for(const [label,method,message] of [
-            ["Retry pending save","resumeOutbound","Retry the exact previously staged save? No new work will be submitted."],
+            ["Retry pending save","resumeOutbound","Retry the exact previously staged saves in order? No unstaged work will be submitted."],
             ["Resume interrupted recovery","recover","Resume the previously reviewed recovery? The saved target must still be current."]
         ]){
             buttons.push(addButton(section,label,()=>run(async()=>{

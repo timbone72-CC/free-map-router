@@ -83,25 +83,53 @@
             const target={...await portable.project(record.payload,mapping,timingContextForDay,crypto),base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
             return {target,base:copy(b),payload:copy(record.payload)};
         }
+        const MAX_TAIL=8;
+        function orderedWork(gigs,planning){
+            return {
+                gigs:[...gigs].sort((a,b)=>a.id.localeCompare(b.id)),
+                planning:[...planning].sort((a,b)=>
+                    (a.kind+":"+a.workItemId).localeCompare(b.kind+":"+b.workItemId))
+            };
+        }
+        async function localEvidence(current){
+            return {historyDigest:await digest(current.history),
+                workDigest:await digest(orderedWork(current.gigs,current.planning))};
+        }
+        function evidenceValid(v){
+            return exact(v,["historyDigest","workDigest"])&&
+                hash(v.historyDigest)&&hash(v.workDigest);
+        }
+        function checksum(p){
+            return {operation:p.operation,localDigest:p.localDigest,expectedDigest:p.expectedDigest,
+                ...(Object.hasOwn(p,"localWorkDigest")?{localWorkDigest:p.localWorkDigest}:{}),
+                ...(Object.hasOwn(p,"localEvidence")?{localEvidence:p.localEvidence}:{})};
+        }
+        async function validatePending(p,base,tail=false){
+            const o=p?.operation;
+            check(exact(p,["operation","localDigest","expectedDigest","intentDigest","proof","receipt",
+                    ...(Object.hasOwn(p,"localWorkDigest")?["localWorkDigest"]:[]),
+                    ...(Object.hasOwn(p,"localEvidence")?["localEvidence"]:[])])&&
+                (!Object.hasOwn(p,"localWorkDigest")||hash(p.localWorkDigest))&&
+                (!Object.hasOwn(p,"localEvidence")||evidenceValid(p.localEvidence))&&
+                hash(p.localDigest)&&hash(p.expectedDigest)&&hash(p.intentDigest)&&o?.schemaVersion===1&&
+                o.epoch===base.epoch&&o.baseRevision===base.revision&&typeof o.operationId==="string"&&
+                o.operationId.startsWith(o.baseRevision+":")&&uuid(o.operationId.slice(String(o.baseRevision).length+1))&&
+                bytes(o)<=MAX&&await digest(checksum(p))===p.intentDigest&&
+                (p.proof===null||!tail&&exact(p.proof,["base","intent"])&&equal(p.proof.base,base)&&hash(p.proof.intent))&&
+                (p.receipt===null||!tail&&p.proof!==null&&receiptValid(p.receipt,o))&&
+                (!tail||evidenceValid(p.localEvidence)),"UNIFIED_WORK_STATE");
+        }
         async function state(){
             const s=await store.read(key);
             if(s===null)return null;
-            check(exact(s,["version","base","addressEpoch","payload","payloadDigest","localDigest","pending"])&&
+            check(exact(s,["version","base","addressEpoch","payload","payloadDigest","localDigest","pending",
+                    ...(Object.hasOwn(s,"tail")?["tail"]:[])])&&
                 s.version===2&&validBase(s.base)&&uuid(s.addressEpoch)&&hash(s.payloadDigest)&&hash(s.localDigest)&&
-                bytes(s)<=3*MAX&&await digest(s.payload)===s.payloadDigest,"UNIFIED_WORK_STATE");
-            if(s.pending){
-                const p=s.pending,o=p.operation;
-                check(exact(p,["operation","localDigest","expectedDigest","intentDigest","proof","receipt",
-                    ...(Object.hasOwn(p,"localWorkDigest")?["localWorkDigest"]:[])])&&
-                    (!Object.hasOwn(p,"localWorkDigest")||hash(p.localWorkDigest))&&
-                    hash(p.localDigest)&&hash(p.expectedDigest)&&hash(p.intentDigest)&&o?.schemaVersion===1&&
-                    o.epoch===s.base.epoch&&o.baseRevision===s.base.revision&&typeof o.operationId==="string"&&
-                    o.operationId.startsWith(o.baseRevision+":")&&uuid(o.operationId.slice(String(o.baseRevision).length+1))&&
-                    bytes(o)<=MAX&&await digest({operation:o,localDigest:p.localDigest,expectedDigest:p.expectedDigest,
-                        ...(Object.hasOwn(p,"localWorkDigest")?{localWorkDigest:p.localWorkDigest}:{})})===p.intentDigest&&
-                    (p.proof===null||exact(p.proof,["base","intent"])&&equal(p.proof.base,s.base)&&hash(p.proof.intent))&&
-                    (p.receipt===null||p.proof!==null&&receiptValid(p.receipt,o)),"UNIFIED_WORK_STATE");
-            }
+                bytes(s)<=3*MAX&&await digest(s.payload)===s.payloadDigest&&
+                (!Object.hasOwn(s,"tail")||Array.isArray(s.tail)&&s.tail.length>0&&
+                    s.tail.length<=MAX_TAIL&&s.pending!==null),"UNIFIED_WORK_STATE");
+            if(s.pending)await validatePending(s.pending,s.base);
+            if(s.tail)await queueTip(s);
             return s;
         }
         async function persist(s){allowed();check(bytes(s)<=3*MAX,"UNIFIED_WORK_LIMIT");await store.replace(key,copy(s));}
@@ -158,18 +186,7 @@
             if(s)check(s.addressEpoch===m.workspaceEpoch&&r.base.epoch===s.base.epoch&&r.base.revision>=s.base.revision&&
                 (r.base.revision!==s.base.revision||r.base.digest===s.base.digest),"ROUTE_DEVICE_REMOTE_CHANGED");
         }
-        // Establish the exact acknowledged basis for conflict review.
-        // Never infer success from equality with current remote contents.
-        async function conflictBase(s,r,m){
-            progress(s,r,m);
-            if(!s?.pending)return s;
-            const p=s.pending;
-
-            check(p.proof===null||p.receipt!==null,
-                "ROUTE_DEVICE_UNCONFIRMED");
-
-            if(!p.receipt)return s;
-
+        async function expectedPayload(s,p){
             const o=p.operation;
             let expected;
 
@@ -212,7 +229,33 @@
 
             check(await digest(expected)===p.expectedDigest,
                 "ROUTE_DEVICE_RECEIPT");
-
+            return expected;
+        }
+        async function queueTip(s){
+            let tip=s;
+            const ids=new Set();
+            for(const [i,p] of [s.pending,...(s.tail??[])].entries()){
+                if(!p)break;
+                if(i)await validatePending(p,tip.base,true);
+                check(!ids.has(p.operation.operationId),"UNIFIED_WORK_STATE");
+                ids.add(p.operation.operationId);
+                const payload=await expectedPayload(tip,p);
+                const revision=tip.base.revision+(semantic(payload,tip.payload)?0:1);
+                check(rev(revision)&&(!p.receipt||p.receipt.receipt.revision===revision),
+                    "ROUTE_DEVICE_RECEIPT");
+                tip={...tip,base:{epoch:tip.base.epoch,revision},payload,pending:null};
+            }
+            return tip;
+        }
+        // Establish exact acknowledged basis for conflict review.
+        // Never infer success from equality with current remote contents.
+        async function conflictBase(s,r,m){
+            progress(s,r,m);
+            if(!s?.pending)return s;
+            const p=s.pending;
+            check(p.proof===null||p.receipt!==null,"ROUTE_DEVICE_UNCONFIRMED");
+            if(!p.receipt)return s;
+            const expected=await expectedPayload(s,p);
             const receipt=p.receipt;
             const basis={
                 ...s,
@@ -426,6 +469,7 @@
                 r,
                 review:{
                     pendingId:s.pending?.operation.operationId??null,
+                    ...(s.tail?{queuedOperations:[s.pending,...s.tail].map(p=>copy(p.operation))}:{}),
                     local:before,
                     projection:review
                 }
@@ -511,15 +555,24 @@
             if(Object.hasOwn(row,"planning"))check(semantic(current.planning.find(p=>p.kind==="gig"&&p.workItemId===gig.id)??null,row.planning),
                 "UNIFIED_WORK_LOCAL_CHANGED");
         }
-        async function stage(s,m,current,fields,expected){
+        async function stage(s,m,current,fields,expected,queuedState=null){
             const operation={schemaVersion:1,epoch:s.base.epoch,baseRevision:s.base.revision,
                 operationId:s.base.revision+":"+crypto.randomUUID(),...fields};
             check(bytes(operation)<=MAX&&bytes(expected)<=MAX,"UNIFIED_WORK_LIMIT");
             const localDigest=await digest(current),expectedDigest=await digest(expected);
             const localWorkDigest=await digest({gigs:current.gigs,planning:current.planning});
-            const intentDigest=await digest({operation,localDigest,expectedDigest,localWorkDigest});
+            const evidence=await localEvidence(current);
+            const entry={operation,localDigest,expectedDigest,localWorkDigest,
+                localEvidence:evidence,proof:null,receipt:null};
+            entry.intentDigest=await digest(checksum(entry));
             check(equal(snapshot(),current),"UNIFIED_WORK_LOCAL_CHANGED");
-            await persist({...s,pending:{operation,localDigest,expectedDigest,localWorkDigest,intentDigest,proof:null,receipt:null}});
+            if(queuedState){
+                const tail=[...(queuedState.tail??[]),entry];
+                check(tail.length<=MAX_TAIL&&!semantic(expected,s.payload),"ROUTE_DEVICE_QUEUE_LIMIT");
+                const next={...queuedState,tail};
+                await queueTip(next);
+                await persist(next);
+            }else await persist({...s,pending:entry});
             return {pending:true};
         }
         // Explicit owner notification only. No inference of independent
@@ -527,21 +580,29 @@
         function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false}={}){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
-                const s=await state();check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
+                const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 check(!await p.pending(),"LOCAL_WORK_PENDING");
                 const current=snapshot(),payload=await canonicalRoute(current,m);
-                if(s.pending){
-                    const queued=s.pending;
-                    check(coalesceUnsent===true&&isConnected()!==true&&
-                        !retainSelection&&!clearIndependentSelections&&
-                        queued.proof===null&&queued.receipt===null&&
-                        Object.hasOwn(queued.operation,"payload")&&
-                        !Object.hasOwn(queued.operation,"transfers")&&
-                        hash(queued.localWorkDigest)&&
-                        await digest({gigs:current.gigs,planning:current.planning})===queued.localWorkDigest&&
-                        semantic(payload.work,queued.operation.payload.work)&&
-                        membership.expectedTransfers(s.payload,payload).length===0,
+                let s=root,queuedState=null;
+                if(root.pending){
+                    const head=root.pending,last=root.tail?.at(-1)??head;
+                    check(coalesceUnsent===true&&!retainSelection&&!clearIndependentSelections&&
+                        evidenceValid(last.localEvidence)&&
+                        (await localEvidence(current)).workDigest===last.localEvidence.workDigest,
                         "ROUTE_DEVICE_PENDING");
+                    const tip=await queueTip(root);
+                    check(semantic(payload.work,tip.payload.work??{gigs:[],planning:[]})&&
+                        membership.expectedTransfers(tip.payload,payload).length===0,
+                        "ROUTE_DEVICE_PENDING");
+                    const replace=!root.tail&&isConnected()!==true&&
+                        head.proof===null&&head.receipt===null&&
+                        Object.hasOwn(head.operation,"payload")&&!Object.hasOwn(head.operation,"transfers")&&
+                        membership.expectedTransfers(root.payload,payload).length===0;
+                    if(!replace){
+                        check(!semantic(payload,withoutIndependent(tip.payload)),
+                            "ROUTE_DEVICE_PENDING");
+                        s=tip;queuedState=root;
+                    }
                 }
                 if(Object.hasOwn(s.payload,"timing")&&!Object.hasOwn(payload,"timing"))payload.timing=[];
                 const transfers=membership.expectedTransfers(s.payload,payload).map(t=>{
@@ -583,7 +644,7 @@
                     }
                 }
                 if(semantic(expected,s.payload)&&!s.pending)return {pending:false};
-                return stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected);
+                return stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected,queuedState);
             },isConnected()===true);
         }
         function captureGigOwner(event){
@@ -601,12 +662,45 @@
                 "GIG_SYNC_INVALID");
             return captureGig(event,"planning");
         }
+        async function deferredGigState(root,current,event,mode){
+            check(mode===true||mode==="planning","ROUTE_DEVICE_PENDING");
+            const last=root.tail?.at(-1)??root.pending;
+            check(evidenceValid(last.localEvidence),"ROUTE_DEVICE_PENDING");
+            const previous=copy(current);
+            if(mode==="planning"){
+                const {workItemId:id,before,after}=event;
+                check(semantic(previous.planning.find(p=>p.kind==="gig"&&p.workItemId===id)??null,after),
+                    "UNIFIED_WORK_LOCAL_CHANGED");
+                previous.planning=previous.planning.filter(p=>!(p.kind==="gig"&&p.workItemId===id));
+                if(before)previous.planning.push(before);
+            }else{
+                const {action,before,after}=event;
+                check(action==="create"?before===null&&after:
+                    action==="edit"?before&&after:action==="delete"&&before&&after===null,
+                    "GIG_SYNC_INVALID");
+                const id=(before??after).id;
+                check((!before||!after||before.id===after.id)&&
+                    semantic(previous.gigs.find(g=>g.id===id)??null,after),
+                    "UNIFIED_WORK_LOCAL_CHANGED");
+                previous.gigs=previous.gigs.filter(g=>g.id!==id);
+                if(before)previous.gigs.push(before);
+            }
+            // Deferred membership-changing actions need exact route-delta
+            // proof; until that exists require the route itself unchanged.
+            check(semantic(await localEvidence(previous),last.localEvidence),
+                "ROUTE_DEVICE_PENDING");
+            return queueTip(root);
+        }
         function captureGig(intent,ownerEvent=false){
             check(outbound,"UNIFIED_WORK_CONFIG");
             intent=copy(intent);
             return withProjection(async(p,m)=>{
-                const s=await noPending(p);check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
-                const current=snapshot(),route=await canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
+                const root=await state();check(root&&root.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
+                check(!await p.pending(),"LOCAL_WORK_PENDING");
+                const current=snapshot();
+                const s=root.pending?await deferredGigState(root,current,intent,ownerEvent):root;
+                const queued=root.pending?root:null;
+                const route=await canonicalRoute(current,m),oldRoute=withoutIndependent(s.payload);
                 if(Object.hasOwn(oldRoute,"timing")&&!Object.hasOwn(route,"timing"))route.timing=[];
                 if(ownerEvent===true&&intent.action==="delete"&&intent.before&&intent.after===null){
                     const before=intent.before,prior=oldRoute.work?.gigs.find(g=>g.id===before.id);
@@ -626,7 +720,7 @@
                         const rows=membership.apply(s.payload,route,transfers);
                         for(const row of rows)localRow(current,m,row);
                         const expected={...route,independentGigs:rows};
-                        return stage(s,m,current,{payload:route,transfers},expected);
+                        return stage(s,m,current,{payload:route,transfers},expected,queued);
                     }
                 }
                 if(ownerEvent&&intent.action==="edit"&&intent.before&&intent.after){
@@ -647,8 +741,8 @@
                         for(const row of s.payload.independentGigs??[])localRow(current,m,row);
                         const expected={...route,...(Object.hasOwn(s.payload,"independentGigs")?
                             {independentGigs:s.payload.independentGigs}:{})};
-                        if(semantic(expected,s.payload))return {pending:false};
-                        return stage(s,m,current,{payload:route},expected);
+                        if(semantic(expected,s.payload))return {pending:!!queued};
+                        return stage(s,m,current,{payload:route},expected,queued);
                     }
                 }
                 // A legacy empty seed has no work field. No nonempty
@@ -707,24 +801,37 @@
                     gigIntent,{addressEpoch:m.workspaceEpoch,generations,protectedGigIds,approvedDeletion:gigIntent.kind==="delete"});
                 for(const row of result.gigs)localRow(current,m,row);
                 if(gigIntent.kind==="delete")check(!current.gigs.some(g=>g.id===gigIntent.id),"UNIFIED_WORK_LOCAL_CHANGED");
-                if(!result.changed)return {pending:false};
-                return stage(s,m,current,{gigIntent},{...s.payload,independentGigs:result.gigs});
+                if(!result.changed)return {pending:!!queued};
+                return stage(s,m,current,{gigIntent},{...s.payload,independentGigs:result.gigs},queued);
             },isConnected()===true);
         }
         function resumeOutbound(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 online();check(!await p.pending(),"LOCAL_WORK_PENDING");
-                const s=await state();check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
+                let s=await state();check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 if(!s.pending)return {pending:false};
-                const pending=s.pending;
-                await device.dispatchPending(pending,s.base,{transport,online,receiptValid,
-                    readBase:async()=>{const r=await remote(m);progress(s,r,m);return r.base;},persist:()=>persist(s)});
-                const r=await remote(m);progress(s,r,m);
-                check(r.base.revision===pending.receipt.receipt.revision&&r.base.digest===pending.receipt.digest&&
-                    await digest(r.payload)===pending.expectedDigest,"ROUTE_DEVICE_REMOTE_CHANGED");
-                await acknowledge(r,m,pending.localDigest);
-                return {pending:false,localChanged:await digest(snapshot())!==pending.localDigest};
+                for(let n=0;n<=MAX_TAIL;n++){
+                    const pending=s.pending;
+                    await device.dispatchPending(pending,s.base,{transport,online,receiptValid,
+                        readBase:async()=>{const r=await remote(m);progress(s,r,m);return r.base;},persist:()=>persist(s)});
+                    const r=await remote(m);progress(s,r,m);
+                    check(r.base.revision===pending.receipt.receipt.revision&&r.base.digest===pending.receipt.digest&&
+                        await digest(r.payload)===pending.expectedDigest,"ROUTE_DEVICE_REMOTE_CHANGED");
+                    const next=await acknowledgment(r,m,pending.localDigest);
+                    if(!s.tail?.length){
+                        await persist(next);
+                        return {pending:false,localChanged:await digest(snapshot())!==pending.localDigest};
+                    }
+                    const [head,...tail]=s.tail;
+                    await validatePending(head,next.base,true);
+                    next.pending=head;
+                    if(tail.length)next.tail=tail;
+                    await queueTip(next);
+                    await persist(next);
+                    s=next;
+                }
+                throw Object.assign(Error("ROUTE_DEVICE_QUEUE_LIMIT"),{code:"ROUTE_DEVICE_QUEUE_LIMIT"});
             });
         }
         function localReviewStatus(){
@@ -736,7 +843,8 @@
                 if(await store.read(journalKey)!==null)return {recovery:true};
                 if(!s)return {joined:false};
                 return {joined:true,pending:!!s.pending,
-                    localChanged:await digest(snapshot())!==(s.pending?.localDigest??s.localDigest)};
+                    localChanged:await digest(snapshot())!==(s.tail?.at(-1)?.localDigest??s.pending?.localDigest??s.localDigest),
+                    ...(s.tail?{queuedCount:s.tail.length+1}:{})};
             });
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
