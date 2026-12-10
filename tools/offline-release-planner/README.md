@@ -30,3 +30,14 @@ Final tested code commit: `5fd8f48e9bb04dceb9801bbfe2863fd2787f37ee`. Owner-supp
 Authenticated read-only compatibility is complete within the historical harness scope above. D12 tooling review: npm ci uses the lockfile, but node:22, the pack image, the buildpacks builder:latest and GOOGLE_NODEJS_VERSION=22.x.x remain floating; immutable release digests protect selected deployments, not reproducibility of future builds. The owner accepted retaining the working build configuration and deferring controlled tool pinning to separately authorized maintenance in PR #302. The owner accepted retaining the previously proven manual standalone rollback method and deferring live combined transaction acceptance to a separately authorized necessary release with fresh checks. Level 3 pre-merge approval and normal protected PR checks passed for PR #302. Future changes and releases retain all applicable approvals and gates. This README does not authorize ordinary development, live release, hold lift, or new permissions.
 
 PR #302 contains no application runtime changes. No DC calls, live Cloud writes, or permission changes in this CLI integration step.
+
+
+### PR312 isolated acceptance adapter
+
+`isolated_cloud.py` is read-only by default. From this directory, run:
+
+```bash
+python3 isolated_cloud.py --scope-file PRIVATE_SCOPE_JSON --build-id EXACT_BUILD_ID --production PRODUCTION_REVISION --previous WORKING_CANDIDATE_REVISION --account RELEASE_ACCOUNT
+```
+
+Use an owner-owned 0600 JSON file containing only `owner`, `pins` (the nine exact environment-name resource pins defined by `isolated_release.PINS`), `until`, and `entitlementExpiresAt` (UTC epoch milliseconds). Use the existing owner-private 0700 directory `~/.local/share/frn-acceptance/isolated-window-284`. No private scope or receipt belongs in Git. Only a separately authorized off-work window may add `--execute` and confirm the exact scope hash in an interactive owner terminal. Actual Drive ownership/app-grant, pristine record/epoch, two isolated profiles, queue preservation, and restored working devices require operator verification. Unknown outcomes stop without retry. Preserve the private recovery receipt; no automatic resume. Successful restoration records `pr312-isolated-restored.json`. A later normal release may explicitly supply that reviewed file via `release_cli.py --restoration-receipt PATH` to accept the equivalent restored template; default behavior is unchanged. Offline integration simulates provider I/O and does not certify live provider compatibility or device acceptance.
