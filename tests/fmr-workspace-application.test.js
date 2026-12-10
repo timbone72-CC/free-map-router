@@ -64,12 +64,12 @@ test("owner routing mode serves existing app without legacy connection or offlin
     assert.equal(route.status, 200);
     assert.match(route.body, /<main hidden inert/);
     assert.match(route.body, /id="settingsForm"/);
-    assert.match(route.body, /fmr-workspace-routing\.js\?v=1\.3\.4/);
+    assert.match(route.body, /fmr-workspace-routing\.js\?v=1\.3\.5/);
     assert.match(route.body, /id="fmrWorkspaceAccountPanel"/);
     assert.doesNotMatch(route.body, /id="fmrConnectionPanel"|accounts\.google\.com\/gsi/);
     assert.equal((await send(app, "/index.html")).status, 404);
     assert.equal((await send(app, "/fmr-offline-worker.js")).status, 404);
-    assert.equal((await send(app, "/fmr-workspace-routing.js?v=1.3.4")).status, 200);
+    assert.equal((await send(app, "/fmr-workspace-routing.js?v=1.3.5")).status, 200);
     assert.equal((await send(app, "/fmr-workspace-store.js")).status, 404);
     assert.equal((await send(createWorkspaceApplication({ auth: async () => {} }), "/app")).status, 404);
 });

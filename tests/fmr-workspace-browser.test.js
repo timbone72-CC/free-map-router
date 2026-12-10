@@ -30,7 +30,8 @@ function fixture({ installed = true, handler = null } = {}) {
                 else if (body.action === "acknowledge") result = { version, acknowledgmentRequired: false };
                 else result = { version, acknowledgmentRequired: true, recoveryCodes: codes };
             }
-            return { ok: !result.error, status: result.error ? 403 : 200, json: async () => result };
+            return { ok: !result.error, status: result.error ? (result.status??403) : 200,
+                headers:{get:name=>name==="retry-after"?result.retryAfter??null:null},json: async () => result };
         },
     });
     return { api, calls, navigated, saved: () => saved };
@@ -168,4 +169,15 @@ test("active route transport uses existing credential, session and CSRF without 
     }
     await assert.rejects(f.api.businessOperation("reconcileActiveRoute",{}),{code:"MANAGEMENT_DENIED"});
     assert.equal(f.calls.length,5);
+});
+
+test("browser preserves bounded server Retry-After only on authentication rate limit",async()=>{
+    for(const [header,expected] of [["37",37],["900",900],["0",60],["901",60],["bad",60],[null,60]]){
+        const f=fixture({handler:path=>path==="business/shared-sync"?
+            {error:true,status:429,code:"AUTH_RATE_LIMITED",retryAfter:header}:null});
+        await f.api.status();
+        await assert.rejects(f.api.businessOperation("readSharedSync"),{
+            code:"AUTH_RATE_LIMITED",statusCode:429,retryAfterSeconds:expected});
+        assert.equal(f.calls.length,2);
+    }
 });

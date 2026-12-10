@@ -160,7 +160,12 @@
                 if (response.status === 401) csrf = null;
                 const code = errorCodes.has(result?.code) || (path.startsWith("business/") && businessErrors.has(result?.code)) ?
                     result.code : "AUTH_UNAVAILABLE";
-                throw Object.assign(failure(code), { statusCode: response.status });
+                const retry = response.headers?.get?.("retry-after");
+                const retryAfterSeconds = code === "AUTH_RATE_LIMITED" && response.status === 429
+                    ? (typeof retry === "string" && /^[1-9][0-9]{0,2}$/.test(retry) && Number(retry) <= 900
+                        ? Number(retry) : 60) : null;
+                throw Object.assign(failure(code), { statusCode: response.status,
+                    ...(retryAfterSeconds !== null ? { retryAfterSeconds } : {}) });
             }
             if (!result || typeof result !== "object" || Array.isArray(result)) throw failure("AUTH_UNAVAILABLE");
             return result;

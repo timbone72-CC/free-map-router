@@ -109,39 +109,39 @@ test("visible focus and page navigation refresh already-connected devices withou
     await settle();assert.equal(resumes,1);
     window.fire("focus");pageMenu.fire("change");
     await settle();assert.equal(resumes,1);
-    now+=10000;window.fire("focus");pageMenu.fire("change");subscriber(true);
+    now+=30000;window.fire("focus");pageMenu.fire("change");subscriber(true);
     await settle();assert.equal(resumes,2);
     pageMenu.fire("change");await settle();assert.equal(resumes,2);
     release();await settle();
     pageMenu.fire("change");await settle();assert.equal(resumes,2);
-    now+=10000;pageMenu.fire("change");await settle();assert.equal(resumes,3);
+    now+=30000;pageMenu.fire("change");await settle();assert.equal(resumes,3);
     document.visibilityState="hidden";window.fire("focus");pageMenu.fire("change");
     await settle();assert.equal(resumes,3);
     document.visibilityState="visible";connected=false;window.fire("focus");pageMenu.fire("change");
     await settle();assert.equal(resumes,3);
-    connected=true;subscriber(true);await settle();assert.equal(resumes,4);
+    subscriber(false);connected=true;subscriber(true);await settle();assert.equal(resumes,4);
     stop();assert.equal(subscriber,null);
     assert.equal(document.events.size+window.events.size+pageMenu.events.size,0);
     window.fire("focus");pageMenu.fire("change");await settle();assert.equal(resumes,4);
 });
 
-test("30-second same-page refresh is bounded, single-flight, visible and connected only",async()=>{
-    let tick,connected=true,subscriber,checks=0,ordinary=0,release,cleared=0;
+test("60-second same-page refresh is bounded, single-flight, visible and connected only",async()=>{
+    let tick,connected=true,subscriber,checks=0,ordinary=0,release,cleared=0,now=0;
     const document={visibilityState:"visible",addEventListener(){},removeEventListener(){}};
     const window={addEventListener(){},removeEventListener(){},setInterval(fn,ms){
-        assert.equal(ms,30000);assert.equal(tick,undefined);tick=fn;return 42;
+        assert.equal(ms,60000);assert.equal(tick,undefined);tick=fn;return 42;
     },clearInterval(id){assert.equal(id,42);cleared++;}};
-    const stop=attachLifecycle({document,window,
+    const stop=attachLifecycle({document,window,clock:()=>now,
         connection:{isConnected:()=>connected,subscribe(fn){subscriber=fn;fn(connected);return()=>{subscriber=null;};}},
         queue:{async resume(){ordinary++;}},periodic:async()=>{checks++;if(checks===1)await new Promise(resolve=>{release=resolve;});}});
     const settle=()=>new Promise(setImmediate);
     await settle();assert.equal(ordinary,1);
-    tick();await settle();assert.equal(checks,1);
+    now+=60000;tick();await settle();assert.equal(checks,1);
     tick();subscriber(true);await settle();assert.equal(checks,1);assert.equal(ordinary,1);
-    release();await settle();assert.equal(ordinary,2);tick();await settle();assert.equal(checks,2);
+    release();await settle();assert.equal(ordinary,1);now+=60000;tick();await settle();assert.equal(checks,2);
     document.visibilityState="hidden";tick();await settle();assert.equal(checks,2);
     document.visibilityState="visible";connected=false;tick();await settle();assert.equal(checks,2);
-    connected=true;tick();await settle();assert.equal(checks,3);
+    connected=true;now+=60000;tick();await settle();assert.equal(checks,3);
     stop();assert.equal(cleared,1);tick();await settle();assert.equal(checks,3);
 });
 

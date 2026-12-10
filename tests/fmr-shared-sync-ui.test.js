@@ -59,12 +59,12 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.10-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.11":"?v=1.0.18");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.11-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.12":"?v=1.0.18");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.29-rs2","route-history.js?v=7.2.3-rs3","google-route-browser.js?v=1.13.3-rs2","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
+    for(const ref of ["app.js?v=3.36.30-rs2","route-history.js?v=7.2.3-rs3","google-route-browser.js?v=1.13.3-rs2","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const modules=[
@@ -86,7 +86,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.3":file==="fmr-local-work-writer-gate.js"?"?v=1.0.4":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.4":file==="fmr-local-work-writer-gate.js"?"?v=1.0.5":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);
@@ -314,4 +314,30 @@ test("manual recovery reports local outcome and protects review controls while b
     controls.stateMessage({status:"paused",code:"LOCAL_WORK_BUSY"});
     assert.match(section.children[3].textContent,/Finish or cancel/);
     controls.dispose();assert.equal(recover.disabled,true);
+});
+
+test("rate-limited lifecycle stops the remaining read fanout and retries one full pass after cooldown",async()=>{
+    const f=fixture({initial:true});
+    let delay=0,limited=true;
+    const passes=[],requests=[];
+    f.root.FMRRouteConnection.syncRetryDelay=()=>delay;
+    f.controller.resume=async o=>{passes.push(o.incomingOnly);return {pending:0,paused:false};};
+    f.root.FMRSharedAddressControls.refreshCorrections=async()=>{
+        requests.push("corrections");
+        if(limited){limited=false;delay=37000;return false;}
+        return true;
+    };
+    f.root.FMRManualGigs.syncManualWork=async()=>{requests.push("library");return {saved:true};};
+    await ui.mount(f.root,f);
+    await f.root.boundController.resume();
+    assert.deepEqual(requests,["corrections"]);
+    await f.root.periodic();
+    const blocked=await f.root.boundController.resume();
+    assert.equal(blocked.paused,true);
+    assert.equal(blocked.code,"AUTH_RATE_LIMITED");
+    assert.deepEqual(passes,[false]);
+    delay=0;await f.root.periodic();
+    assert.deepEqual(passes,[false,false]);
+    assert.deepEqual(requests,["corrections","corrections","library"]);
+    assert.match(f.nodes.get("fmrSharedSyncStatus").textContent,/synced/i);
 });

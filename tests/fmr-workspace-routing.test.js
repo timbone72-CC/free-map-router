@@ -332,3 +332,33 @@ test("active route operation names use the existing serialized bridge and preser
     assert.throws(()=>f.bridge.request("activeRouteSave"));
     f.offline();await assert.rejects(f.bridge.request("activeRouteRetire",{}),{code:"SESSION_REQUIRED"});
 });
+
+test("sync cooldown honors server delay, suppresses queued reads and writes, and never retries a write implicitly",async()=>{
+    let now=1000,limited=true;
+    const calls=[];
+    const bridge=createBridge({online:()=>true,clock:()=>now,controller:{
+        status:async()=>({connected:true,expiresAt:now+1000000}),
+        businessOperation:async(name,body)=>{
+            calls.push([name,body]);
+            if(name==="appEntry")return {authorized:true};
+            if(name==="readSharedSync"&&limited){limited=false;throw Object.assign(Error("limited"),
+                {code:"AUTH_RATE_LIMITED",statusCode:429,retryAfterSeconds:37});}
+            return {ok:true};
+        },dispose(){}}});
+    await bridge.verify();
+    const payload={operation:{id:"exact"},proof:{base:"verified"}};
+    await assert.rejects(bridge.request("sharedSync"),{code:"AUTH_RATE_LIMITED",retryAfterSeconds:37});
+    await assert.rejects(bridge.request("activeRouteRead"),{code:"AUTH_RATE_LIMITED"});
+    await assert.rejects(bridge.request("activeRouteSave",payload),{code:"AUTH_RATE_LIMITED"});
+    assert.equal(bridge.syncRetryDelay(),37000);
+    assert.equal(bridge.isConnected(),true);
+    await bridge.request("optimize",{fixture:true});
+    now+=36999;
+    await assert.rejects(bridge.request("manualWork"),{code:"AUTH_RATE_LIMITED",retryAfterSeconds:1});
+    assert.deepEqual(calls.map(x=>x[0]),["appEntry","readSharedSync","optimize"]);
+    now+=1;
+    assert.equal(bridge.syncRetryDelay(),0);
+    await bridge.request("activeRouteSave",payload);
+    assert.deepEqual(calls.at(-1),["saveActiveRoute",payload]);
+    assert.equal(calls.length,4);
+});
