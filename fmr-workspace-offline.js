@@ -28,7 +28,12 @@
             catch { throw failure("OFFLINE_LEASE_INVALID"); }
             try { device = await vault.read(); }
             catch { throw failure("OFFLINE_DEVICE_STORAGE_UNAVAILABLE"); }
-            if (!exact(c, ["schema","origin","workspaceId","subject","deviceId","deviceDigest","issuedAt","expiresAt"]) ||
+            const testClaim=Object.hasOwn(c??{},"activeRouteTestUntil");
+            if (!exact(c, ["schema","origin","workspaceId","subject","deviceId","deviceDigest","issuedAt","expiresAt",
+                    ...(testClaim?["activeRouteTestUntil"]:[])]) ||
+                (testClaim&&(c.workspaceId!=="frn-284-isolated-acceptance"||
+                    !Number.isSafeInteger(c.activeRouteTestUntil)||c.activeRouteTestUntil<c.expiresAt||
+                    c.activeRouteTestUntil-c.issuedAt>7*86400000)) ||
                 c.schema !== 1 || c.origin !== origin || typeof c.workspaceId !== "string" || !c.workspaceId ||
                 typeof c.subject !== "string" || !c.subject || !device || c.deviceId !== device.deviceId ||
                 !Number.isSafeInteger(c.issuedAt) || !Number.isSafeInteger(c.expiresAt) ||
@@ -43,19 +48,19 @@
             const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(device.secret))),
                 x => x.toString(16).padStart(2, "0")).join("");
             if (c.deviceDigest !== digest) throw failure("OFFLINE_DEVICE_MISMATCH");
-            return { expiresAt, time, scope: { environment: "candidate",
+            return { expiresAt, time, activeRouteTestUntil:testClaim?c.activeRouteTestUntil:null, scope: { environment: "candidate",
                 workspaceId: c.workspaceId, subject: c.subject, deviceId: c.deviceId } };
         }
-        let verifiedScope = null;
+        let verifiedScope = null, verifiedTestUntil=null;
         async function save(lease) {
             const result = await validate(lease);
             try { storage.setItem(KEY, JSON.stringify({ lease, lastSeen: result.time })); }
             catch { throw failure("OFFLINE_STORAGE_UNAVAILABLE"); }
-            verifiedScope = Object.freeze(result.scope);
+            verifiedScope = Object.freeze(result.scope); verifiedTestUntil=result.activeRouteTestUntil;
             return result.expiresAt;
         }
         async function read() {
-            verifiedScope = null;
+            verifiedScope = null; verifiedTestUntil=null;
             const raw = storage.getItem(KEY);
             if (!raw || raw.length > 16384) return null;
             try {
@@ -64,11 +69,11 @@
                 const result = await validate(row.lease);
                 if (result.time < row.lastSeen || storage.getItem(KEY) !== raw) throw Error();
                 storage.setItem(KEY, JSON.stringify({ lease: row.lease, lastSeen: result.time }));
-                verifiedScope = Object.freeze(result.scope);
+                verifiedScope = Object.freeze(result.scope); verifiedTestUntil=result.activeRouteTestUntil;
                 return result.expiresAt;
             } catch { clear(storage); return null; }
         }
-        return Object.freeze({ save, read, scope: () => verifiedScope, clear: () => { verifiedScope = null; clear(storage); } });
+        return Object.freeze({ save, read, scope: () => verifiedScope, activeRouteTestUntil:()=>verifiedTestUntil, clear: () => { verifiedScope = null; verifiedTestUntil=null; clear(storage); } });
     }
     return Object.freeze({ KEY, clear, createLeaseStore });
 });

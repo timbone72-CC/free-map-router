@@ -104,7 +104,7 @@ test("new synchronization modules are served and included in the actual offline 
     }
 
     assert.ok(previous<html.indexOf(
-        '<script src="fmr-startup.js?v=1.3.2">'
+        '<script src="fmr-startup.js?v=1.3.3">'
     ));
 
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
