@@ -478,18 +478,71 @@
             return review;
         }
 
+        async function verifiedHomeInvalidation(s,m,current){
+            try{
+                const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
+                if(await digest({...current,history:prior.history})!==s.localDigest)return null;
+                const expected=copy(prior.history),p=expected.activePlan,next=current.history.activePlan;
+                if(!p||!next||p.planId!==next.planId||!Number.isFinite(Date.parse(next.updatedAt)))return null;
+                let changed=false;
+                for(const day of p.days){
+                    let dayChanged=false;
+                    for(const slot of ["google","basic"]){
+                        const row=day[slot];
+                        if(!row?.routeIds.length||(row.optimizationStatus==="not_optimized"&&!row.schedule))continue;
+                        day[slot]={...row,optimizationStatus:"not_optimized",schedule:null};
+                        dayChanged=true;
+                    }
+                    if(dayChanged){day.revision++;day.updatedAt=next.updatedAt;changed=true;}
+                }
+                if(!changed)return null;
+                p.revision++;p.updatedAt=next.updatedAt;
+                expected.pending=current.history.pending;
+                return semantic(expected,current.history)?prior:null;
+            }catch{return null;}
+        }
+        async function verifiedReceivedPreview(s,r,m,current){
+            const pending=current.history.pending;
+            if(!pending)return false;
+            try{
+                const {timing:_timing,...plain}=s.payload;
+                const prior=device.toLocalState(plain,m).history;
+                const exactPreview=await digest({...current,history:{...current.history,pending:prior.pending}})===s.localDigest;
+                const target=r.target.history;
+                if(!exactPreview&&(!await verifiedHomeInvalidation(s,m,current)||target.pending!==null))return false;
+                if(exactPreview&&semantic(target.pending,pending))return true;
+                // Only the exact fresh start consumes a locally staged
+                // preview. Different or newer pending work needs review.
+                const day=target.activePlan?.days?.[0];
+                if(target.pending!==null||target.activePlan?.days.length!==1||!day||
+                    (pending.planningDate&&day.dayContext?.routeDate!==pending.planningDate))return false;
+                return [day.google,day.basic].every(slot=>slot&&
+                    slot.sourceUpdatedAt===pending.sourceUpdatedAt&&
+                    semantic(slot.orderIdsByStopId,pending.orderIdsByStopId)&&
+                    semantic(slot.workbookPayByStopId,pending.workbookPayByStopId)&&
+                    semantic(slot.routeIds.filter(id=>pending.routeIds.includes(id)).sort(),[...pending.routeIds].sort())&&
+                    slot.routeIds.every(id=>pending.routeIds.includes(id)||
+                        (slot.gigIdsByStopId?.[id]??[]).length>0));
+            }catch{return false;}
+        }
         function receiveNewer(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);
                 if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
-                if(boundary())return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                const b=boundary();
+                if(b&&b.kind!=="local-only")return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const current=snapshot();
-                const r=await remote(m,{retire:true});
+                // Other local-only actions are not evidence of a workbook
+                // preview. Avoid unnecessary route reads when no preview exists.
+                if(b&&!current.history.pending)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                const r=await remote(m,{retire:!b});
                 progress(s,r,m);
+                const preview=!!b&&r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current);
+                if(b&&!preview)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const changed=await digest(current)!==s.localDigest;
-                const prior=changed?await verifiedRetirementPrior(s,r,m,current):null;
-                if(changed&&!prior)
+                const prior=changed&&!preview?await verifiedRetirementPrior(s,r,m,current):null;
+                if(changed&&!prior&&!preview)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
                 if(r.base.revision===s.base.revision)
                     return {status:"unchanged"};
@@ -837,6 +890,43 @@
             }else await persist({...s,pending:entry});
             return {pending:true};
         }
+        // Pending workbook reception is not publication authority. When the
+        // operator explicitly starts a fresh plan, prove that all other local
+        // work was acknowledged and that the exact pending route (including
+        // selected gigs) produced the committed history. The prior local
+        // route may be replaced by this explicit action, not uploaded.
+        async function acknowledgedWorkbookStart(root,b,m,current,acknowledged){
+            const before=boundaryBefore(b),tip=root.pending?await queueTip(root):root;
+            if(!before.history.pending?.routeIds.length||current.history.pending!==null||
+                !semantic(before.gigs,current.gigs)||!semantic(before.planning,current.planning))return false;
+            try{
+                const {timing,...plain}=tip.payload;
+                const prior=device.toLocalState(plain,m).history;
+                const pendingOnly={...before,history:{...before.history,pending:prior.pending}};
+                let proven=await digest(pendingOnly)===acknowledged;
+                if(!proven){
+                    const priorHistory=timing===undefined?prior:
+                        (await portable.project(tip.payload,m,timingContextForDay,crypto)).history;
+                    proven=await digest({...before,history:priorHistory})===acknowledged;
+                }
+                if(!proven)return false;
+                const ids=new Set(m.references.map(ref=>ref.localId));
+                let next=routes.startPendingRoute(before.history,ids,
+                    routes.normalizeRouteHistory(current.history).dayContext).history;
+                for(const gig of before.gigs)if(gig.routeIncluded)
+                    next=routes.setGigRouteMembership(next,gig,true,ids);
+                const expected=routes.prepareRouteHistoryWrite({getItem:()=>b.before.history},next,ids);
+                const comparable=h=>{
+                    const value=copy(h);
+                    if(value.activePlan){
+                        delete value.activePlan.updatedAt;
+                        for(const day of value.activePlan.days)delete day.updatedAt;
+                    }
+                    return value;
+                };
+                return semantic(comparable(expected),comparable(current.history));
+            }catch{return false;}
+        }
         // Explicit owner notification only. No inference of independent
         // creation/deletion from the entire saved-gig collection.
         function captureRoute({retainSelection=false,clearIndependentSelections=false,coalesceUnsent=false,routeWrite=false,ownerAction="route-slot"}={}){
@@ -870,7 +960,8 @@
                         // No route write committed. Do not publish it.
                         check(await digest(current)===await digest(boundaryBefore(b)),
                             "ROUTE_DEVICE_LOCAL_BOUNDARY");
-                        writerGate.clearBoundary(b);
+                        if(b.localOnlyBefore)writerGate.restoreLocalOnly(b);
+                        else writerGate.clearBoundary(b);
                         return {pending:!!root.pending};
                     }
                     check(phase==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
@@ -879,8 +970,18 @@
                         writerGate.clearBoundary(b);
                         return {pending:!!root.pending};
                     }
-                    check(await digest(boundaryBefore(b))===acknowledged,
-                        "ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged;
+                    const verifiedStart=ownerAction==="workbook-start"&&
+                        (b.localOnlyBefore||!beforeMatches)&&
+                        await acknowledgedWorkbookStart(root,b,m,current,acknowledged);
+                    if(b.localOnlyBefore&&!verifiedStart){
+                        // Preserve the local result and the original fence;
+                        // the operator can still review it through the
+                        // existing recovery controls. No intent was staged.
+                        writerGate.restoreLocalOnly(b);
+                        check(false,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    }
+                    check(beforeMatches||verifiedStart,"ROUTE_DEVICE_LOCAL_BOUNDARY");
                 }
                 const payload=await canonicalRoute(current,m);
                 let s=root,queuedState=null;

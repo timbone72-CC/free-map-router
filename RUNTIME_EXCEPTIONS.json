@@ -13,7 +13,7 @@
   "timers": [
     {
       "file": "fmr-shared-sync-queue.js",
-      "reason": "One 30-second visible, connected shared-data check per managed document. Coalesces requests; disposed on pagehide; no catch-up or independent writer.",
+      "reason": "One 60-second visible, connected shared-data check per managed document, with a 30-second foreground coalescing window and actual reconnect only. Honors the existing connection's server-directed sync cooldown; disposed on pagehide; no catch-up or independent writer.",
       "test": "tests/fmr-shared-sync-queue.test.js"
     }
   ]

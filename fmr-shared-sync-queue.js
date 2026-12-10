@@ -377,7 +377,7 @@
         if(typeof queue?.resume!=="function" || typeof connection?.subscribe!=="function" ||
             typeof connection?.isConnected!=="function" || !document?.addEventListener) throw fail("SYNC_CONFIGURATION_INVALID");
         let disposed=false,pending=false,periodicPending=false,followup=false;
-        let lastStart=null;
+        let lastStart=null, wasConnected=false;
         const resume=(run=()=>queue.resume(),isPeriodic=false)=>{
             if(disposed||!connection.isConnected())return;
             if(pending){if(!isPeriodic&&periodicPending)followup=true;return;}
@@ -388,19 +388,24 @@
                     if(followup){followup=false;resume();}
                 });
         };
-        const unsubscribe=connection.subscribe(connected=>{if(connected) resume();});
+        const unsubscribe=connection.subscribe(connected=>{
+            const reconnected=connected===true&&!wasConnected;
+            wasConnected=connected===true;
+            if(reconnected)resume();
+        });
         const visible=()=>{
             if(document.visibilityState!=="visible")return;
             const elapsed=lastStart===null?Infinity:clock()-lastStart;
-            if(!pending&&elapsed>=0&&elapsed<10000)return;
+            if(!pending&&elapsed>=0&&elapsed<30000)return;
             resume();
         };
         document.addEventListener("visibilitychange",visible);
         window?.addEventListener("focus",visible);
         pageMenu?.addEventListener("change",visible);
         const timer=typeof periodic==="function"?window.setInterval(()=>{
-            if(document.visibilityState==="visible")resume(periodic,true);
-        },30000):null;
+            const elapsed=lastStart===null?Infinity:clock()-lastStart;
+            if(document.visibilityState==="visible"&&(elapsed<0||elapsed>=30000))resume(periodic,true);
+        },60000):null;
         resume();
         return ()=>{
             disposed=true;if(timer!==null)window.clearInterval(timer);unsubscribe();document.removeEventListener("visibilitychange",visible);

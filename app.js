@@ -2124,7 +2124,7 @@ if (els.startNewRoute) {
         if (pendingCount === 0) return;
         if (
             !confirm(
-                `Start the new ${pendingCount}-job route? This replaces the active Route Plan, both saved route versions, and any temporary completion progress for that plan. Saved addresses, pins, manual gigs, and the pending route jobs being started will be kept.`,
+                `Start the new ${pendingCount}-job route? This replaces the active Route Plan, both saved route versions, and any temporary completion progress for that plan. When route synchronization is enabled, this also authorizes the same replacement on your approved devices, subject to the existing conflict checks. Saved addresses, pins, manual gigs, and the pending route jobs being started will be kept.`,
             )
         ) {
             return;

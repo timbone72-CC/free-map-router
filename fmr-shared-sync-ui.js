@@ -428,10 +428,28 @@
                 controls.openSyncReview?.();
                 void reviewChanges();
             });
+            // The existing lifecycle retries a temporarily rate-limited
+            // pass after the server deadline. This is not a new timer or a
+            // permission to discard queued writes or ignore conflicts.
+            let retryRateLimited=false;
+            const cooldown=()=>Number(connection.syncRetryDelay?.()??0)>0;
+            function rememberCooldown(){
+                if(!cooldown())return false;
+                retryRateLimited=true;
+                return true;
+            }
+            function cooldownState(){
+                state={...state,status:"paused",paused:true,code:"AUTH_RATE_LIMITED"};
+                display();
+                return state;
+            }
             async function resume({periodic=false}={}){
                 if(disposed)return;
+                if(rememberCooldown())return cooldownState();
+                if(retryRateLimited){periodic=false;retryRateLimited=false;}
                 if(activeRoute?.writerGate.canWrite()===false){
                     if(connection.isConnected())await activeRoute.refresh();
+                    rememberCooldown();
                     if(activeRoute.writerGate.canWrite()!==false)return resume({periodic});
                     state={status:"paused",code:"LOCAL_WORK_PENDING",count:0};
                     display();
@@ -452,11 +470,14 @@
                     try{
                         const result=await controller.resume({incomingOnly:periodic});
                         state=result;
+                        if(rememberCooldown())return cooldownState();
                         // Permanent-record sync is serialized by its existing owners.
                         // Never pull library/corrections ahead of pending address changes.
                         if(!result.paused&&!result.pending&&connection.isConnected()){
                             const corrections=await controls.refreshCorrections({quiet:periodic});
+                            if(rememberCooldown())return state={status:"paused",code:"AUTH_RATE_LIMITED",count:0};
                             const library=await root.FMRManualGigs.syncManualWork({quiet:periodic});
+                            if(rememberCooldown())return state={status:"paused",code:"AUTH_RATE_LIMITED",count:0};
                             if(library?.deferred&&corrections===true){
                                 state={...result,status:"pending"};return state;
                             }
@@ -466,6 +487,7 @@
                         }
                         if(activeRoute&&connection.isConnected()){
                             const routeResult=await activeRoute.refresh();
+                            rememberCooldown();
                             if(routeResult?.projected)
                                 root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
                         }
@@ -487,6 +509,8 @@
             async function periodicRefresh(){
                 if(disposed||running||doc.visibilityState!=="visible"||!connection.isConnected()||
                     !controls.canAutoRefresh()||!root.FMRManualGigs.canAutoRefresh())return;
+                if(rememberCooldown())return;
+                if(retryRateLimited||state.code==="AUTH_RATE_LIMITED")return resume();
                 if(activeRoute?.writerGate.canWrite()===false)return resume({periodic:true});
                 if((state.pending??state.count??0)>0){
                     if(activeRoute)await activeRoute.refresh();

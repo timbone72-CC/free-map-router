@@ -74,6 +74,15 @@
             renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
         if(routeTest&&routeOwner)throw Error("Conflicting route modes.");
         let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null, testUntil=null;
+        // These are the existing server syncRead/syncWrite operations. A
+        // read/write sequence must not hammer either lane during a 429.
+        const syncOperations = new Set(["readSharedSync","saveSharedSync","readActiveRoute",
+            "prepareActiveRoute","saveActiveRoute","retireActiveRoute","readCorrections",
+            "saveCorrections","readManualWork","saveManualWork","inbox"]);
+        let syncBlockedUntil = 0;
+        const syncRetryDelay = () => Math.max(0, syncBlockedUntil - clock());
+        const rateError = () => Object.assign(Error(messages.AUTH_RATE_LIMITED),
+            {code:"AUTH_RATE_LIMITED",statusCode:429,retryAfterSeconds:Math.max(1,Math.ceil(syncRetryDelay()/1000))});
         const sameScope = (a,b) => a && b && ["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
         const validScope = s => s && Object.keys(s).length===4 && s.environment==="candidate" &&
             ["workspaceId","subject","deviceId"].every(k=>typeof s[k]==="string"&&s[k].length>0);
@@ -224,8 +233,16 @@
                     if (!online() && canUseLocal()) throw Object.assign(Error("Offline. Saved work stays on this device."), { code: "OFFLINE" });
                     suspend(); throw Object.assign(Error(messages.SESSION_REQUIRED), { code: "SESSION_REQUIRED" });
                 }
+                const sync = syncOperations.has(name);
+                if (sync && syncRetryDelay() > 0) throw rateError();
                 try { return await controller.businessOperation(name, input); }
                 catch (e) {
+                    if (sync && e?.code === "AUTH_RATE_LIMITED" && e.statusCode === 429) {
+                        const seconds=Number.isSafeInteger(e.retryAfterSeconds)&&e.retryAfterSeconds>0&&e.retryAfterSeconds<=900
+                            ?e.retryAfterSeconds:60;
+                        syncBlockedUntil=Math.max(syncBlockedUntil,clock()+seconds*1000);
+                        throw rateError();
+                    }
                     if (["SESSION_REQUIRED","IDENTITY_REQUIRED","DEVICE_REQUIRED","ENTITLEMENT_INACTIVE"].includes(e?.code)) suspend(e.code);
                     throw Object.assign(Error(Object.hasOwn(messages, e?.code) ? messages[e.code] :
                         "Operation could not be confirmed. Keep local work and verify before retrying."), { code: e?.code, statusCode: e?.statusCode });
@@ -234,7 +251,7 @@
         }
         function dispose() { active = false; verified = false; listeners.clear(); controller.dispose(); }
         return Object.freeze({ request, isConnected, subscribe(fn) { listeners.add(fn); fn(isConnected()); return () => listeners.delete(fn); },
-            verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal,
+            verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal, syncRetryDelay,
             offlineLeaseUnavailable: () => offlineLeaseUnavailable,
             offlineLeaseDiagnostic: () => offlineDiagnostic,
             sharedScope: () => canUseLocal() ? (isConnected()?syncScope:leaseStore?.scope?.()??null) : null,
@@ -266,7 +283,7 @@
             bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, managed:root.localStorage.getItem("fmr_shared_sync_managed_v1")!==null, routeTest, routeOwner, onUnavailable });
             if (!await bridge.verify()) { bridge.dispose(); return false; }
             root.FMRRouteConnection = Object.freeze({ request: bridge.request, isConnected: bridge.isConnected, subscribe: bridge.subscribe,
-                canUseLocal: bridge.canUseLocal, sharedScope: bridge.sharedScope, activeRouteTestEnabled:bridge.activeRouteTestEnabled, activeRouteEnabled:bridge.activeRouteEnabled, suspend: bridge.suspend });
+                canUseLocal: bridge.canUseLocal, syncRetryDelay: bridge.syncRetryDelay, sharedScope: bridge.sharedScope, activeRouteTestEnabled:bridge.activeRouteTestEnabled, activeRouteEnabled:bridge.activeRouteEnabled, suspend: bridge.suspend });
             root.FMRPermanentRecords = adapters.createPermanentRecords({ request: bridge.request, crypto: root.crypto });
             root.FMRWorkbookHandoff = adapters.createWorkbookHandoff({ request: bridge.request });
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });

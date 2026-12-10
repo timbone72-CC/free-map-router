@@ -160,8 +160,10 @@
             check(b?.version===1&&(
                 b.kind==="local-only"&&exact(b,["version","kind"])||
                 b.kind==="route-slot"&&exact(b,["version","kind","before","afterHistory",
-                    ...(Object.hasOwn(b,"action")?["action"]:[])])&&
+                    ...(Object.hasOwn(b,"action")?["action"]:[]),
+                    ...(Object.hasOwn(b,"localOnlyBefore")?["localOnlyBefore"]:[])])&&
                     (!Object.hasOwn(b,"action")||routeActions.has(b.action))&&
+                    (!Object.hasOwn(b,"localOnlyBefore")||b.localOnlyBefore===true&&b.action==="workbook-start")&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     typeof b.afterHistory==="string"||
                 b.kind==="work-row"&&exact(b,["version","kind","before","field","after","event"])&&
@@ -223,12 +225,14 @@
             if(!boundaryKey)return;
             check(canWrite()&&target===storage&&key===keys.history&&routeActions.has(action),"LOCAL_WRITER_NOT_OWNER");
             const b=readBoundary();
-            if(b?.kind==="local-only")return; // locally usable, never implicitly publish
-            check(!b,"LOCAL_WRITER_BOUNDARY_PENDING");
+            const localOnlyBefore=b?.kind==="local-only";
+            if(localOnlyBefore&&action!=="workbook-start")return; // never implicitly publish
+            check(!b||localOnlyBefore,"LOCAL_WRITER_BOUNDARY_PENDING");
             const before=rawWork();
             if(before.history===afterHistory)return;
             writeBoundary({version:1,kind:"route-slot",before,afterHistory,
-                ...(action==="route-slot"?{}:{action})});
+                ...(action==="route-slot"?{}:{action}),
+                ...(localOnlyBefore?{localOnlyBefore:true}:{})});
         }
         function prepareRowWrite(target,key,after,event){
             if(!boundaryKey)return;
@@ -433,6 +437,13 @@
             validateCompound(b);
             return true;
         }
+        function restoreLocalOnly(expected){
+            check(owns()&&started&&expected?.kind==="route-slot"&&expected.localOnlyBefore===true&&
+                JSON.stringify(readBoundary())===JSON.stringify(expected)&&
+                ["prepared","committed"].includes(boundaryState(expected)),
+                "LOCAL_WRITER_BOUNDARY_CHANGED");
+            writeBoundary({version:1,kind:"local-only"});
+        }
         function clearBoundary(expected){
             if(!boundaryKey||expected===null)return;
             check(owns()&&started&&JSON.stringify(readBoundary())===JSON.stringify(expected),
@@ -505,7 +516,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
-            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,assertLibraryWrite,finishCompound,recoverLocalCompound,boundaryState,verifyScheduledCommit,clearBoundary,
+            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,assertLibraryWrite,finishCompound,recoverLocalCompound,boundaryState,verifyScheduledCommit,clearBoundary,restoreLocalOnly,
             runProjection,writeProjection,dispose
         });
     }
