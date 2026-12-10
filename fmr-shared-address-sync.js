@@ -1221,10 +1221,16 @@
         }
         function verifiedPrivateChanges(before,target){
             // Only reached after validated snapshot/progress/mapping checks.
-            // A missing Home or downgrade of a manual Home remains review.
+            // A verified geocoded pin at a genuinely different Home is a
+            // replacement, not a downgrade of the former physical Home.
+            // Missing Home or same-identity manual downgrade remains review.
+            const differentLocatedHome=before.home&&target.home&&
+                target.home.pinStatus==="geocoded"&&
+                Number.isFinite(target.home.latitude)&&Number.isFinite(target.home.longitude)&&
+                !keys(before.home).some(k=>keys(target.home).includes(k));
             return {
                 ...(!equal(before.home,target.home)&&target.home!==null&&
-                    (before.home?.pinStatus!=="manual"||target.home.pinStatus==="manual")?{verifiedHomeChange:true}:{}),
+                    (before.home?.pinStatus!=="manual"||target.home.pinStatus==="manual"||differentLocatedHome)?{verifiedHomeChange:true}:{}),
                 ...(before.homeByEnabled!==target.homeByEnabled&&
                     typeof target.homeByEnabled==="boolean"?{verifiedPreferenceChange:true}:{})
             };

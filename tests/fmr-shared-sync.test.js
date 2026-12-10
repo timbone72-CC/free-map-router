@@ -134,6 +134,30 @@ test("private Home stays scoped and only explicitly allowed fields are accepted"
     code(() => apply(a, [c], 0, { ...ctx, authorize: () => false }), "FORBIDDEN");
 });
 
+test("a current explicit Home replacement accepts a different geocoded identity without weakening the old manual pin rule", () => {
+    const r = empty();
+    const initial = { kind: "private", field: "home", baseFieldRevision: 0,
+        value: { identity: ident("10 Example St", ["10 Former St"]), pin: manual } };
+    const a = apply(r, [initial]).record;
+    const located = { ...manual, latitude: 35.2, pinStatus: "geocoded" };
+    const move = { ...initial, baseFieldRevision: 1, value: { identity: ident("20 Example St"), pin: located } };
+    const request = op(a, [move]);
+    const moved = applyOperation(a, request, ctx);
+    assert.deepEqual(moved.record.ownerPrivate.home.value, move.value);
+    assert.deepEqual(a.ownerPrivate.home.value, initial.value);
+    assert.deepEqual(moved.record.stops, a.stops);
+    assert.equal(applyOperation(moved.record, request, ctx).replay, true);
+    code(() => apply(a, [{ ...move, value: { identity: initial.value.identity, pin: located } }]), "MANUAL_PIN_PROTECTED");
+    code(() => apply(a, [{ ...move, value: { identity: ident("10 Former St"), pin: located } }]), "MANUAL_PIN_PROTECTED");
+    code(() => apply(a, [{ ...move, value: { identity: ident("20 Example St", ["10 Example St"]), pin: located } }]), "MANUAL_PIN_PROTECTED");
+    code(() => apply(a, [{ ...move, value: { identity: move.value.identity, pin: noPin } }]), "MANUAL_PIN_PROTECTED");
+    code(() => apply(a, [{ ...move, baseFieldRevision: 0 }], 0), "FIELD_CONFLICT");
+    code(() => apply(a, [move], a.revision, { ...ctx, authorize: () => false }), "FORBIDDEN");
+    const manualCorrection = { ...initial, baseFieldRevision: 1,
+        value: { ...initial.value, pin: { ...manual, latitude: 35.3 } } };
+    assert.equal(apply(a, [manualCorrection]).record.ownerPrivate.home.value.pin.latitude, 35.3);
+});
+
 test("invalid shapes, partial coordinates, unknown preference fields and prototype keys fail closed", () => {
     const r = empty();
     for (const c of [create("x", { route: {} }), create("x", { pin: { ...noPin, latitude: 1 } }),

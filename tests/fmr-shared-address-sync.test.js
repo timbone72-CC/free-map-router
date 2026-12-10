@@ -1767,6 +1767,44 @@ test("combined verified correction, Home and Home By sync retains routed work an
     }finally{h.restoreGlobal();}
 });
 
+test("different geocoded Home replaces previous manual Home across approved devices without clearing active work",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    try{
+        const originalHome=contract.normalizeHome({address:"10 Example St",latitude:35,longitude:-99,pinStatus:"manual"});
+        await h.c.saveHome(originalHome,null);
+        assert.equal((await h.c.resume()).pending,0);
+        const before=setPinTestOptimized(h),gigs=h.savedGigs(),stops=h.remaining();
+        const phone=await h.f.otherDevice(h.mapping),other=await h.f.otherDevice(h.mapping);
+        const next=contract.normalizeHome({address:"20 Example St",latitude:35.001,longitude:-99.001,pinStatus:"geocoded"});
+        // An existing durable request can retry without discarding its intent.
+        await phone.controller.saveHome(next,originalHome);
+        const queued=await phone.controller.inspect();
+        assert.equal(queued.length,1);
+        assert.equal(queued[0].envelope.operation.changes[0].value.pin.pinStatus,"geocoded");
+        assert.equal((await phone.controller.resume()).pending,0);
+        assert.equal((await h.c.resume({incomingOnly:true})).paused,false);
+        assert.equal((await other.controller.resume({incomingOnly:true})).paused,false);
+        assert.deepEqual(h.f.local.readHome(),next);
+        assert.deepEqual(phone.local.readHome(),next);
+        assert.deepEqual(other.local.readHome(),next);
+        assert.deepEqual(h.remaining(),stops);
+        assert.deepEqual(await h.c.inspect(),[]);
+        const after=routeHistory.readRouteHistory(h.storage);
+        assert.deepEqual(after.google.routeIds,before.google.routeIds);
+        assert.deepEqual(after.basic.routeIds,before.basic.routeIds);
+        assert.deepEqual(after.activePlan.workItems,before.activePlan.workItems);
+        assert.deepEqual(after.pending,before.pending);
+        assert.equal(after.google.optimizationStatus,"not_optimized");
+        assert.equal(after.basic.optimizationStatus,"not_optimized");
+        assert.deepEqual(h.savedGigs(),gigs);
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.confirms.length,0);
+        const saved=h.storage.getItem(routeHistory.STORAGE_KEY);
+        assert.equal((await h.c.resume()).paused,false);
+        assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),saved);
+    }finally{h.restoreGlobal();}
+});
+
 test("Home By offline local intent invalidates Google only; Home write fails closed before persistence",async()=>{
     const h=await guidedCleanupFixture();
     try{
