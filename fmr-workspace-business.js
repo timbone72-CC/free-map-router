@@ -70,7 +70,7 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
         throw Error("Isolated route test composition incomplete.");
     const fixedPins = pins ? Object.freeze({ ...pins }) : null;
     function checkTestWindow(){
-        if(routeTest&&clock()>=routeTest.until)throw disabled();
+        if(routeTest&&!routeTest.ownerMode&&clock()>=routeTest.until)throw disabled();
     }
     async function verifyTestEntry(actor,credential,dispatch){
         checkTestWindow();
@@ -81,12 +81,13 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             d.folderId!==routeTest.folderId||d.sharedSyncFileId!==routeTest.sharedFileId||
             d.activeRouteFileId!==routeTest.fileId||d.version!==dispatch.version||
             !exact(d.fileIds,FILE_KINDS)||FILE_KINDS.some(k=>d.fileIds[k]!==routeTest.fileIds[k])||
-            !Number.isSafeInteger(d.entitlementExpiresAt)||d.entitlementExpiresAt<routeTest.until)throw deny();
+            !Number.isSafeInteger(d.entitlementExpiresAt)||d.entitlementExpiresAt<=clock()||
+            (!routeTest.ownerMode&&d.entitlementExpiresAt<routeTest.until))throw deny();
     }
     async function handle(path, method, { actor, credential, input, sessionExpiresAt, revalidateSession } = {}) {
         const spec = businessSpec(path, method);
         if (!spec) throw disabled();
-        if(spec.kind==="appEntry"&&Boolean(spec.routeTestEntry)!==Boolean(routeTest))throw disabled();
+        if(spec.kind==="appEntry"&&Boolean(spec.routeTestEntry)!==Boolean(routeTest&&!routeTest.ownerMode))throw disabled();
         if(routeTest){
             checkTestWindow();
             if(actor?.environment!=="candidate"||actor.workspaceId!==workspaceId||actor.subject!==routeTest.subject)throw deny();
@@ -151,10 +152,11 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
                     workspaceId: actor.workspaceId, subject: actor.subject, deviceId: credential.deviceId };
                 if(routeTest){
                     await verifyTestEntry(actor,credential,dispatch);
-                    result.activeRouteTestUntil=routeTest.until;
+                    if(routeTest.ownerMode)result.activeRouteEnabled=true;
+                    else result.activeRouteTestUntil=routeTest.until;
                 }
                 if (offlineSigner) result.offlineLease = offlineSigner.issue({ actor, credential, decision: dispatch, sessionExpiresAt,
-                    ...(routeTest?{activeRouteTestUntil:routeTest.until}:{}) });
+                    ...(routeTest?(routeTest.ownerMode?{activeRouteEnabled:true}:{activeRouteTestUntil:routeTest.until}):{}) });
             } else if (spec.kind === "optimize") {
                 result = await operation(validated); validateBackendResponse(validated, result);
             } else if (spec.kind === "inbox") {
@@ -193,11 +195,11 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             throw fail(503, "BUSINESS_UNAVAILABLE", "Operation could not be confirmed. Keep local work and verify before retrying.");
         }
     }
-    return Object.freeze({ handle, routeTest:routeTest!==null });
+    return Object.freeze({ handle, routeTest:routeTest!==null&&!routeTest.ownerMode, routeOwner:routeTest?.ownerMode===true });
 }
 function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers = {}, clock = Date.now, offlineSigner = null } = {}) {
-    // Ordinary activation remains blocked. Only the reviewed exact isolated
-    // acceptance workspace and finite test window may compose the writer.
+    // Explicit owner mode reuses the same scoped writer, authorization and
+    // deletion guard. Disabled and finite isolated test modes remain intact.
     const routeTest=routeTestSettings(env,workspaceId,clock);
     const mode = env.FMR_WORKSPACE_BUSINESS_MODE ?? "disabled";
     const syncMode = env.FMR_WORKSPACE_SHARED_SYNC_MODE ?? "disabled";
