@@ -162,7 +162,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
         .replace("</body>", (workspace ?
             '<script src="fmr-workspace-browser.js?v=1.2.1"></script>\n' +
             '<script src="fmr-connection-ui.js?v=1.5.1"></script>\n' +
-            '<script src="fmr-workspace-routing.js?v=1.3.3"></script>\n' : "") +
+            '<script src="fmr-workspace-routing.js?v=1.3.4"></script>\n' : "") +
             '<script src="fmr-startup.js?v=' + (workspace ? "1.3.0" : "1.1.2") + '"></script>\n    </body>');
     if(workspace){
         const bundle=ACTIVE_ROUTE_BROWSER_FILES.map(file=>
@@ -172,7 +172,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
 
         html=html.replace(
             '<script src="fmr-startup.js?v=1.3.0"></script>',
-            bundle+'\n<script src="fmr-startup.js?v=1.3.3"></script>'
+            bundle+'\n<script src="fmr-startup.js?v=1.3.4"></script>'
         );
 
         // Separate these revised workspace assets from older cached copies.
@@ -181,7 +181,10 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
             (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs5':/(?:route-history|manual-work-library|fmr-shared-sync-ui)[.]js[?]v=$/.test(prefix)?'-rs3':/(?:app|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
         );
     }
-    if(routeTest){
+    if(routeTest==="owner"){
+        if(!workspace||offlinePublicKey===null)throw Error("Owner route shell requires verified offline routing.");
+        html=html.replace("</head>", '<meta name="fmr-owner-active-route" content="enabled">\n</head>');
+    }else if(routeTest){
         if(!workspace||offlinePublicKey===null)throw Error("Isolated route test shell requires verified offline routing.");
         html=html.replace("</head>",'<meta name="fmr-isolated-route-test" content="frn-284-isolated-acceptance">\n</head>');
     }
@@ -189,8 +192,8 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
         if (!/^[A-Za-z0-9_-]{100,180}$/.test(offlinePublicKey)) throw Error("Invalid public lease key.");
         html = html.replace('href="manifest.webmanifest"', 'href="fmr-workspace.webmanifest"')
             .replace("</head>", '<meta name="fmr-offline-public-key" content="' + offlinePublicKey + '">\n</head>')
-            .replace('<script src="fmr-workspace-routing.js?v=1.3.3"></script>',
-                '<script src="fmr-workspace-offline.js?v=1.1.3"></script>\n<script src="fmr-workspace-routing.js?v=1.3.3"></script>');
+            .replace('<script src="fmr-workspace-routing.js?v=1.3.4"></script>',
+                '<script src="fmr-workspace-offline.js?v=1.1.4"></script>\n<script src="fmr-workspace-routing.js?v=1.3.4"></script>');
     }
     return html;
 }
@@ -306,7 +309,7 @@ async function serveWorkspaceRoutingAsset(request, response, origin, offlinePubl
     if (raw === "/" || raw === "/index.html" || raw === OFFLINE_WORKER_PATH) return false;
     if (["/fmr-workspace-browser.js","/fmr-workspace-routing.js","/fmr-workspace-offline.js"].includes(raw)) {
         const version = raw.endsWith("browser.js") ? "?v=1.2.1" :
-            raw.endsWith("routing.js") ? "?v=1.3.3" : "?v=1.1.3";
+            raw.endsWith("routing.js") ? "?v=1.3.4" : "?v=1.1.4";
         if (query !== version || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
         try { respond(response, 200, await readFile(path.join(__dirname, raw.slice(1))), { "content-type": TYPES[".js"] }, head); }
         catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }

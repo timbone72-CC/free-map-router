@@ -69,9 +69,10 @@
             return e?.code === "IDENTITY_REQUIRED" ? "REGISTERED_SIGN_IN_REQUIRED" : diagnosticCode(e?.code);
         }
     }
-    function createBridge({ controller, online, leaseStore = null, managed = false, routeTest=false, onUnavailable = () => {}, clock = Date.now } = {}) {
+    function createBridge({ controller, online, leaseStore = null, managed = false, routeTest=false, routeOwner=false, onUnavailable = () => {}, clock = Date.now } = {}) {
         let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
             renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
+        if(routeTest&&routeOwner)throw Error("Conflicting route modes.");
         let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null, testUntil=null;
         const sameScope = (a,b) => a && b && ["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
         const validScope = s => s && Object.keys(s).length===4 && s.environment==="candidate" &&
@@ -79,7 +80,8 @@
         const listeners = new Set();
         const validTest=(until,scope)=>Number.isSafeInteger(until)&&until>clock()&&
             validScope(scope)&&scope.workspaceId==="frn-284-isolated-acceptance";
-        const testValid=()=>!routeTest||validTest(testUntil,syncScope);
+        const validOwner=scope=>validScope(scope)&&scope.workspaceId!=="frn-284-isolated-acceptance";
+        const testValid=()=> (!routeTest||validTest(testUntil,syncScope))&&(!routeOwner||validOwner(syncScope));
         const isConnected = () => active && verified && online() && clock() < expiresAt && testValid();
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
         function suspend(code = "SESSION_REQUIRED") {
@@ -102,6 +104,9 @@
             if (online()) return verify();
             const leaseScope = leaseStore?.scope?.();
             const leaseUntil=leaseStore?.activeRouteTestUntil?.()??null;
+            if((leaseStore?.activeRouteEnabled?.()===true)!==routeOwner||
+                (routeOwner&&(!validOwner(leaseScope)||!managed&&!onlineVerifiedOnce))){suspend("APP_SCOPE_CHANGED");return false;}
+            if(routeOwner&&!syncScope)syncScope=Object.freeze({...leaseScope});
             if(routeTest?(!managed&&!onlineVerifiedOnce||!validTest(leaseUntil,leaseScope)||
                 testUntil!==null&&testUntil!==leaseUntil):leaseUntil!==null){
                 suspend("APP_SCOPE_CHANGED");return false;
@@ -141,6 +146,7 @@
                 if (entry.authorized !== true || !active || blocked) { suspend("APP_ENTRY_DENIED"); return false; }
                 const nextScope=entry.sharedSyncScope??null;
                 const nextUntil=entry.activeRouteTestUntil??null;
+                if((entry.activeRouteEnabled===true)!==routeOwner||(routeOwner&&!validOwner(nextScope))){suspend("APP_SCOPE_CHANGED");return false;}
                 if(routeTest?(!validTest(nextUntil,nextScope)||testUntil!==null&&testUntil!==nextUntil):nextUntil!==null){
                     suspend("APP_SCOPE_CHANGED");return false;
                 }
@@ -155,7 +161,7 @@
                         if (!Number.isSafeInteger(offlineExpiresAt) || offlineExpiresAt <= clock())
                             throw Object.assign(Error("Offline lease expired."),{code:"OFFLINE_LEASE_EXPIRED"});
                         if(syncScope&&!sameScope(syncScope,leaseStore.scope?.()))throw Object.assign(Error("Offline scope mismatch."),{code:"OFFLINE_SCOPE_MISMATCH"});
-                        if((leaseStore.activeRouteTestUntil?.()??null)!==testUntil)throw Object.assign(Error("Offline test scope mismatch."),{code:"OFFLINE_SCOPE_MISMATCH"});
+                        if((leaseStore.activeRouteEnabled?.()===true)!==routeOwner||(leaseStore.activeRouteTestUntil?.()??null)!==testUntil)throw Object.assign(Error("Offline test scope mismatch."),{code:"OFFLINE_SCOPE_MISMATCH"});
                         offlineLeaseUnavailable = false;
                         offlineDiagnostic = null;
                     } catch (error) {
@@ -168,7 +174,7 @@
                         try { leaseStore.clear(); } catch { suspend("OFFLINE_STORAGE_UNAVAILABLE"); return false; }
                     }
                 }
-                if(routeTest&&(!leaseStore||offlineLeaseUnavailable)){suspend("OFFLINE_VERIFICATION_REQUIRED");return false;}
+                if((routeTest||routeOwner)&&(!leaseStore||offlineLeaseUnavailable)){suspend("OFFLINE_VERIFICATION_REQUIRED");return false;}
                 if (!active || blocked) { try { leaseStore?.clear(); } catch {} return false; }
                 if (!online()) return offline();
                 const time = clock();
@@ -232,10 +238,12 @@
             offlineLeaseUnavailable: () => offlineLeaseUnavailable,
             offlineLeaseDiagnostic: () => offlineDiagnostic,
             sharedScope: () => canUseLocal() ? (isConnected()?syncScope:leaseStore?.scope?.()??null) : null,
-            activeRouteTestEnabled:()=>routeTest&&canUseLocal()&&testValid(), suspend, dispose });
+            activeRouteTestEnabled:()=>routeTest&&canUseLocal()&&testValid(),
+            activeRouteEnabled:()=>routeOwner&&canUseLocal()&&testValid(), suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
         const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
+        const routeOwner=root.document.querySelector('meta[name="fmr-owner-active-route"]')?.content==="enabled";
         const routeTest=root.document.querySelector('meta[name="fmr-isolated-route-test"]')?.content==="frn-284-isolated-acceptance";
         const worker = root.navigator.serviceWorker?.controller;
         const workerUrl = origin + "/fmr-workspace-offline-worker.js";
@@ -255,10 +263,10 @@
                 navigate: url => root.location.assign(url),
                 passkeys: api.createNativePasskeys({ credentials: root.navigator.credentials,
                     PublicKeyCredential: root.PublicKeyCredential, hostname: root.location.hostname }) });
-            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, managed:root.localStorage.getItem("fmr_shared_sync_managed_v1")!==null, routeTest, onUnavailable });
+            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, managed:root.localStorage.getItem("fmr_shared_sync_managed_v1")!==null, routeTest, routeOwner, onUnavailable });
             if (!await bridge.verify()) { bridge.dispose(); return false; }
             root.FMRRouteConnection = Object.freeze({ request: bridge.request, isConnected: bridge.isConnected, subscribe: bridge.subscribe,
-                canUseLocal: bridge.canUseLocal, sharedScope: bridge.sharedScope, activeRouteTestEnabled:bridge.activeRouteTestEnabled, suspend: bridge.suspend });
+                canUseLocal: bridge.canUseLocal, sharedScope: bridge.sharedScope, activeRouteTestEnabled:bridge.activeRouteTestEnabled, activeRouteEnabled:bridge.activeRouteEnabled, suspend: bridge.suspend });
             root.FMRPermanentRecords = adapters.createPermanentRecords({ request: bridge.request, crypto: root.crypto });
             root.FMRWorkbookHandoff = adapters.createWorkbookHandoff({ request: bridge.request });
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });

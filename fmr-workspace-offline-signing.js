@@ -10,8 +10,10 @@ function createOfflineLeaseSigner({ privateKey, durationMs, clock = Date.now } =
     if (key.asymmetricKeyType !== "ec" || key.asymmetricKeyDetails?.namedCurve !== "prime256v1")
         throw Error("Offline signing key must use P-256.");
     const publicKey = createPublicKey(key).export({ format: "der", type: "spki" }).toString("base64url");
-    function issue({ actor, credential, decision, sessionExpiresAt, activeRouteTestUntil=null }) {
+    function issue({ actor, credential, decision, sessionExpiresAt, activeRouteTestUntil=null, activeRouteEnabled=false }) {
         const issuedAt = clock();
+        if(typeof activeRouteEnabled!=="boolean"||(activeRouteEnabled&&(activeRouteTestUntil!==null||actor.workspaceId==="frn-284-isolated-acceptance")))
+            throw Error("Owner route lease not authorized.");
         if(activeRouteTestUntil!==null&&(actor.workspaceId!=="frn-284-isolated-acceptance"||
             !Number.isSafeInteger(activeRouteTestUntil)||activeRouteTestUntil<=issuedAt||
             activeRouteTestUntil-issuedAt>7*86400000||activeRouteTestUntil>decision.entitlementExpiresAt))
@@ -25,7 +27,8 @@ function createOfflineLeaseSigner({ privateKey, durationMs, clock = Date.now } =
             typeof credential.secret !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(credential.secret)) throw Error("Offline lease not authorized.");
         const claim = { schema: 1, origin, workspaceId: actor.workspaceId, subject: actor.subject, deviceId: credential.deviceId,
             deviceDigest: createHash("sha256").update(credential.secret).digest("hex"), issuedAt, expiresAt,
-            ...(activeRouteTestUntil!==null?{activeRouteTestUntil}:{}) };
+            ...(activeRouteTestUntil!==null?{activeRouteTestUntil}:{}),
+            ...(activeRouteEnabled?{activeRouteEnabled:true}:{}) };
         const payload = Buffer.from(JSON.stringify(claim)).toString("base64url");
         return { payload, signature: sign("sha256", Buffer.from(payload), { key, dsaEncoding: "ieee-p1363" }).toString("base64url") };
     }

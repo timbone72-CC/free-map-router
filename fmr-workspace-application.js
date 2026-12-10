@@ -119,6 +119,6 @@ function createConfiguredWorkspaceApplication(env = process.env, { request, cred
     if (!["disabled", "owner-online", "owner-offline"].includes(routing) || (routing !== "disabled" &&
         (!business || env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED !== "confirmed")))
         throw Error("Owner routing UI requires configured business operations and verified local owner data.");
-    return createWorkspaceApplication({ environment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null, routeTest:business?.routeTest===true });
+    return createWorkspaceApplication({ environment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null, routeTest:business?.routeOwner===true?"owner":business?.routeTest===true });
 }
 module.exports = { createConfiguredWorkspaceApplication, createWorkspaceApplication, configuredWorkspaceSettings };

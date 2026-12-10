@@ -88,7 +88,7 @@ test("shared sync endpoint rejects dispatch unless its isolated service is expli
     assert.throws(() => createConfiguredWorkspaceBusiness({ FMR_WORKSPACE_SHARED_SYNC_MODE: "unknown" }));
 });
 
-test("active route cannot be activated through runtime configuration; no private recovery route",async()=>{
+test("unconfigured runtime cannot activate active route; no private recovery route",async()=>{
     const {businessSpec}=require("../fmr-workspace-business.js");
     for(const mode of ["owner-sync","enabled","unknown"])assert.throws(()=>createConfiguredWorkspaceBusiness({FMR_WORKSPACE_ACTIVE_ROUTE_MODE:mode}));
     const f=createWorkspaceBusiness({workspaceId:"first",workspaceStore:{authorizeBusiness(){}},operations:{}});

@@ -103,11 +103,18 @@
             .filter(el=>el.dataset.fmrActiveRoute==="true")
             .map(el=>el.dataset.fmrSrc);
         const workspaceRouting = root.FMRWorkspaceRouting;
+        const ownerShell=doc.querySelector('meta[name="fmr-owner-active-route"]')?.content==="enabled";
         const testShell=doc.querySelector('meta[name="fmr-isolated-route-test"]')?.content==="frn-284-isolated-acceptance";
         function routeEnabled(){
             if(ACTIVE_ROUTE_SYNC_ENABLED===true)return true;
-            if(!testShell)return false;
+            if(!testShell&&!ownerShell)return false;
             const connection=root.FMRRouteConnection;
+            if(ownerShell){
+                if(testShell||!workspaceRouting||connection?.activeRouteEnabled?.()!==true||
+                    !connection.sharedScope?.()||connection.sharedScope().workspaceId==="frn-284-isolated-acceptance")
+                    throw Error("Owner route authorization unavailable.");
+                return true;
+            }
             if(!workspaceRouting||connection?.activeRouteTestEnabled?.()!==true||
                 connection.sharedScope?.()?.workspaceId!=="frn-284-isolated-acceptance")
                 throw Error("Isolated route test authorization unavailable.");
