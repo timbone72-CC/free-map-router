@@ -103,6 +103,16 @@
             .filter(el=>el.dataset.fmrActiveRoute==="true")
             .map(el=>el.dataset.fmrSrc);
         const workspaceRouting = root.FMRWorkspaceRouting;
+        const testShell=doc.querySelector('meta[name="fmr-isolated-route-test"]')?.content==="frn-284-isolated-acceptance";
+        function routeEnabled(){
+            if(ACTIVE_ROUTE_SYNC_ENABLED===true)return true;
+            if(!testShell)return false;
+            const connection=root.FMRRouteConnection;
+            if(!workspaceRouting||connection?.activeRouteTestEnabled?.()!==true||
+                connection.sharedScope?.()?.workspaceId!=="frn-284-isolated-acceptance")
+                throw Error("Isolated route test authorization unavailable.");
+            return true;
+        }
         const loaded = new Set();
         const readyCallbacks = [];
         let failedScript = false, workspaceBlocked = false;
@@ -127,7 +137,7 @@
         root.FMRStartup = Object.freeze({
             ownsStorage:()=>storageOwner(),
             async prepareActiveRoute(addressController,onState){
-                if(ACTIVE_ROUTE_SYNC_ENABLED!==true)return null;
+                if(!routeEnabled())return null;
 
                 if(!workspaceRouting||!storageOwner()||
                     activeRouteSources.length!==10)
@@ -181,7 +191,7 @@
             for (const el of [header, main]) { el.hidden = false; el.inert = false; el.style.removeProperty("display"); }
         }
         async function prepareRouteStorage(){
-            if(ACTIVE_ROUTE_SYNC_ENABLED!==true||!workspaceRouting)return null;
+            if(!routeEnabled()||!workspaceRouting)return null;
             if(preparedRoute)return preparedRoute;
             const queue=sources.find(s=>s.startsWith("fmr-shared-sync-queue.js?"));
             const gate=activeRouteSources.find(s=>s.startsWith("fmr-local-work-writer-gate.js?"));

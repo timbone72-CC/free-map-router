@@ -25,7 +25,9 @@ const fileId = v => typeof v === "string" && /^[A-Za-z0-9_-]{1,256}$/.test(v) &&
 const action = name => ({ action: name });
 const shared = (categories, write) => categories.flatMap(category => [{ action: "shared.read", category },
     ...(write ? [{ action: "shared.write", category }] : [])]);
-const {WRITE_BODY_MAX}=require("./fmr-active-route-http.js");
+const {WRITE_BODY_MAX,createActiveRouteHttpService}=require("./fmr-active-route-http.js");
+const {createActiveRouteDeletionGuard}=require("./fmr-active-route-deletion-guard.js");
+const {settings:routeTestSettings}=require("./fmr-active-route-test-scope.js");
 const specs = Object.freeze({
     "GET active-route": { kind: "activeRouteRead", activeRoute: true },
     "POST active-route/intent": { kind: "activeRouteIntent", maxBytes: WRITE_BODY_MAX, activeRoute: true },
@@ -34,6 +36,7 @@ const specs = Object.freeze({
     "GET shared-sync": { kind: "sharedSyncRead", sharedSync: true },
     "POST shared-sync": { kind: "sharedSyncWrite", maxBytes: 128 * 1024, sharedSync: true },
     "GET app-entry": { kind: "appEntry", intents: [action("route.build"), ...shared(CATEGORIES, false)], ownerOnly: true },
+    "GET app-entry/isolated-route-test": { kind: "appEntry", intents: [action("route.build"), ...shared(CATEGORIES, false)], ownerOnly: true, routeTestEntry:true },
     "POST optimize": { kind: "optimize", maxBytes: 256 * 1024, intents: [action("route.optimize")] },
     "GET workbook-inbox": { kind: "inbox", intents: [action("workbook.read")], files: true },
     "GET address-corrections": { kind: "corrections", intents: shared(["addresses","pins","corrections","streetRules"], false), files: true, ownerOnly: true },
@@ -51,7 +54,7 @@ function businessSpec(path, method) {
     const key = method + " " + path.slice("/workspace-auth/business/".length);
     return Object.hasOwn(specs, key) ? specs[key] : null;
 }
-function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null, sharedSync = null, activeRoute = null } = {}) {
+function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins = null, folderId = null, grant = null, offlineSigner = null, sharedSync = null, activeRoute = null, routeTest = null, clock = Date.now } = {}) {
     if (typeof workspaceId !== "string" || typeof workspaceStore?.authorizeBusiness !== "function" ||
         !operations || typeof operations !== "object" || Object.keys(operations).some(k =>
             !Object.values(specs).some(s => s.kind === k) || typeof operations[k] !== "function"))
@@ -62,10 +65,36 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
     if (sharedSync !== null && typeof sharedSync.handle !== "function") throw Error("Shared sync configuration incomplete.");
     if (activeRoute !== null && (!sharedSync || typeof activeRoute.handle !== "function"))
         throw Error("Active route requires the existing shared writer.");
+    if(routeTest!==null&&(!activeRoute||!sharedSync||!offlineSigner||
+        typeof workspaceStore.authorizeActiveRoute!=="function"||routeTest.workspaceId!==workspaceId))
+        throw Error("Isolated route test composition incomplete.");
     const fixedPins = pins ? Object.freeze({ ...pins }) : null;
+    function checkTestWindow(){
+        if(routeTest&&clock()>=routeTest.until)throw disabled();
+    }
+    async function verifyTestEntry(actor,credential,dispatch){
+        checkTestWindow();
+        const d=await workspaceStore.authorizeActiveRoute(actor,credential,"read");
+        checkTestWindow();
+        if(d?.environment!=="candidate"||d.workspaceId!==workspaceId||d.subject!==routeTest.subject||
+            d.role!=="owner"||d.deviceId!==credential.deviceId||d.grantSubject!==routeTest.subject||
+            d.folderId!==routeTest.folderId||d.sharedSyncFileId!==routeTest.sharedFileId||
+            d.activeRouteFileId!==routeTest.fileId||d.version!==dispatch.version||
+            !exact(d.fileIds,FILE_KINDS)||FILE_KINDS.some(k=>d.fileIds[k]!==routeTest.fileIds[k])||
+            !Number.isSafeInteger(d.entitlementExpiresAt)||d.entitlementExpiresAt<routeTest.until)throw deny();
+    }
     async function handle(path, method, { actor, credential, input, sessionExpiresAt, revalidateSession } = {}) {
         const spec = businessSpec(path, method);
         if (!spec) throw disabled();
+        if(spec.kind==="appEntry"&&Boolean(spec.routeTestEntry)!==Boolean(routeTest))throw disabled();
+        if(routeTest){
+            checkTestWindow();
+            if(actor?.environment!=="candidate"||actor.workspaceId!==workspaceId||actor.subject!==routeTest.subject)throw deny();
+            if(typeof revalidateSession==="function"){
+                const existing=revalidateSession;
+                revalidateSession=async (...args)=>{checkTestWindow();const result=await existing(...args);checkTestWindow();return result;};
+            }
+        }
         if (spec.activeRoute) {
             if (!activeRoute) throw disabled();
             if (!exact(actor, ["environment","workspaceId","subject"]) || actor.environment !== "candidate" ||
@@ -120,7 +149,12 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
                 result = { authorized: true };
                 if (sharedSync) result.sharedSyncScope = { environment: actor.environment,
                     workspaceId: actor.workspaceId, subject: actor.subject, deviceId: credential.deviceId };
-                if (offlineSigner) result.offlineLease = offlineSigner.issue({ actor, credential, decision: dispatch, sessionExpiresAt });
+                if(routeTest){
+                    await verifyTestEntry(actor,credential,dispatch);
+                    result.activeRouteTestUntil=routeTest.until;
+                }
+                if (offlineSigner) result.offlineLease = offlineSigner.issue({ actor, credential, decision: dispatch, sessionExpiresAt,
+                    ...(routeTest?{activeRouteTestUntil:routeTest.until}:{}) });
             } else if (spec.kind === "optimize") {
                 result = await operation(validated); validateBackendResponse(validated, result);
             } else if (spec.kind === "inbox") {
@@ -159,13 +193,12 @@ function createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins
             throw fail(503, "BUSINESS_UNAVAILABLE", "Operation could not be confirmed. Keep local work and verify before retrying.");
         }
     }
-    return Object.freeze({ handle });
+    return Object.freeze({ handle, routeTest:routeTest!==null });
 }
 function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers = {}, clock = Date.now, offlineSigner = null } = {}) {
-    // Deliberate activation hold: no environment value can enable the
-    // route writer before complete device and deletion lifecycle acceptance.
-    if ((env.FMR_WORKSPACE_ACTIVE_ROUTE_MODE ?? "disabled") !== "disabled")
-        throw Error("Active route integration is not approved for activation.");
+    // Ordinary activation remains blocked. Only the reviewed exact isolated
+    // acceptance workspace and finite test window may compose the writer.
+    const routeTest=routeTestSettings(env,workspaceId,clock);
     const mode = env.FMR_WORKSPACE_BUSINESS_MODE ?? "disabled";
     const syncMode = env.FMR_WORKSPACE_SHARED_SYNC_MODE ?? "disabled";
     if (!["disabled","owner-sync"].includes(syncMode)) throw Error("Unknown shared synchronization mode.");
@@ -188,7 +221,7 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
         if (env.GOOGLE_CLOUD_PROJECT !== "free-map-router" || typeof providers.optimize !== "function") throw Error("Approved optimizer required.");
         operations.optimize = providers.optimize;
     }
-    let pins = null, folderId = null, grant = null, sharedSync = null;
+    let pins = null, folderId = null, grant = null, sharedSync = null, activeRoute = null;
     if (modes.slice(0,5).some(([key]) => on(key)) || syncMode === "owner-sync") {
         if (env.FMR_WORKSPACE_LEGACY_RESOURCE_ISOLATION !== "confirmed") throw Error("Single-workspace resource isolation must be verified.");
         folderId = env.FMR_WORKSPACE_DRIVE_FOLDER_ID;
@@ -205,9 +238,13 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
         const common = { fetchImpl, folderId };
         const records = { corrections: pins.corrections, manualWork: pins.manualWork };
         const createStore = () => createFirestoreDriveSaveStore({ environment: "candidate", workspaceId, request });
+        const routeProtectedCheck=routeTest?createActiveRouteDeletionGuard({
+            workspaceId,subject:routeTest.subject,folderId,fileId:routeTest.fileId,
+            sharedFileId:routeTest.sharedFileId,existingFileIds:Object.values(pins),fetchImpl}):null;
         const syncGuard = syncMode === "owner-sync"
             ? createSharedLibraryGuard({workspaceId,subject:env.FMR_WORKSPACE_SHARED_SYNC_OWNER_SUBJECT,
-                folderId,fileId:env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID,existingFileIds:pins,fetchImpl,reservations:createStore()})
+                folderId,fileId:env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID,existingFileIds:pins,fetchImpl,reservations:createStore(),
+                activeRouteProtectedCheck:routeProtectedCheck})
             : null;
         if (syncGuard && (!on("FMR_AUTH_PERMANENT_READS") || !on("FMR_AUTH_PERMANENT_WRITES")))
             throw Error("Shared sync requires exclusive governed library reads and writes.");
@@ -241,11 +278,15 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
                 folderId, fileId: env.FMR_WORKSPACE_SHARED_SYNC_FILE_ID, existingFileIds: pins,
                 key: env.FMR_WORKSPACE_SHARED_SYNC_KEY, workspaceStore, grant, fetchImpl, request, clock,
                 store:syncGuard.store,protectedCheck:syncGuard.protectedCheck,workbookEnabled:on("FMR_AUTH_WORKBOOK_INBOX") });
+            if(routeTest)activeRoute=createActiveRouteHttpService({
+                workspaceId,subject:routeTest.subject,folderId,fileId:routeTest.fileId,
+                sharedFileId:routeTest.sharedFileId,existingFileIds:pins,key:env.FMR_WORKSPACE_SHARED_SYNC_KEY,
+                workspaceStore,grant,fetchImpl,store:syncGuard.store,clock,exclusiveWriter:true});
         }
     }
     if (!Object.keys(operations).length && !sharedSync) throw Error("At least one explicitly configured business operation required.");
     if (["owner-online","owner-offline"].includes(env.FMR_WORKSPACE_ROUTING_UI) && env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED === "confirmed")
         operations.appEntry = () => ({ authorized: true });
-    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, folderId, grant, offlineSigner, sharedSync });
+    return createWorkspaceBusiness({ workspaceId, workspaceStore, operations, pins, folderId, grant, offlineSigner, sharedSync, activeRoute, routeTest, clock });
 }
 module.exports = { businessSpec, BusinessError, createWorkspaceBusiness, createConfiguredWorkspaceBusiness };

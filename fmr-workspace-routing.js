@@ -69,24 +69,27 @@
             return e?.code === "IDENTITY_REQUIRED" ? "REGISTERED_SIGN_IN_REQUIRED" : diagnosticCode(e?.code);
         }
     }
-    function createBridge({ controller, online, leaseStore = null, managed = false, onUnavailable = () => {}, clock = Date.now } = {}) {
+    function createBridge({ controller, online, leaseStore = null, managed = false, routeTest=false, onUnavailable = () => {}, clock = Date.now } = {}) {
         let active = true, blocked = false, verified = false, expiresAt = 0, offlineExpiresAt = 0,
             renewAt = 0, queue = Promise.resolve(), checking = null, offlineLeaseUnavailable = false;
-        let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null;
+        let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null, testUntil=null;
         const sameScope = (a,b) => a && b && ["environment","workspaceId","subject","deviceId"].every(k=>a[k]===b[k]);
         const validScope = s => s && Object.keys(s).length===4 && s.environment==="candidate" &&
             ["workspaceId","subject","deviceId"].every(k=>typeof s[k]==="string"&&s[k].length>0);
         const listeners = new Set();
-        const isConnected = () => active && verified && online() && clock() < expiresAt;
+        const validTest=(until,scope)=>Number.isSafeInteger(until)&&until>clock()&&
+            validScope(scope)&&scope.workspaceId==="frn-284-isolated-acceptance";
+        const testValid=()=>!routeTest||validTest(testUntil,syncScope);
+        const isConnected = () => active && verified && online() && clock() < expiresAt && testValid();
         function publish() { for (const fn of listeners) { try { fn(isConnected()); } catch {} } }
         function suspend(code = "SESSION_REQUIRED") {
             if (!active || blocked) return false;
-            blocked = true; verified = false; offlineExpiresAt = 0; syncScope = null;
+            blocked = true; verified = false; offlineExpiresAt = 0; syncScope = null; testUntil=null;
             try { leaseStore?.clear(); } catch {}
             publish(); onUnavailable(diagnosticCode(code));
             return true;
         }
-        const canUseLocal = () => active && !blocked && (isConnected() || !online() && clock() < offlineExpiresAt);
+        const canUseLocal = () => active && !blocked && testValid() && (isConnected() || !online() && clock() < offlineExpiresAt);
         async function offline() {
             verified = false; publish();
             if (!active || blocked) return false;
@@ -97,8 +100,14 @@
             try { offlineExpiresAt = await leaseStore.read() ?? 0; } catch { offlineExpiresAt = 0; }
             if (!active || blocked) return false;
             if (online()) return verify();
-            if (!canUseLocal()) { suspend("OFFLINE_VERIFICATION_REQUIRED"); return false; }
             const leaseScope = leaseStore?.scope?.();
+            const leaseUntil=leaseStore?.activeRouteTestUntil?.()??null;
+            if(routeTest?(!managed&&!onlineVerifiedOnce||!validTest(leaseUntil,leaseScope)||
+                testUntil!==null&&testUntil!==leaseUntil):leaseUntil!==null){
+                suspend("APP_SCOPE_CHANGED");return false;
+            }
+            if(routeTest){testUntil=leaseUntil;if(!syncScope)syncScope=Object.freeze({...leaseScope});}
+            if (!canUseLocal()) { suspend("OFFLINE_VERIFICATION_REQUIRED"); return false; }
             if (syncScope && !sameScope(syncScope,leaseScope)) { suspend("APP_SCOPE_CHANGED"); return false; }
             if (!onlineVerifiedOnce) {
                 if (managed&&!validScope(leaseScope)) { suspend("APP_SCOPE_CHANGED"); return false; }
@@ -128,9 +137,14 @@
                     return false;
                 }
                 if (!Number.isSafeInteger(status.expiresAt) || status.expiresAt <= clock()) { suspend("SESSION_REQUIRED"); return false; }
-                const entry = await controller.businessOperation("appEntry");
+                const entry = await controller.businessOperation(routeTest?"isolatedRouteTestEntry":"appEntry");
                 if (entry.authorized !== true || !active || blocked) { suspend("APP_ENTRY_DENIED"); return false; }
                 const nextScope=entry.sharedSyncScope??null;
+                const nextUntil=entry.activeRouteTestUntil??null;
+                if(routeTest?(!validTest(nextUntil,nextScope)||testUntil!==null&&testUntil!==nextUntil):nextUntil!==null){
+                    suspend("APP_SCOPE_CHANGED");return false;
+                }
+                testUntil=nextUntil;
                 if ((nextScope!==null&&!validScope(nextScope)) || (onlineVerifiedOnce&&((syncScope===null)!==(nextScope===null)||syncScope&&!sameScope(syncScope,nextScope)))) {
                     suspend("APP_SCOPE_CHANGED"); return false;
                 }
@@ -141,6 +155,7 @@
                         if (!Number.isSafeInteger(offlineExpiresAt) || offlineExpiresAt <= clock())
                             throw Object.assign(Error("Offline lease expired."),{code:"OFFLINE_LEASE_EXPIRED"});
                         if(syncScope&&!sameScope(syncScope,leaseStore.scope?.()))throw Object.assign(Error("Offline scope mismatch."),{code:"OFFLINE_SCOPE_MISMATCH"});
+                        if((leaseStore.activeRouteTestUntil?.()??null)!==testUntil)throw Object.assign(Error("Offline test scope mismatch."),{code:"OFFLINE_SCOPE_MISMATCH"});
                         offlineLeaseUnavailable = false;
                         offlineDiagnostic = null;
                     } catch (error) {
@@ -153,6 +168,7 @@
                         try { leaseStore.clear(); } catch { suspend("OFFLINE_STORAGE_UNAVAILABLE"); return false; }
                     }
                 }
+                if(routeTest&&(!leaseStore||offlineLeaseUnavailable)){suspend("OFFLINE_VERIFICATION_REQUIRED");return false;}
                 if (!active || blocked) { try { leaseStore?.clear(); } catch {} return false; }
                 if (!online()) return offline();
                 const time = clock();
@@ -215,10 +231,12 @@
             verify: () => check(true), offline: () => check(true), maintain: () => check(), canUseLocal,
             offlineLeaseUnavailable: () => offlineLeaseUnavailable,
             offlineLeaseDiagnostic: () => offlineDiagnostic,
-            sharedScope: () => canUseLocal() ? (isConnected()?syncScope:leaseStore?.scope?.()??null) : null, suspend, dispose });
+            sharedScope: () => canUseLocal() ? (isConnected()?syncScope:leaseStore?.scope?.()??null) : null,
+            activeRouteTestEnabled:()=>routeTest&&canUseLocal()&&testValid(), suspend, dispose });
     }
     async function prepare(root, onUnavailable) {
         const publicKey = root.document.querySelector('meta[name="fmr-offline-public-key"]')?.content;
+        const routeTest=root.document.querySelector('meta[name="fmr-isolated-route-test"]')?.content==="frn-284-isolated-acceptance";
         const worker = root.navigator.serviceWorker?.controller;
         const workerUrl = origin + "/fmr-workspace-offline-worker.js";
         const unavailable = code => { onUnavailable(diagnosticCode(code)); return false; };
@@ -237,10 +255,10 @@
                 navigate: url => root.location.assign(url),
                 passkeys: api.createNativePasskeys({ credentials: root.navigator.credentials,
                     PublicKeyCredential: root.PublicKeyCredential, hostname: root.location.hostname }) });
-            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, managed:root.localStorage.getItem("fmr_shared_sync_managed_v1")!==null, onUnavailable });
+            bridge = createBridge({ controller, online: () => root.navigator.onLine !== false, leaseStore, managed:root.localStorage.getItem("fmr_shared_sync_managed_v1")!==null, routeTest, onUnavailable });
             if (!await bridge.verify()) { bridge.dispose(); return false; }
             root.FMRRouteConnection = Object.freeze({ request: bridge.request, isConnected: bridge.isConnected, subscribe: bridge.subscribe,
-                canUseLocal: bridge.canUseLocal, sharedScope: bridge.sharedScope, suspend: bridge.suspend });
+                canUseLocal: bridge.canUseLocal, sharedScope: bridge.sharedScope, activeRouteTestEnabled:bridge.activeRouteTestEnabled, suspend: bridge.suspend });
             root.FMRPermanentRecords = adapters.createPermanentRecords({ request: bridge.request, crypto: root.crypto });
             root.FMRWorkbookHandoff = adapters.createWorkbookHandoff({ request: bridge.request });
             root.FMRRollingBackupConnection = adapters.createRollingBackupConnection({ request: bridge.request, crypto: root.crypto });

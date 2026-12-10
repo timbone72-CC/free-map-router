@@ -37,9 +37,10 @@ function respond(response, status, value, type = "application/json; charset=utf-
     response.writeHead(status, { ...headers, "content-type": type, "content-length": body.length });
     response.end(head ? undefined : body);
 }
-function createWorkspaceApplication({ auth, environment = "candidate", routing = false, offlinePublicKey = null, readAsset = file => readFile(path.join(__dirname, file)) } = {}) {
+function createWorkspaceApplication({ auth, environment = "candidate", routing = false, offlinePublicKey = null, routeTest = false, readAsset = file => readFile(path.join(__dirname, file)) } = {}) {
     if (environment !== "candidate" || typeof auth !== "function" || typeof readAsset !== "function")
         throw Error("Candidate workspace application configuration required.");
+    if(routeTest&&(!routing||!offlinePublicKey))throw Error("Isolated route test requires offline workspace routing.");
     const host = new URL(ORIGINS[environment]).host;
     return async function handle(request, response) {
         if (request.headers.host !== host) return respond(response, 403, { ok: false, code: "ORIGIN_NOT_ALLOWED" });
@@ -47,7 +48,7 @@ function createWorkspaceApplication({ auth, environment = "candidate", routing =
         if (typeof target !== "string" || target.length > 16384)
             return respond(response, 400, { ok: false, code: "INVALID_REQUEST" });
         if (target.startsWith("/workspace-auth/")) return auth(request, response);
-        if (routing && await serveWorkspaceRoutingAsset(request, response, ORIGINS[environment], offlinePublicKey)) return;
+        if (routing && await serveWorkspaceRoutingAsset(request, response, ORIGINS[environment], offlinePublicKey, routeTest)) return;
         // The existing Update App command navigates to a network-only
         // numeric query after unregistering the old worker. Preserve that
         // path on the account root without accepting arbitrary selectors.
@@ -118,6 +119,6 @@ function createConfiguredWorkspaceApplication(env = process.env, { request, cred
     if (!["disabled", "owner-online", "owner-offline"].includes(routing) || (routing !== "disabled" &&
         (!business || env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED !== "confirmed")))
         throw Error("Owner routing UI requires configured business operations and verified local owner data.");
-    return createWorkspaceApplication({ environment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null });
+    return createWorkspaceApplication({ environment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null, routeTest:business?.routeTest===true });
 }
 module.exports = { createConfiguredWorkspaceApplication, createWorkspaceApplication, configuredWorkspaceSettings };

@@ -64,12 +64,12 @@ test("owner routing mode serves existing app without legacy connection or offlin
     assert.equal(route.status, 200);
     assert.match(route.body, /<main hidden inert/);
     assert.match(route.body, /id="settingsForm"/);
-    assert.match(route.body, /fmr-workspace-routing\.js\?v=1\.3\.2/);
+    assert.match(route.body, /fmr-workspace-routing\.js\?v=1\.3\.3/);
     assert.match(route.body, /id="fmrWorkspaceAccountPanel"/);
     assert.doesNotMatch(route.body, /id="fmrConnectionPanel"|accounts\.google\.com\/gsi/);
     assert.equal((await send(app, "/index.html")).status, 404);
     assert.equal((await send(app, "/fmr-offline-worker.js")).status, 404);
-    assert.equal((await send(app, "/fmr-workspace-routing.js?v=1.3.2")).status, 200);
+    assert.equal((await send(app, "/fmr-workspace-routing.js?v=1.3.3")).status, 200);
     assert.equal((await send(app, "/fmr-workspace-store.js")).status, 404);
     assert.equal((await send(createWorkspaceApplication({ auth: async () => {} }), "/app")).status, 404);
 });
@@ -84,7 +84,7 @@ test("offline routing shell manifest matches all served assets and excludes acco
     assert.equal(worker.headers["service-worker-allowed"], "/app");
     const manifest = JSON.parse(worker.body.match(/const FMR_OFFLINE_MANIFEST = ([^\n]+);/)[1]);
     assert.equal(manifest.entryPath, "/app");
-    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v=1.1.2"));
+    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v=1.1.3"));
     assert.ok(!manifest.entries.some(e => e.path === "/" || e.path.startsWith("/workspace-auth/")));
     // send helper decodes to UTF-8, so use only text assets here (all entries
     // are text, including SVG and manifest).

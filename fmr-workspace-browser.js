@@ -238,7 +238,7 @@
                     readSharedSync: ["shared-sync", "GET"], saveSharedSync: ["shared-sync", "POST"],
                     readActiveRoute: ["active-route", "GET"], prepareActiveRoute: ["active-route/intent", "POST"],
                     saveActiveRoute: ["active-route", "POST"], retireActiveRoute: ["active-route/retire", "POST"],
-                    appEntry: ["app-entry", "GET"], optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
+                    appEntry: ["app-entry", "GET"], isolatedRouteTestEntry:["app-entry/isolated-route-test","GET"], optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
                     readCorrections: ["address-corrections", "GET"], saveCorrections: ["address-corrections", "POST"],
                     readManualWork: ["manual-work", "GET"], saveManualWork: ["manual-work", "POST"],
                     routeOrder: ["route-order", "POST"], gigHandoff: ["gig-handoff", "POST"],
