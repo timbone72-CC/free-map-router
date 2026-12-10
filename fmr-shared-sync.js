@@ -227,7 +227,13 @@ function applyOperation(record, op, context) {
             touch("private:"+c.field);
             if(c.field==="home"){
                 const old = next.ownerPrivate.home;
-                if (old.value && c.value) protectedPin(old.value.pin, c.value.pin);
+                // A manual pin protects its physical Home, not a different
+                // explicitly saved Home. Keep geocoded provenance and require
+                // disjoint normalized identities (including aliases).
+                const differentLocatedHome = old.value && c.value &&
+                    c.value.pin.pinStatus === "geocoded" &&
+                    !keysFor(old.value.identity).some(k => keysFor(c.value.identity).includes(k));
+                if (old.value && c.value && !differentLocatedHome) protectedPin(old.value.pin, c.value.pin);
                 next.ownerPrivate.home = version(old, c.baseFieldRevision, c.value);
             }else{
                 // Missing value is uninitialized, not the browser default.
