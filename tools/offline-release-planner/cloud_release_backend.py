@@ -94,7 +94,8 @@ class CloudBackend:
         snap = first['snapshot']
         require(check_service(first['version']) == (s['production'], s['previous']) and
                 s['candidate'] not in snap['revisions'], 'Not the approved initial routing')
-        require(first['templateRevision'] == s['previous'], 'Unexpected initial template revision')
+        expected_template = s.get('restoration', {}).get('template', s['previous'])
+        require(first['templateRevision'] == expected_template, 'Unexpected initial template revision')
         old = snap['revisions'][s['previous']]
         require(old['ready'] and old.get('health') == {'revision': s['previous'], 'ok': True},
                 'Previous candidate not healthy')
@@ -120,7 +121,14 @@ class CloudBackend:
         cfg = normalized_service(service)
         require(config_hash(cfg) == self.hash, 'Configuration drift')
         template = service['spec']['template']['metadata']['name']
-        require(template in (s['previous'], s['candidate']), 'Unexpected template revision')
+        restoration = s.get('restoration')
+        permitted = (s['previous'], s['candidate'])
+        if restoration is not None:
+            from isolated_cloud import RESTORE
+            require(restoration['template'] == RESTORE and RESTORE not in permitted and RESTORE != production,
+                    'Unexpected restored template identity')
+            permitted += (RESTORE,)
+        require(template in permitted, 'Unexpected template revision')
         rows = self.read(['run', 'revisions', 'list', '--service='+SERVICE, '--region='+REGION])
         available = {x['metadata']['name'] for x in rows}
         names = {production, s['previous'], template, active}
@@ -140,6 +148,9 @@ class CloudBackend:
                 require(revisions[name]['configuration'] == self.baseline, 'Candidate revision configuration drift')
         require(revisions[template]['configuration'] == revisions[s['previous']]['configuration'],
                 'Template and previous revision differ')
+        if restoration is not None and template == restoration['template']:
+            from isolated_cloud import validate_restoration
+            validate_restoration(restoration, raw, cfg, revisions, production, active, s['previous'])
         # A prior exact-revision health sample remains historical when untagged.
         # Refresh it whenever that revision becomes active again.
         key = (raw['etag'], active)

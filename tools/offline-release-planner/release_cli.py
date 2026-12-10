@@ -121,6 +121,9 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
     identity = fresh_identity(args.pr, args.build_id, read, gh)
     scope, bundle = scope_and_bundle(args, identity, read)
     fingerprint = approved_hash()
+    if getattr(args, 'restoration_receipt', None):
+        from isolated_cloud import load_restoration
+        scope['restoration'] = load_restoration(args.restoration_receipt,scope['production'],scope['previous'],fingerprint)
     def authorize(requested):
         require(requested == scope, 'Unexpected approval scope')
         current = fresh_identity(args.pr, args.build_id, read, gh)
@@ -147,6 +150,7 @@ def main():
     parser.add_argument('--pr', required=True, type=int)
     for field in ('build-id', 'production', 'previous', 'account'):
         parser.add_argument('--'+field, required=True)
+    parser.add_argument('--restoration-receipt', help='Explicit reviewed isolated restoration completion receipt')
     parser.add_argument('--execute', action='store_true', help='Separately authorized candidate release; interactive confirmation required')
     args = parser.parse_args()
     try:
