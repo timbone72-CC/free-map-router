@@ -404,9 +404,11 @@
                     }
                     if(review.resolvable){
                         const button=doc.createElement("button");button.type="button";button.className="btn btnSmall";
-                        button.textContent=review.staleDeletion?"Resolve rejected deletion":"Use shared values";
+                        button.textContent=review.homePinResolution?"Use shared Home pin":review.staleDeletion?"Resolve rejected deletion":"Use shared values";
                         button.addEventListener("click",async()=>{
-                            if(!root.confirm(review.staleDeletion
+                            if(!root.confirm(review.homePinResolution
+                                ?"Keep the protected shared Home pin? Only the rejected Home change will be replaced after its exact outcome is verified. Other pending address saves are kept and retried."
+                                :review.staleDeletion
                                 ?"Resolve this stale deletion? A confirmed earlier deletion will be kept; a definitively rejected deletion will be canceled. You can select remaining addresses again."
                                 :"Use the shared values shown above? Your conflicting local edit will be replaced only after the server verifies that its original request was rejected. To keep your edit, note its value and enter it again after the shared version is applied."))return;
                             button.disabled=true;

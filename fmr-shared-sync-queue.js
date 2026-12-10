@@ -67,6 +67,17 @@
             Array.isArray(w.orderIds)&&w.orderIds.length>0&&w.orderIds.length<=1000&&
             w.orderIds.every(x=>typeof x==="string"&&x.length>0&&x.length<=256&&x===x.trim())&&new Set(w.orderIds).size===w.orderIds.length;
     }
+    // A reviewed protected Home downgrade is disjoint from ordinary
+    // address saves. Keep the complete tail in its original order.
+    function homePinReview(entries,review) {
+        const head=entries[0],changes=head?.envelope?.operation?.changes,
+            c=changes?.[0],shared=review?.record?.ownerPrivate?.home?.value;
+        return Boolean(changes?.length===1&&c.kind==="private"&&c.field==="home"&&
+            c.value&&c.value.pin.pinStatus!=="manual"&&shared?.pin?.pinStatus==="manual"&&
+            head.intentApplied&&!head.receipt&&
+            entries.slice(1).every(e=>!e.receipt&&!e.resolution&&!e.independentWorkbook&&
+                e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")));
+    }
     function validateEnvelope(e) {
         const o = e?.operation, p = e?.proof;
         if (!exact(e,["operation","proof"]) || !exact(o,["schemaVersion","epoch","operationId","baseRevision","changes"]) ||
@@ -169,7 +180,8 @@
                 if(e.independentWorkbook&&(!independentEligible(e.envelope)||
                     Object.hasOwn(e,"resolution")))throw fail("SYNC_STORAGE_INVALID");
                 if(Object.hasOwn(e,"resolution")&&(!e.resolution||!e.intentApplied||e.receipt!==null||
-                    q.entries.length!==1||!applyResolution))throw fail("SYNC_STORAGE_INVALID");
+                    (q.entries.length!==1&&(e!==q.entries[0]||!homePinReview(q.entries,e.resolution)))||
+                    !applyResolution))throw fail("SYNC_STORAGE_INVALID");
                 const id=e.envelope.operation.operationId;
                 if(seen.has(id) || await digest(crypto,e.envelope.operation)!==e.digest ||
                     (e.receipt!==null && !validReceipt(e.receipt,e))) throw fail("SYNC_STORAGE_INVALID");
@@ -203,7 +215,7 @@
                     await ensureIntent(q,existing);
                     return q.entries.length;
                 }
-                if(q.entries.some(e=>e.independentWorkbook)||
+                if(q.entries.some(e=>e.independentWorkbook||e.resolution)||
                     independentWorkbook&&(q.entries.length!==1||!q.entries[0].intentApplied||
                         q.entries[0].receipt||q.entries[0].resolution||
                         !q.entries[0].envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")))
@@ -329,7 +341,8 @@
                     return !row||row.generation!==c.generation||
                         Math.max(...["identity","pin","label","source","notes"].map(f=>row[f]?.revision??-1))!==c.baseRecordRevision;
                 });
-                if(!isConnected()||q.entries.length!==1||!e.intentApplied||e.receipt||e.resolution||
+                const protectedHome=homePinReview(q.entries,review);
+                if(!isConnected()||(!protectedHome&&q.entries.length!==1)||!e.intentApplied||e.receipt||e.resolution||
                     e.envelope.operation.operationId!==operationId||
                     !(staleDeletion||e.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")))
                     throw fail("SYNC_PENDING_REVIEW");
@@ -341,7 +354,8 @@
                 try{result=await request("sharedSync",clone(e.envelope));}
                 catch(error){
                     if(error?.statusCode!==409||
-                        !(error.code==="FIELD_CONFLICT"||(staleDeletion&&error.code==="STALE_GENERATION")))throw error;
+                        !(error.code==="FIELD_CONFLICT"||(staleDeletion&&error.code==="STALE_GENERATION")||
+                            (protectedHome&&error.code==="MANUAL_PIN_PROTECTED")))throw error;
                     if(await verifyReview(clone(review))!==true)throw fail("SYNC_REVIEW_CHANGED");
                     local();
                     e.resolution=clone(review);
@@ -394,5 +408,5 @@
             pageMenu?.removeEventListener("change",visible);
         };
     }
-    return Object.freeze({createIndexedDBStore,createQueue,attachLifecycle});
+    return Object.freeze({createIndexedDBStore,createQueue,attachLifecycle,homePinReview});
 });

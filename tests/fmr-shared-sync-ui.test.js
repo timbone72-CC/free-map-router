@@ -59,7 +59,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.9-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.10":"?v=1.0.16");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.10-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.11":"?v=1.0.17");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
@@ -129,6 +129,20 @@ test("route pause identifies affected addresses and offers confirmed local clear
     }
 });
 
+test("protected Home pin review identifies the exact head and requires confirmation",async()=>{
+    const f=fixture({initial:true}),accepted=[];
+    f.controller.reviewPending=async()=>({resolvable:true,homePinResolution:true,entries:[
+        {operationId:"home",changes:[{kind:"private",fields:[{field:"home",local:"old",shared:"protected"}]}]},
+        {operationId:"address",changes:[{kind:"create",address:"2 Example St"}]}]});
+    f.controller.acceptSharedReview=async id=>accepted.push(id);
+    await ui.mount(f.root,f);
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    const button=f.nodes.get("fmrSharedSyncDetails").children.find(e=>e.textContent==="Use shared Home pin");
+    assert.ok(button);
+    f.root.confirm=()=>false;await button.events.click();assert.deepEqual(accepted,[]);
+    f.root.confirm=msg=>{assert.match(msg,/Other pending address saves are kept and retried/);return true;};
+    await button.events.click();assert.deepEqual(accepted,["home"]);
+});
 test("workbook preflight returns actual synchronization status and post-import retry waits for a fresh pass",async()=>{
     const f=fixture({initial:true});
     let release,passes=0;

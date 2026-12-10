@@ -331,6 +331,31 @@
             checkMappedGenerations(state,snapshot);
             const current=byId(local.readStops()),home=local.readHome(),preference=local.readPreference();
             const applied=clone(state.applied);
+            // Restore only the protected Home after the exact queued request
+            // was definitively rejected. Later address intents and their
+            // local rows stay untouched. The durable reviewed snapshot
+            // allows retry after a crash before the baseline commit.
+            const change=envelope.operation.changes[0],shared=snapshot.record.ownerPrivate.home.value;
+            if(envelope.operation.changes.length===1&&change.kind==="private"&&change.field==="home"&&
+                change.value&&change.value.pin.pinStatus!=="manual"&&shared?.pin?.pinStatus==="manual"){
+                requireOk(state.journal===null&&isConnected(),"SYNC_PENDING_REVIEW");
+                requireOk(equal(homeValue(home),change.value)||equal(homeValue(home),shared),"SYNC_LOCAL_CONFLICT");
+                validateMappings(state.mapping,snapshot,true);
+                checkDeletedMappings(state.mapping,snapshot,applied);
+                const target=contract.normalizeHome({...shared.identity,...shared.pin});
+                const projection={changedLocalIds:[],homeChanged:true,preferenceChanged:false,verifiedHomeChange:true};
+                if(!equal(home,target)){
+                    authorized();
+                    requireOk(local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
+                    requireOk(local.writeHome(target)===true,"SYNC_LOCAL_APPLY_REQUIRED");
+                }
+                requireOk(equal(local.readHome(),target)&&equal(byId(local.readStops()),current)&&
+                    local.readPreference()===preference,"SYNC_LOCAL_APPLY_REQUIRED");
+                applied.home=target;
+                await persist({...state,snapshot,applied});
+                if(typeof local.onProjection==="function")local.onProjection(projection);
+                return true;
+            }
             // If a previous attempt already completed local projection but
             // crashed before queue removal, recognize the exact committed result.
             if(equal(state.snapshot,snapshot)&&Object.keys(state.mapping).length===Object.keys(snapshot.record.stops).length&&
@@ -385,7 +410,8 @@
         async function acceptSharedReview(operationId){
             return serial(async()=>{
                 requireOk(lastReview?.operationId===operationId,"SYNC_REVIEW_CHANGED");
-                const reviewed=lastReview.snapshot;lastReview=null;
+                const reviewed=lastReview.snapshot,entries=lastReview.entries;lastReview=null;
+                if(entries)requireOk(equal(await queue.inspect(),entries),"SYNC_REVIEW_CHANGED");
                 return queue.resolveRejected(operationId,reviewed,async snapshot=>{
                     const fresh=validateSnapshot(await request("sharedSync"),scope);
                     return equal(snapshot,fresh);
@@ -1391,10 +1417,12 @@
                         return !row||row.generation!==c.generation||
                             Math.max(...FIELDS.map(f=>row[f].revision))!==c.baseRecordRevision;
                     }));
-                const resolvable=Boolean(only&&only.intentApplied&&!only.receipt&&!only.resolution&&
+                const homePinResolution=Boolean(!entries[0]?.resolution&&queueApi.homePinReview(entries,snapshot));
+                const resolvable=homePinResolution||Boolean(only&&only.intentApplied&&!only.receipt&&!only.resolution&&
                     (staleDeletion||only.envelope.operation.changes.every(c=>c.kind==="edit"||c.kind==="private")));
-                lastReview=resolvable?{operationId:only.envelope.operation.operationId,snapshot}:null;
-                return {resolvable,staleDeletion,entries:entries.map(e=>({operationId:e.envelope.operation.operationId,
+                lastReview=resolvable?{operationId:entries[0].envelope.operation.operationId,snapshot,
+                    ...(homePinResolution?{entries}:{})}:null;
+                return {resolvable,staleDeletion,...(homePinResolution?{homePinResolution:true}:{}),entries:entries.map(e=>({operationId:e.envelope.operation.operationId,
                     confirmed:e.receipt!==null,resolving:Boolean(e.resolution),changes:e.envelope.operation.changes.map(c=>{
                         const remote=snapshot.record.stops[c.id];
                         if(c.kind==="edit")return {kind:c.kind,address:remote?.identity.value.address??"Removed address",

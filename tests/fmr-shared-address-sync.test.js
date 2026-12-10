@@ -485,6 +485,75 @@ test("reviewed field conflict uses shared values only after definitive rejection
     assert.equal(f.calls.length,2);
     assert.deepEqual(f.calls[0],f.calls[1]);
 });
+async function protectedHomeFixture({initialManual=true}={}){
+    const f=fixture(),a=stop("local-a","1 Example St"),sid=f.seed(a);
+    const home=contract.normalizeHome({address:"10 Example St",latitude:35,longitude:-99,pinStatus:initialManual?"manual":"geocoded"});
+    const homeChange=(h,baseFieldRevision)=>({kind:"private",field:"home",baseFieldRevision,
+        value:{identity:{address:h.address,addressAliases:h.addressAliases},
+            pin:{latitude:h.latitude,longitude:h.longitude,placeId:h.placeId,pinStatus:h.pinStatus}}});
+    f.remote([homeChange(home,0)]);f.local.writeHome(home);
+    const c=f.controller();await c.initialize(f.snapshot(),{[a.id]:sid});
+    f.online(false);
+    const weak=contract.normalizeHome({...home,latitude:35.001,pinStatus:"geocoded"});
+    await c.saveHome(weak,home);
+    const added=stop("local-b","2 Example St");
+    await c.saveStop(added,null);
+    const pending=await c.inspect();
+    f.online(true);
+    return {f,c,a,home,weak,added,pending,homeChange};
+}
+test("protected Home recovery keeps the following address intent and recovers after a baseline write interruption",async()=>{
+    const {f,c,home,weak,added,pending}=await protectedHomeFixture();
+    assert.equal((await c.resume()).code,"MANUAL_PIN_PROTECTED");
+    const review=await c.reviewPending();
+    assert.equal(review.homePinResolution,true);
+    assert.equal(review.resolvable,true);
+    assert.deepEqual(await c.acceptSharedReview(review.entries[0].operationId),{rejected:true});
+    const resolved=await c.inspect();
+    assert.ok(resolved[0].resolution);
+    assert.deepEqual(resolved[1],pending[1]);
+    f.protect(true);
+    assert.equal((await c.resume()).paused,true);
+    assert.deepEqual(f.local.readHome(),weak);
+    assert.deepEqual((await c.inspect())[1],pending[1]);
+    f.protect(false);f.failCommit(true);
+    assert.equal((await c.resume()).paused,true);
+    assert.deepEqual(f.local.readHome(),home);
+    assert.deepEqual((await c.inspect())[1],pending[1]);
+    f.failCommit(false);
+    assert.equal((await f.controller().resume()).pending,0);
+    assert.deepEqual(f.local.readHome(),home);
+    assert.deepEqual(f.local.readStops().find(s=>s.id===added.id),added);
+    assert.equal(Object.keys(f.record().stops).length,2);
+    assert.equal(f.record().ownerPrivate.home.value.pin.pinStatus,"manual");
+    assert.deepEqual(f.calls,[pending[0].envelope,pending[0].envelope,pending[1].envelope]);
+    assert.deepEqual(await c.inspect(),[]);
+});
+test("protected Home review does not discard an already committed receipt when a manual pin is later saved",async()=>{
+    const {f,c,weak,added,pending,homeChange}=await protectedHomeFixture({initialManual:false});
+    f.lose(true);assert.equal((await c.resume()).paused,true);
+    const protectedHome=contract.normalizeHome({...weak,latitude:35.002,pinStatus:"manual"});
+    f.remote([homeChange(protectedHome,f.record().ownerPrivate.home.revision)]);
+    f.lose(false);
+    const review=await c.reviewPending();
+    assert.equal(review.homePinResolution,true);
+    assert.deepEqual(await c.acceptSharedReview(review.entries[0].operationId),{rejected:false});
+    assert.ok((await c.inspect())[0].receipt);
+    assert.deepEqual((await c.inspect())[1],pending[1]);
+    assert.equal((await c.resume()).pending,0);
+    assert.deepEqual(f.local.readHome(),protectedHome);
+    assert.deepEqual(f.local.readStops().find(s=>s.id===added.id),added);
+    assert.deepEqual(f.calls,[pending[0].envelope,pending[0].envelope,pending[1].envelope]);
+});
+test("protected Home review refuses changed shared data and keeps the queue intact",async()=>{
+    const {f,c,home,weak,pending,homeChange}=await protectedHomeFixture();
+    assert.equal((await c.resume()).code,"MANUAL_PIN_PROTECTED");
+    const review=await c.reviewPending();
+    f.remote([homeChange(contract.normalizeHome({...home,latitude:35.003}),f.record().ownerPrivate.home.revision)]);
+    await assert.rejects(c.acceptSharedReview(review.entries[0].operationId),{code:"SYNC_REVIEW_CHANGED"});
+    assert.deepEqual(await c.inspect(),pending);
+    assert.deepEqual(f.local.readHome(),weak);
+});
 test("review acceptance recovers a lost successful receipt instead of discarding the original save",async()=>{
     const f=fixture(),a=stop("local-a","1 Example St"),id=f.seed(a),c=f.controller();
     await c.initialize(f.snapshot(),{[a.id]:id});
