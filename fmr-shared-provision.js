@@ -82,32 +82,7 @@ function validateLibraryMigration(original,target,seed) {
     const merged=mergeManualWorkLibraries(original,target,new Date());
     check(isDeepStrictEqual(merged.properties,target.properties) && isDeepStrictEqual(merged.templates,target.templates),"LIBRARY_MERGE_CHANGED_TARGET");
 }
-async function run(args, env, deps = {}) {
-    check(Array.isArray(args) && args.length === 1 && ["provision","migrate-library"].includes(args[0]), "ADMIN_INVALID_COMMAND");
-    const c = config(env), { workspaceId, ownerSubject, folderId, fileIds } = c;
-    const migration=args[0]==="migrate-library";
-    const registeredFileId=migration?env.FMR_SHARED_FILE_ID:null;
-    if(migration)check(typeof registeredFileId==="string" && ID.test(registeredFileId) &&
-        registeredFileId!==folderId && registeredFileId!==WORKBOOK_FOLDER_ID && !Object.values(fileIds).includes(registeredFileId) &&
-        typeof env.FMR_SHARED_LIBRARY_TARGET_DIGEST==="string" && HASH.test(env.FMR_SHARED_LIBRARY_TARGET_DIGEST),"LIBRARY_MIGRATION_CONFIG_INVALID");
-    const raw = (deps.readSeed ?? readSeed)();
-    check(typeof raw === "string" && Buffer.byteLength(raw) <= LIMITS.recordBytes &&
-        hash(raw) === c.seedDigest, "SEED_DIGEST_MISMATCH");
-    const seed = validateRecord(JSON.parse(raw));
-    check(seed.workspaceId === workspaceId && seed.ownerPrivate.subject === ownerSubject &&
-        seed.revision === 1 && Object.keys(seed.stops).length > 0 &&
-        Object.keys(seed.receipts).length === 0 && Object.keys(seed.tombstones).length === 0 &&
-        seed.ownerPrivate.preferences.homeByEnabled?.revision === 1, "SEED_SCOPE_INVALID");
-    const store = deps.store ?? createFirestoreWorkspaceStore({ environment:"candidate",allowProvisioning:true });
-    const saves = deps.saves ?? createFirestoreDriveSaveStore({environment:"candidate",workspaceId});
-    const input = {workspaceId,ownerSubject,folderId,fileIds};
-    const inspect = () => migration ? store.inspectSharedSyncProvisioning(input,registeredFileId) : store.inspectSharedSyncProvisioning(input);
-    const before = await inspect();
-    const noPending = async () => {
-        for (const k of ["manualWork","corrections","sharedSync"])
-            check(!(await saves.read(k))?.pending, "PENDING_WRITE");
-    };
-    await noPending();
+async function authorizedDrive(env, ownerSubject, deps) {
     const email = String(env.FMR_ALLOWED_EMAIL ?? "").trim().toLowerCase();
     check(email.length > 0, "OWNER_EMAIL_REQUIRED");
     let grant = deps.grant;
@@ -140,6 +115,43 @@ async function run(args, env, deps = {}) {
         const text = new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks));
         return json ? JSON.parse(text) : text;
     };
+    return { email, checkGrant, call, accessToken, fetchImpl };
+}
+async function run(args, env, deps = {}) {
+    if (Array.isArray(args) && args.length === 1 && args[0] === "create-isolated") {
+        const isolated = require("./fmr-isolated-workspace-provision.js");
+        const c = isolated.config(env,deps.clock ?? Date.now);
+        const store = deps.store ?? createFirestoreWorkspaceStore({environment:"candidate",allowProvisioning:true});
+        // All private Drive access stays inside the existing authorized job.
+        const {email,checkGrant,call} = await authorizedDrive(env,c.ownerSubject,deps);
+        return isolated.provision(c,{store,email,checkGrant,call,ownerOnly,clock:deps.clock ?? Date.now});
+    }
+    check(Array.isArray(args) && args.length === 1 && ["provision","migrate-library"].includes(args[0]), "ADMIN_INVALID_COMMAND");
+    const c = config(env), { workspaceId, ownerSubject, folderId, fileIds } = c;
+    const migration=args[0]==="migrate-library";
+    const registeredFileId=migration?env.FMR_SHARED_FILE_ID:null;
+    if(migration)check(typeof registeredFileId==="string" && ID.test(registeredFileId) &&
+        registeredFileId!==folderId && registeredFileId!==WORKBOOK_FOLDER_ID && !Object.values(fileIds).includes(registeredFileId) &&
+        typeof env.FMR_SHARED_LIBRARY_TARGET_DIGEST==="string" && HASH.test(env.FMR_SHARED_LIBRARY_TARGET_DIGEST),"LIBRARY_MIGRATION_CONFIG_INVALID");
+    const raw = (deps.readSeed ?? readSeed)();
+    check(typeof raw === "string" && Buffer.byteLength(raw) <= LIMITS.recordBytes &&
+        hash(raw) === c.seedDigest, "SEED_DIGEST_MISMATCH");
+    const seed = validateRecord(JSON.parse(raw));
+    check(seed.workspaceId === workspaceId && seed.ownerPrivate.subject === ownerSubject &&
+        seed.revision === 1 && Object.keys(seed.stops).length > 0 &&
+        Object.keys(seed.receipts).length === 0 && Object.keys(seed.tombstones).length === 0 &&
+        seed.ownerPrivate.preferences.homeByEnabled?.revision === 1, "SEED_SCOPE_INVALID");
+    const store = deps.store ?? createFirestoreWorkspaceStore({ environment:"candidate",allowProvisioning:true });
+    const saves = deps.saves ?? createFirestoreDriveSaveStore({environment:"candidate",workspaceId});
+    const input = {workspaceId,ownerSubject,folderId,fileIds};
+    const inspect = () => migration ? store.inspectSharedSyncProvisioning(input,registeredFileId) : store.inspectSharedSyncProvisioning(input);
+    const before = await inspect();
+    const noPending = async () => {
+        for (const k of ["manualWork","corrections","sharedSync"])
+            check(!(await saves.read(k))?.pending, "PENDING_WRITE");
+    };
+    await noPending();
+    const { email, checkGrant, call, accessToken, fetchImpl } = await authorizedDrive(env,ownerSubject,deps);
     const fields = "id,name,mimeType,parents,shared,trashed,version,size,driveId,owners(emailAddress),permissions(type,role,emailAddress)";
     const meta = id => call(BASE+"/"+encodeURIComponent(id)+"?fields="+encodeURIComponent(fields));
     const folder = await meta(folderId);
