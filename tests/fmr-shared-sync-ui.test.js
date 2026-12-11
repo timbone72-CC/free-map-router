@@ -59,7 +59,7 @@ test("new synchronization modules are served and included in the actual offline 
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.11-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.12":"?v=1.0.18");
+        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.12-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.13":"?v=1.0.19");
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
@@ -340,4 +340,38 @@ test("rate-limited lifecycle stops the remaining read fanout and retries one ful
     assert.deepEqual(passes,[false,false]);
     assert.deepEqual(requests,["corrections","corrections","library"]);
     assert.match(f.nodes.get("fmrSharedSyncStatus").textContent,/synced/i);
+});
+
+test("foreground sync reconciles a confirmed address receipt before recovering an interrupted route-slot write",async()=>{
+    const f=fixture({initial:true}),order=[];
+    let gateClosed=true,receiptPending=true;
+    f.controller.reconcileConfirmedAddressReceipt=async()=>{
+        order.push("receipt");assert.equal(gateClosed,true);
+        receiptPending=false;return {pending:0,paused:false,applied:true};
+    };
+    f.controller.resume=async()=>{assert.equal(gateClosed,false);order.push("normal");return {pending:0,paused:false};};
+    f.root.FMRStartup={prepareActiveRoute:async()=>({
+        runtime:{},writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>gateClosed?{kind:"route-slot"}:null},
+        refresh:async()=>{assert.equal(receiptPending,false);order.push("route");gateClosed=false;return {status:"synced"};},
+        dispose(){}
+    })};
+    await ui.mount(f.root,f);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.paused,false);
+    assert.deepEqual(order,["receipt","route","normal","route"]);
+    assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
+});
+
+test("failed receipt reconciliation never crosses the route writer fence or starts full synchronization",async()=>{
+    const f=fixture({initial:true}),order=[];
+    f.controller.reconcileConfirmedAddressReceipt=async()=>({pending:1,paused:true,applied:false,code:"SHARED_RECORD_CHANGED"});
+    f.controller.resume=async()=>assert.fail("full sync must remain fenced");
+    f.root.FMRStartup={prepareActiveRoute:async()=>({
+        runtime:{},writerGate:{canWrite:()=>false,readBoundary:()=>({kind:"route-slot"})},
+        refresh:async()=>{order.push("route");},dispose(){}
+    })};
+    await ui.mount(f.root,f);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.code,"SHARED_RECORD_CHANGED");assert.equal(result.pending,1);
+    assert.deepEqual(order,[]);
 });

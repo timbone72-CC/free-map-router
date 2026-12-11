@@ -1440,6 +1440,17 @@
                     sharedCount:Object.keys(snapshot.record.stops).length};
             });
         }
+        // Reconcile only an existing receipt while route recovery is fenced.
+        // Never run recoverProjection/pull here or replace an address journal.
+        function reconcileConfirmedAddressReceipt(){
+            return serial(async()=>{
+                authorized();
+                const state=await baseline();
+                if(state.journal!==null)
+                    return {pending:(await queue.inspect()).length,paused:true,applied:false,code:"SYNC_ROUTE_REVIEW"};
+                return queue.reconcileConfirmedAddressReceipt();
+            });
+        }
         function resume({incomingOnly=false}={}){
             return serial(async()=>{
                 let result={pending:0,paused:false};
@@ -1467,7 +1478,7 @@
                 }
             });
         }
-        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,withVerifiedRouteMapping,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
+        return Object.freeze({initialize,onboarding,joinReviewed,saveStop,saveStops,saveHome,savePreference,deleteStop,deleteStops,wasDeleted,readdStop,readdWorkbookStop,verifyRestore,verifyRouteRestore,withVerifiedWorkbookReferences,withVerifiedWorkbookWrites,captureRouteIdentity,withVerifiedRouteMapping,reconcileConfirmedAddressReceipt,resume,reviewPending,acceptSharedReview,inspect:()=>queue.inspect(),dispose:()=>queue.dispose()});
     }
     return Object.freeze({createController});
 });

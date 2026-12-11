@@ -277,6 +277,31 @@
             }).finally(()=>{running=null;});
             return running;
         }
+        function reconcileConfirmedAddressReceipt(){
+            return locked(async()=>{
+                local();const q=await read(),e=q.entries[0];
+                if(!e||!e.intentApplied||!e.receipt||e.resolution||e.independentWorkbook||
+                    e.envelope.proof.workbook||!e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
+                    isConnected()!==true)
+                    return {pending:q.entries.length,paused:false,applied:false};
+                try{
+                    // read() validated the exact receipt and operation digest.
+                    // For ordinary address receipts the owner only commits the
+                    // address baseline, never a local route/stop projection.
+                    if(await applyReceipt(clone(e.envelope),clone(e.receipt))!==true)
+                        throw fail("SYNC_LOCAL_APPLY_REQUIRED");
+                    local();
+                    const remaining={...q,entries:q.entries.slice(1)};
+                    await persist(remaining);
+                    emit(remaining.entries.length?"pending":"idle",remaining.entries.length);
+                    return {pending:remaining.entries.length,paused:false,applied:true};
+                }catch(error){
+                    const code=error?.code||"SYNC_UNCONFIRMED";
+                    emit("paused",q.entries.length,code);
+                    return {pending:q.entries.length,paused:true,applied:false,code};
+                }
+            });
+        }
         async function resumeIndependent(operationId,verifyIndependent){
             if(typeof verifyIndependent!=="function")throw fail("SYNC_CONFIGURATION_INVALID");
             return locked(async()=>{
@@ -369,7 +394,7 @@
             });
         }
         const inspect=()=>locked(async()=>{local();return clone((await read()).entries);});
-        return Object.freeze({enqueue,resume,resumeIndependent,inspect,resolveRejected,dispose(){disposed=true;}});
+        return Object.freeze({enqueue,resume,reconcileConfirmedAddressReceipt,resumeIndependent,inspect,resolveRejected,dispose(){disposed=true;}});
     }
     // Reuse authorized startup, connection and foreground events, including
     // focus, page navigation and one bounded visible-document refresh timer.
