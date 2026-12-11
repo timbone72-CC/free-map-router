@@ -19,6 +19,16 @@ class PackageTests(unittest.TestCase):
             (p/'protected_approval.py').write_bytes((ROOT/'verifier-integration/legacy-protected-approval.py').read_bytes())
             run=subprocess.run([sys.executable,'-B','-c','import runpy; runpy.run_path("check-pr.py",run_name="package_import_test")'],cwd=p,capture_output=True,text=True)
             self.assertEqual(run.returncode,0,run.stderr)
+    def test_production_dynamic_acceptance(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=pathlib.Path(d)
+            for name in MODULES:
+                (p/name).write_bytes((ROOT/name).read_bytes())
+            (p/'publish-policy.py').write_bytes((ROOT/'verifier-integration/publisher-policy.py').read_bytes())
+            (p/'test-dynamic-approval.py').write_bytes((ROOT/'verifier-integration/test-dynamic-approval.py').read_bytes())
+            run=subprocess.run([sys.executable,'-B','test-dynamic-approval.py'],cwd=p,capture_output=True,text=True)
+            self.assertEqual(run.returncode,0,run.stderr)
+
     def test_publisher_imports_from_flat_image_directory(self):
         with tempfile.TemporaryDirectory() as d:
             p=pathlib.Path(d)
