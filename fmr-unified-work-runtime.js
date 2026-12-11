@@ -923,10 +923,8 @@
                 }
                 if(!proven)return false;
                 const ids=new Set(m.references.map(ref=>ref.localId));
-                let next=routes.startPendingRoute(before.history,ids,
-                    routes.normalizeRouteHistory(current.history).dayContext).history;
-                for(const gig of before.gigs)if(gig.routeIncluded)
-                    next=routes.setGigRouteMembership(next,gig,true,ids);
+                const next=routes.startPendingRoute(before.history,ids,
+                    routes.normalizeRouteHistory(current.history).dayContext,before.gigs).history;
                 const expected=routes.prepareRouteHistoryWrite({getItem:()=>b.before.history},next,ids);
                 const comparable=h=>{
                     const value=copy(h);
