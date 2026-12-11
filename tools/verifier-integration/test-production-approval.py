@@ -75,6 +75,25 @@ class ProductionApprovalTests(unittest.TestCase):
             return d[path]
         self.assertFalse(allowed(target(),report(),api))
 
+    def test_publisher_independently_accepts_exact_evidence(self):
+        policy_path=ROOT/'publish-policy.py'
+        if not policy_path.exists(): self.skipTest('publisher policy not in worker package')
+        spec=importlib.util.spec_from_file_location('publisher_policy_acceptance',policy_path)
+        policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+        import inspect
+        if 'approval_api' not in inspect.signature(policy.valid_report).parameters:
+            self.skipTest('worker package uses legacy policy; independent publisher tested separately')
+        states={name:{'state':'pass'} for name in policy.FEATURES}
+        r=report()
+        r.update({'result':'eligible-for-review','fresh':True,'up_to_date':True,'published':False,
+                  'report':{'base':B,'head':B,'pass':True,'issues':[],
+                  'base_observations':states,'head_observations':states,'unresolved':[],'restored':[]}})
+        d=fixture()
+        self.assertTrue(policy.valid_report(r,target(),lambda p:d[p]))
+        d[P+'/pulls/329/reviews?per_page=100']=[]
+        self.assertFalse(policy.valid_report(r,target(),lambda p:d[p]))
+        self.assertFalse(policy.valid_report(r,target()))
+
     def test_ordinary_unchanged(self):
         self.assertTrue(allowed(target(),{'protected_changes':[]},lambda p:1/0))
 
