@@ -19,6 +19,11 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(api('repos/timbone72-CC/free-map-router/pulls/329'),{'state':'open'})
     def test_missing_token(self):
         with self.assertRaises(ValueError):read_api('')
+    def test_public_read(self):
+        def opener(req,timeout):
+            self.assertIsNone(req.get_header('Authorization'))
+            return Response({'state':'open'})
+        self.assertEqual(read_api(opener=opener)('repos/timbone72-CC/free-map-router/pulls/329'),{'state':'open'})
     def test_other_repo_rejected(self):
         with self.assertRaises(ValueError):read_api('token')('repos/other/repo/pulls/1')
     def test_pagination_rejected(self):

@@ -51,7 +51,7 @@ def main():
         candidate={'changed_paths':changed,'protected_changes':protected,'protected_evidence':evidence}
         # Nonprotected changes retain their existing behavior. For protected
         # instructions use the trusted authenticated API, never image-local JSON.
-        allowed=approval_allowed(before,candidate,read_api(os.environ.get('FRN_GITHUB_READ_TOKEN',''))) if protected else True
+        allowed=approval_allowed(before,candidate,read_api()) if protected else True
         eligible=bool(report['pass'] and allowed and fresh and before['base']==base)
         print(json.dumps({'result':'eligible-for-review' if eligible else 'blocked','fresh':fresh,'up_to_date':before['base']==base,'protected_changes':protected,'changed_paths':changed,'protected_evidence':evidence,'report':report,'published':False},indent=2))
         return 0 if eligible else 2

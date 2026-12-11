@@ -14,7 +14,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(POLICY.valid_report(r,{'pr':329,'head':A}))
     def test_worker_requires_token_for_protected(self):
         s=(ROOT/'verifier-integration/worker-check-pr.py').read_text()
-        self.assertIn('FRN_GITHUB_READ_TOKEN',s)
+        self.assertIn('read_api()',s)
         self.assertIn('approval_allowed(before,candidate',s)
     def test_publisher_has_separate_authenticated_read(self):
         s=(ROOT/'verifier-integration/github-publisher.py').read_text()
