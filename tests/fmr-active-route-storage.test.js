@@ -3009,7 +3009,8 @@ test("confirmed workbook start publishes from local-only preview to three joined
             savedJobIds:()=>d.ids,localStorage:d.storage,writeRouteHistory:routes.writeRouteHistory,
             FMRWorkdayContext:{defaultDayContext:()=>day},FMRRouteHistory:routes,
             FMRManualGigs:{readSyncGigs:d.readGigs},FMRLocalWorkWriterGate:d.mounted.writerGate,
-            FMRActiveRouteOwnerEvents:d.mounted.events,renderAll(){},activeRouteSlot:"google",routeIds:[]};
+            FMRActiveRouteOwnerEvents:d.mounted.events,renderAll(){},activeRouteSlot:"google",routeIds:[],
+            clearNavigationPauseState(){}};
         require("node:vm").runInNewContext(source.slice(from,to),ctx);
         click();
         await d.mounted.events.flush();

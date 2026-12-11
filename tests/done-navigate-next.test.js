@@ -48,6 +48,7 @@ function runDoneAndNext({ home, jobs, routeIds }) {
             basic: { routeIds: routeIds.slice() },
         };
         const localStorage = {};
+        const navigationRoutePaused = () => false;
         const savedJobIds = () => null;
         const completeActivePlanStop = (history, stopId) => {
             completionCalls += 1;
@@ -114,6 +115,7 @@ function runStartNavigation({ home, jobs, routeIds }) {
         const renderJobsList = () => { renderJobsCalls += 1; };
         const persistActiveRoute = () => { persistRouteCalls += 1; };
         const localStorage = {};
+        const navigationRoutePaused = () => false;
         ${extractFunction(app, "tollOptions")}
         ${extractFunction(app, "startCurrentStopNavigation")}
         startCurrentStopNavigation();

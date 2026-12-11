@@ -391,9 +391,73 @@ let pendingBulkPins = null;
 let appliedReplanOrigin = null;
 let calculateRemainingGoogle = null;
 const driveSaveQueue = createLatestDriveSaveQueue(saveBackupToDrive);
+const NAVIGATION_PAUSE_STORAGE_KEY = "fmr_navigation_pause_v1";
 
 function savedJobIds() {
     return new Set(jobs.map((job) => job.id));
+}
+
+// Device-local guard only; resume always reads the current Route History.
+function readNavigationPauseState(history = readRouteHistory(localStorage, savedJobIds())) {
+    let value = null;
+    try {
+        const raw = localStorage.getItem(NAVIGATION_PAUSE_STORAGE_KEY);
+        value = raw ? JSON.parse(raw) : null;
+    } catch { value = null; }
+    const plan = history?.activePlan;
+    const day = plan?.days?.find((item) => item.dayId === plan.activeDayId);
+    const valid = Boolean(value?.version === 1 && value?.planId && value?.dayId &&
+        plan && value.planId === plan.planId && value.dayId === plan.activeDayId &&
+        day && (day.google?.routeIds?.length || day.basic?.routeIds?.length));
+    if (!valid && value !== null) localStorage.removeItem(NAVIGATION_PAUSE_STORAGE_KEY);
+    return valid ? value : null;
+}
+
+function navigationRoutePaused(history = routeHistory) {
+    const current = readRouteHistory(localStorage, savedJobIds());
+    return Boolean(readNavigationPauseState(current));
+}
+
+function clearNavigationPauseState() {
+    localStorage.removeItem(NAVIGATION_PAUSE_STORAGE_KEY);
+}
+
+function renderNavigationPauseStatus() {
+    if (!els.routeStatus || !navigationRoutePaused()) return;
+    els.routeStatus.textContent =
+        "Route paused. FRN cannot pause external Google Maps navigation; close it there if needed. Resume Route when ready.";
+}
+
+function pauseCurrentRoute() {
+    const current = readRouteHistory(localStorage, savedJobIds());
+    const plan = current.activePlan;
+    if (!plan || !routeIds.length) {
+        alert("There is no unfinished route to pause.");
+        return;
+    }
+    localStorage.setItem(NAVIGATION_PAUSE_STORAGE_KEY, JSON.stringify({
+        version: 1, planId: plan.planId, dayId: plan.activeDayId,
+        pausedAt: new Date().toISOString(),
+    }));
+    routeHistory = current;
+    if (els.routeStatus) els.routeStatus.textContent =
+        "Route paused. FRN cannot pause external Google Maps navigation; close it there if needed. Resume Route when ready.";
+    renderRouteList();
+}
+
+function resumeCurrentRoute() {
+    const current = readRouteHistory(localStorage, savedJobIds());
+    if (!readNavigationPauseState(current)) {
+        alert("No paused unfinished route is available for this active Day.");
+        renderRouteList();
+        return;
+    }
+    clearNavigationPauseState();
+    routeHistory = current;
+    routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+    if (els.routeStatus) els.routeStatus.textContent =
+        "Route resumed from the current unfinished route. Review the first stop before starting navigation.";
+    renderRouteList();
 }
 
 function persistRouteSlot(slot, nextRouteIds, optimizationStatus = null, {publish=false}={}) {
@@ -479,7 +543,9 @@ function filterRoutesForSavedJobs() {
 }
 
 function restoreRoutes(routes) {
-    routeHistory = writeRouteHistory(localStorage, routes, savedJobIds());
+    const restored = writeRouteHistory(localStorage, routes, savedJobIds());
+    clearNavigationPauseState();
+    routeHistory = restored;
     appliedReplanOrigin = null;
     activeRouteSlot = "google";
     routeIds = routeHistory.google?.routeIds.slice() || [];
@@ -597,6 +663,8 @@ const els = {
     clearRoute: document.getElementById("clearRoute"),
     clearEntireLocalPlan: document.getElementById("clearEntireLocalPlan"),
     startRouteNavigation: document.getElementById("startRouteNavigation"),
+    pauseRoute: document.getElementById("pauseRoute"),
+    resumeRoute: document.getElementById("resumeRoute"),
     completeAndNavigateNext: document.getElementById(
         "completeAndNavigateNext",
     ),
@@ -1299,6 +1367,8 @@ function renderGoogleMapsActions() {
     if (!sections.length) return;
     const multipleMaps = sections.length > 1;
     els.exportRoute.hidden = multipleMaps;
+    const paused = navigationRoutePaused();
+    els.exportRoute.disabled = paused;
     els.routeMapLinks.hidden = false;
 
     if (multipleMaps) {
@@ -1320,13 +1390,20 @@ function renderGoogleMapsActions() {
         const controls = document.createElement("div");
         controls.className = "btnRow";
         if (multipleMaps) {
-            const link = document.createElement("a");
-            link.className = "btn btnSmall";
-            link.href = section.url;
-            link.target = "_blank";
-            link.rel = "noopener";
-            link.textContent = `Map ${section.number} of ${section.total}`;
-            controls.appendChild(link);
+            if (paused) {
+                const pausedText = document.createElement("span");
+                pausedText.className = "tiny muted";
+                pausedText.textContent = "Navigation paused — resume to open this map.";
+                controls.appendChild(pausedText);
+            } else {
+                const link = document.createElement("a");
+                link.className = "btn btnSmall";
+                link.href = section.url;
+                link.target = "_blank";
+                link.rel = "noopener";
+                link.textContent = `Map ${section.number} of ${section.total}`;
+                controls.appendChild(link);
+            }
         }
 
         const stopIds = mapSectionStopIds(section, home, routeIds);
@@ -1597,6 +1674,8 @@ function renderRouteList() {
     const list = els.routeList;
     if (!list) return;
     renderRouteChoice();
+    const paused = navigationRoutePaused();
+    renderNavigationPauseStatus();
     renderGoogleInsertionChoices();
     renderRouteOptimizationStatus();
     renderRoutePaySummary();
@@ -1605,11 +1684,13 @@ function renderRouteList() {
     renderRemainingReplanControl();
 
     if (els.completeAndNavigateNext) {
-        els.completeAndNavigateNext.disabled = !home || routeIds.length === 0;
+        els.completeAndNavigateNext.disabled = paused || !home || routeIds.length === 0;
     }
     if (els.startRouteNavigation) {
-        els.startRouteNavigation.disabled = !home || routeIds.length === 0;
+        els.startRouteNavigation.disabled = paused || !home || routeIds.length === 0;
     }
+    if (els.pauseRoute) els.pauseRoute.disabled = paused || !home || routeIds.length === 0;
+    if (els.resumeRoute) els.resumeRoute.disabled = !paused;
     if (els.sendRouteOrder) {
         els.sendRouteOrder.disabled =
             routeIds.length === 0 || Boolean(routeOrderSendPromise);
@@ -2148,6 +2229,7 @@ if (els.startNewRoute) {
             savedJobIds(),
             {ownerAction:"workbook-start"},
         );
+        clearNavigationPauseState();
         if(globalThis.FMRLocalWorkWriterGate)
             try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
@@ -2953,6 +3035,10 @@ async function optimizeSelectedRoute() {
 }
 
 function exportToGoogleMaps() {
+    if (navigationRoutePaused()) {
+        alert("Route is paused. Resume Route before opening Google Maps. FRN cannot pause external Google Maps navigation itself.");
+        return;
+    }
     if (!home) {
         alert("Save your Home / Route Base first.");
         return;
@@ -2985,6 +3071,10 @@ function exportToGoogleMaps() {
 }
 
 function completeCurrentStopAndNavigate() {
+    if (navigationRoutePaused()) {
+        alert("Route is paused. Resume Route before using Done & Navigate Next. Mark Map Complete remains available for deliberate completion-only actions.");
+        return;
+    }
     if (!home) {
         alert("Save your Home / Route Base first.");
         return;
@@ -3040,6 +3130,10 @@ function completeCurrentStopAndNavigate() {
 }
 
 function startCurrentStopNavigation() {
+    if (navigationRoutePaused()) {
+        alert("Route is paused. Resume Route before starting navigation. FRN cannot pause external Google Maps navigation itself.");
+        return;
+    }
     if (!home) {
         alert("Save your Home / Route Base first.");
         return;
@@ -4414,6 +4508,9 @@ if (els.startRouteNavigation) {
     );
 }
 
+if (els.pauseRoute) els.pauseRoute.addEventListener("click", pauseCurrentRoute);
+if (els.resumeRoute) els.resumeRoute.addEventListener("click", resumeCurrentRoute);
+
 if (els.completeAndNavigateNext) {
     els.completeAndNavigateNext.addEventListener(
         "click",
@@ -5732,6 +5829,8 @@ function setPlannerView(mode) {
 
 renderRouteList = function plannerAwareRenderRouteList() {
     refreshPlannerRouteHistory();
+    const paused = navigationRoutePaused(routeHistory);
+    renderNavigationPauseStatus();
     renderRouteChoice();
     renderGoogleInsertionChoices();
     renderRouteOptimizationStatus();
@@ -5739,11 +5838,13 @@ renderRouteList = function plannerAwareRenderRouteList() {
     renderGoogleMapsActions();
     renderRemainingReplanControl();
     if (els.completeAndNavigateNext) {
-        els.completeAndNavigateNext.disabled = !home || routeIds.length === 0;
+        els.completeAndNavigateNext.disabled = paused || !home || routeIds.length === 0;
     }
     if (els.startRouteNavigation) {
-        els.startRouteNavigation.disabled = !home || routeIds.length === 0;
+        els.startRouteNavigation.disabled = paused || !home || routeIds.length === 0;
     }
+    if (els.pauseRoute) els.pauseRoute.disabled = paused || !home || routeIds.length === 0;
+    if (els.resumeRoute) els.resumeRoute.disabled = !paused;
     if (els.sendRouteOrder) {
         els.sendRouteOrder.disabled =
             routeIds.length === 0 || Boolean(routeOrderSendPromise);
