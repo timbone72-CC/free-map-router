@@ -70,9 +70,12 @@ class ProcedureTests(unittest.TestCase):
 
 class ApprovedReferenceTests(unittest.TestCase):
     def test_exact_reference_and_synthetic_bundle_rejected(self):
-        from release_procedure import approved_hash
+        from release_procedure import approved_hash, historical_approved_hash
         self.assertEqual(approved_hash(),
+                         'b8a23924b36c82448e3b8ff11c1c185148b8c10ef37fd7be8abb70d7c7114bcb')
+        self.assertEqual(historical_approved_hash(),
                          '325beff4fb1358c1c582efb0b8871532e1538e4ce859d92983f6d454dcfb3820')
+        self.assertNotEqual(approved_hash(), historical_approved_hash())
         with self.assertRaises(ValueError):
             prepare(bundle(), approved_hash())
 
@@ -89,3 +92,17 @@ class ApprovedReferenceTests(unittest.TestCase):
                 path.write_bytes(REFERENCE_PATH.read_bytes() + b' ')
                 with self.assertRaises(ValueError):
                     approved_hash()
+
+    def test_historical_reference_integrity_remains_required(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from release_procedure import historical_approved_hash, HISTORICAL_REFERENCE_PATH
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'reference.json'
+            with patch('release_procedure.HISTORICAL_REFERENCE_PATH', path):
+                with self.assertRaises(FileNotFoundError):
+                    historical_approved_hash()
+                path.write_bytes(HISTORICAL_REFERENCE_PATH.read_bytes() + b' ')
+                with self.assertRaises(ValueError):
+                    historical_approved_hash()

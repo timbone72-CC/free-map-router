@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "approvalRecord": "https://github.com/timbone72-CC/free-map-router/pull/314",
+  "receiptReference": ".local/share/frn-acceptance/owner-workspace-314/owner-release-deployed.json",
+  "receiptSha256": "0e5a95f1b405802eaff87fd863651df193852983b89e4989e93622af20593876",
+  "approvedRevision": "fmr-route-optimizer-pr314-0f4c7e8",
+  "verifiedRevision": "fmr-route-optimizer-pr318-68d978f",
+  "target": {
+    "project": "free-map-router",
+    "region": "us-central1",
+    "service": "fmr-route-optimizer"
+  },
+  "normalizedConfigSha256": "b8a23924b36c82448e3b8ff11c1c185148b8c10ef37fd7be8abb70d7c7114bcb",
+  "normalization": "frn-service-spec-v1",
+  "authorizedAddedEnvNames": [
+    "FMR_WORKSPACE_ACTIVE_ROUTE_FILE_ID",
+    "FMR_WORKSPACE_ACTIVE_ROUTE_MODE"
+  ],
+  "scope": "Owner-approved PR314 configuration drift reference for routine candidate releases only; not execution authority or security certification.",
+  "liveExecutionAuthorized": false
+}

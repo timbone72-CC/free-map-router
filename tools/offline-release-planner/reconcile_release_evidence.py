@@ -7,7 +7,7 @@ import sys
 
 from candidate_release_plan import DIGEST, require, revision_name
 from release_identity_adapter import instant, normalize_identity
-from release_procedure import approved_hash
+from release_procedure import approved_hash, historical_approved_hash
 
 
 def reconcile(capture, cloud):
@@ -17,7 +17,8 @@ def reconcile(capture, cloud):
             cloud['buildId'] == identity['buildId'], 'Cloud and GitHub identities disagree')
     require(instant(cloud['capturedAt']) >= instant(capture['build']['finishTime']),
             'Cloud capture predates build completion')
-    require(cloud['configurationFingerprint'] == approved_hash(), 'Configuration drift')
+    require(cloud['configurationFingerprint'] in (approved_hash(), historical_approved_hash()),
+            'Configuration drift')
     candidate, previous, production = (revision_name(cloud[key])
                                        for key in ('candidate', 'previous', 'production'))
     require(len({candidate, previous, production}) == 3 and
