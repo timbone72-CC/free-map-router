@@ -26,6 +26,11 @@ case "$worker_digest:$publisher_digest" in
   *) echo 'BLOCKED: full image digests required' >&2; exit 2;;
 esac
 for ref in "$worker_ref" "$publisher_ref"; do
-  gcloud artifacts docker images describe "$ref" --project=free-map-router --format='value(image_summary.digest)' >/dev/null || { echo 'BLOCKED: registry image not found' >&2; exit 2; }
+  expected=${ref##*@}
+  actual=$(gcloud artifacts docker images describe "$ref" --project=free-map-router --format='value(image_summary.digest)') || { echo 'BLOCKED: registry image not found' >&2; exit 2; }
+  if [ "$actual" != "$expected" ]; then
+    echo 'BLOCKED: registry returned a different or missing digest' >&2
+    exit 2
+  fi
 done
-printf 'VERIFIED: exact worker pin and both registry image references exist. No jobs changed.\n'
+printf 'VERIFIED: exact worker pin and both registry digests match. No jobs changed.\n'
