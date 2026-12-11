@@ -5,8 +5,26 @@ features that have not been built.
 
 ## 1. App purpose
 
-Free Map Router stores addresses for one driver, keeps Google and Basic ordered
-versions of one job route, and opens the selected version in Google Maps.
+Field Route Navigator (FRN) is a routing application for field workers. Its
+purpose is to make daily routes easy to organize, optimize, navigate and track
+through completion. It retains Google and Basic ordered route versions and
+opens the selected version in Google Maps. Approved device synchronization
+and workbook handoffs support routing; they do not expand its purpose.
+
+Reusable routing information, such as saved addresses, verified map pins,
+repeat-work templates and routing preferences, may be retained under the
+existing contracts. Temporary job details, optional notes and planning values
+serve the current route and any required handoff, not a permanent job history.
+FRN is not a work-order management, inspection documentation, billing or
+historical job-record system.
+
+This purpose statement defines the product boundary for future development.
+It does not authorize removing existing functionality, deleting data, changing
+retention or recovery behavior, changing integration contracts, or weakening
+protections. Existing approved manual-work records, active and pending routes,
+rolling backup, safety metadata and other protected behavior remain governed
+by their applicable contracts. Any retention or feature change requires
+separate authorization and verification.
 
 ## 2. Address rules
 
