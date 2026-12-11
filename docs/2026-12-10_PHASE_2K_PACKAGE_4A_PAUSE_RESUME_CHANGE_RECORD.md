@@ -69,6 +69,21 @@ could not load because the worktree lacks the existing
 `@simplewebauthn/server` dependency; no dependency or lockfile change was
 authorized. Mandatory GitHub CI remains the final complete-verification gate.
 
+### PR #321 corrective commit
+
+GitHub Actions run `48673875489` reported 14 failures from the first PR head:
+eight exact `app.js` asset-pin assertions still referenced `3.36.30`, and six
+test harnesses did not provide the new pause helpers. The corrective commit
+updates those eight assertions to `3.36.31`, adds `navigationRoutePaused() =>
+false` to the five existing navigation harness paths, and adds the existing
+no-op `clearNavigationPauseState` owner stub to the workbook-start harness.
+No pause behavior or production route logic was bypassed or weakened.
+
+The ten affected focused test files now pass, including the Package 4A
+behavioral suite and the active-route storage path. Root JavaScript syntax
+checks and `git diff --check` also pass. This corrective commit is the only
+additional commit for the existing PR.
+
 ### Rollback
 
 The rollback point is pre-change commit `2fdc3f5` (merged PR #320). Before
