@@ -482,10 +482,26 @@
         // exact acknowledged work first, then allow only derived invalidations
         // and monotonic bookkeeping on that superseded plan. Never mask a
         // changed stop, order, assignment, completion, gig, or planning row.
-        async function verifiedSupersededDerivedHistory(s,m,current){
+        // A known workbook planning row that belongs exclusively to the
+        // retired plan need not block replacement. Reconstruct the exact
+        // acknowledged digest using its prior value, but leave the real
+        // local row untouched. Never do this for gigs or incoming work.
+        async function matchesReplacementBasis(acknowledged,prior,current,targetHistory){
+            const baseline={...current,history:prior.history};
+            if(await digest(baseline)===acknowledged)return true;
+            const incoming=work.refs(targetHistory);
+            const old=new Map(prior.work.planning.filter(p=>p.kind==="workbook")
+                .map(p=>["workbook:"+p.workItemId,p]));
+            const planning=current.planning.map(p=>{
+                const key=p.kind+":"+p.workItemId;
+                return !incoming.has(key)&&old.has(key)?old.get(key):p;
+            });
+            return await digest({...baseline,planning})===acknowledged;
+        }
+        async function verifiedSupersededDerivedHistory(s,m,current,targetHistory){
             try{
                 const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
-                if(await digest({...current,history:prior.history})!==s.localDigest)return null;
+                if(!await matchesReplacementBasis(s.localDigest,prior,current,targetHistory))return null;
                 const expected=copy(prior.history),p=expected.activePlan,next=current.history.activePlan;
                 if(!p||!next||p.planId!==next.planId||p.days.length!==next.days.length)return null;
                 const bookkeeping=(before,after)=>{
@@ -521,18 +537,46 @@
                 if(!exactPreview&&(
                     target.pending!==null||!target.activePlan||
                     target.activePlan.planId===current.history.activePlan?.planId||
-                    !await verifiedSupersededDerivedHistory(s,m,current)))return false;
+                    !await verifiedSupersededDerivedHistory(s,m,current,target)))return false;
                 if(exactPreview&&semantic(target.pending,pending))return true;
                 // Only the exact fresh start consumes a locally staged
                 // preview. Different or newer pending work needs review.
                 const day=target.activePlan?.days?.[0];
                 if(target.pending!==null||target.activePlan?.days.length!==1||!day||
+                    target.activePlan.planId===current.history.activePlan?.planId||
                     (pending.planningDate&&day.dayContext?.routeDate!==pending.planningDate))return false;
+                // A receiver may miss the initial publication and see an
+                // already completed stop. Prove exact workbook identities
+                // from the temporary completion records, never resurrect it.
+                const completed=(day.completedWorkItems??[]).filter(w=>w.kind==="workbook");
+                const expectedOrders=new Map();
+                for(const [stopId,ids] of Object.entries(pending.orderIdsByStopId))
+                    for(const id of ids){
+                        if(expectedOrders.has(id))return false;
+                        expectedOrders.set(id,stopId);
+                    }
+                const planOrders=target.activePlan.workItems.filter(w=>w.kind==="workbook");
+                const matches=w=>expectedOrders.get(w.workItemId)===w.stopId;
+                if(planOrders.length!==expectedOrders.size||
+                    new Set(planOrders.map(w=>w.workItemId)).size!==expectedOrders.size||
+                    !planOrders.every(matches)||!completed.every(matches))return false;
+                const completedIds=new Set(completed.map(w=>w.workItemId));
+                const completedStandalone=new Set((day.completedStandaloneStops??[]).map(w=>w.stopId));
+                const completedStops=new Set(pending.routeIds.filter(stopId=>{
+                    const ids=pending.orderIdsByStopId[stopId]??[];
+                    return ids.length?ids.every(id=>completedIds.has(id)):completedStandalone.has(stopId);
+                }));
+                // A partial exact-work completion must not hide a changed
+                // assignment at a physical stop.
+                if(completed.some(w=>!completedStops.has(w.stopId)))return false;
+                const remaining=pending.routeIds.filter(id=>!completedStops.has(id));
+                const remainingMap=map=>Object.fromEntries(
+                    Object.entries(map).filter(([id])=>!completedStops.has(id)));
                 return [day.google,day.basic].every(slot=>slot&&
                     slot.sourceUpdatedAt===pending.sourceUpdatedAt&&
-                    semantic(slot.orderIdsByStopId,pending.orderIdsByStopId)&&
-                    semantic(slot.workbookPayByStopId,pending.workbookPayByStopId)&&
-                    semantic(slot.routeIds.filter(id=>pending.routeIds.includes(id)).sort(),[...pending.routeIds].sort())&&
+                    semantic(slot.orderIdsByStopId,remainingMap(pending.orderIdsByStopId))&&
+                    semantic(slot.workbookPayByStopId,remainingMap(pending.workbookPayByStopId))&&
+                    semantic(slot.routeIds.filter(id=>pending.routeIds.includes(id)).sort(),[...remaining].sort())&&
                     slot.routeIds.every(id=>pending.routeIds.includes(id)||
                         (slot.gigIdsByStopId?.[id]??[]).length>0));
             }catch{return false;}
@@ -550,7 +594,7 @@
                 if(b&&!current.history.pending)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const r=await remote(m,{retire:!b});
                 progress(s,r,m);
-                const preview=!!b&&r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current);
+                const preview=r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current);
                 if(b&&!preview)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const changed=await digest(current)!==s.localDigest;
                 const prior=changed&&!preview?await verifiedRetirementPrior(s,r,m,current):null;
@@ -917,9 +961,12 @@
                 const pendingOnly={...before,history:{...before.history,pending:prior.pending}};
                 let proven=await digest(pendingOnly)===acknowledged;
                 if(!proven){
-                    const priorHistory=timing===undefined?prior:
-                        (await portable.project(tip.payload,m,timingContextForDay,crypto)).history;
-                    proven=await digest({...before,history:priorHistory})===acknowledged;
+                    // The initiating owner explicitly authorized discarding
+                    // the old plan. Prove the acknowledged work basis, not
+                    // an exact copy of the superseded local route.
+                    const projected=timing===undefined?device.toLocalState(plain,m):
+                        await portable.project(tip.payload,m,timingContextForDay,crypto);
+                    proven=await matchesReplacementBasis(acknowledged,projected,before,current.history);
                 }
                 if(!proven)return false;
                 const ids=new Set(m.references.map(ref=>ref.localId));

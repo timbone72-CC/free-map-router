@@ -3004,7 +3004,8 @@ test("confirmed workbook start publishes from local-only preview to three joined
         const to=source.indexOf("function openGoogleInsertionCityPicker",from);
         assert.ok(from>=0&&to>from);
         let click;
-        const ctx={els:{startNewRoute:{addEventListener:(name,fn)=>{assert.equal(name,"click");click=fn;}}},
+        const routeStatus={textContent:""};
+        const ctx={els:{routeStatus,startNewRoute:{addEventListener:(name,fn)=>{assert.equal(name,"click");click=fn;}}},
             routeHistory:d.read(),confirm:()=>approved,startPendingRoute:routes.startPendingRoute,
             savedJobIds:()=>d.ids,localStorage:d.storage,writeRouteHistory:routes.writeRouteHistory,
             FMRWorkdayContext:{defaultDayContext:()=>day},FMRRouteHistory:routes,
@@ -3013,7 +3014,10 @@ test("confirmed workbook start publishes from local-only preview to three joined
             clearNavigationPauseState(){}};
         require("node:vm").runInNewContext(source.slice(from,to),ctx);
         click();
+        const immediate=routeStatus.textContent;
         await d.mounted.events.flush();
+        await new Promise(resolve=>setImmediate(resolve));
+        return {immediate,final:routeStatus.textContent};
     }
     try{
         const [aa,ab]=a.localIds;
@@ -3021,9 +3025,11 @@ test("confirmed workbook start publishes from local-only preview to three joined
             {now:"2026-12-07T12:00:00Z"});
         const plan=planning.createPlanningRecord({kind:"gig",workItemId:gig.id,serviceMinutes:25},
             {now:"2026-12-07T12:00:00Z"});
+        const oldPlan=planning.createPlanningRecord({kind:"workbook",workItemId:"WO-OLD",serviceMinutes:5},
+            {now:"2026-12-07T12:00:00Z"});
         await a.run(async()=>{
             gigs.writeGigs(a.storage,[gig],a.ids);
-            planning.writePlanningRecords(a.storage,[plan]);
+            planning.writePlanningRecords(a.storage,[plan,oldPlan]);
             let history=routes.startPendingRoute(routes.stageWorkbookRoute(routes.normalizeRouteHistory(null),
                 [aa],"2026-12-07T12:00:00Z",a.ids,{[aa]:["WO-OLD"]}).history,a.ids).history;
             history=routes.setGigRouteMembership(history,gig,true,a.ids);
@@ -3060,11 +3066,23 @@ test("confirmed workbook start publishes from local-only preview to three joined
         await a.run(()=>{
             gigs.writeGigs(a.storage,a.readGigs().map(g=>({...g,notes:"unrelated edit"})),a.ids);
         });
-        await a.run(()=>startThroughActualHandler(a));
+        const failedFeedback=await a.run(()=>startThroughActualHandler(a));
+        assert.match(failedFeedback.immediate,/shared confirmation pending/);
+        assert.match(failedFeedback.final,/Shared route not confirmed/);
         assert.equal(a.mounted.writerGate.readBoundary().kind,"local-only");
         assert.equal(a.readGigs()[0].notes,"unrelated edit");
         assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount);
         a.restoreFixtureCheckpoint(original);
+        // Divergent, acknowledged old-work planning is kept locally, not
+        // carried into the fresh route or silently overwritten.
+        const isolated=new Map();
+        for(const d of [a,b]){
+            const row={...oldPlan,serviceMinutes:d===a?10:15,revision:oldPlan.revision+1,
+                updatedAt:"2026-12-10T13:00:00.000Z"};
+            await d.run(()=>planning.writePlanningRecords(d.storage,d.readPlans().map(p=>
+                p.workItemId===oldPlan.workItemId?row:p)));
+            isolated.set(d,row);
+        }
         // The third device has a different pending export and must not be
         // overwritten until the exact shared work is reviewed.
         // The third receiver has additional old-plan bookkeeping only.
@@ -3080,7 +3098,9 @@ test("confirmed workbook start publishes from local-only preview to three joined
         await c.run(()=>routes.writeVerifiedPendingWorkbookRoute(c.storage,[c.localIds[0]],
             "2026-12-11T12:00:00Z",c.ids,{[c.localIds[0]]:["WO-DIFFERENT"]},null,
             "2026-12-11",{localOnly:true}));
-        await a.run(()=>startThroughActualHandler(a));
+        const feedback=await a.run(()=>startThroughActualHandler(a));
+        assert.match(feedback.immediate,/shared confirmation pending/);
+        assert.match(feedback.final,/Shared route confirmed/);
         assert.deepEqual(await a.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
         assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+1);
         const remote=(await a.call("activeRouteRead")).record.payload;
@@ -3089,6 +3109,15 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.deepEqual(remote.history.activePlan.days[0].completedWorkItems??[],[],"retire old acknowledged progress");
         assert.equal(remote.history.activePlan.days[0].dayContext.routeDate,"2026-12-10");
         assert.deepEqual(remote.history.activePlan.workItems.filter(w=>w.kind==="workbook").map(w=>w.workItemId),["WO-FRESH"]);
+        // The receiving phones miss the initial shared start. Complete
+        // the workbook stop on the laptop before either phone refreshes.
+        await a.run(async()=>{
+            routes.writeRouteHistory(a.storage,
+                routes.completeActivePlanStop(a.read(),aa,a.ids,"2026-12-10T14:00:00Z"),
+                a.ids,{ownerAction:"complete-stop"});
+            const result=await a.mounted.events.notify({kind:"route",action:"complete-stop"});
+            assert.equal(result.status,"synced");
+        });
         assert.deepEqual(await b.run(()=>b.mounted.refresh()),{status:"synced",projected:true});
         assert.equal((await c.run(()=>c.mounted.refresh())).status,"review");
         assert.equal(c.read().pending.orderIdsByStopId[c.localIds[0]][0],"WO-DIFFERENT");
@@ -3098,15 +3127,18 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.equal(d.mounted.writerGate.readBoundary(),null);
             assert.equal(d.read().pending,null);
             assert.equal(d.read().activePlan.planId,remote.history.activePlan.planId);
-            assert.deepEqual(d.read().activePlan.days[0].completedWorkItems??[],[]);
-            assert.deepEqual(d.read().google.routeIds,d.localIds);
-            assert.deepEqual(d.read().basic.routeIds,d.localIds);
-            assert.equal(d.read().google.orderIdsByStopId[d.localIds[0]][0],"WO-FRESH");
+            const completed=d.read().activePlan.days[0].completedWorkItems;
+            assert.deepEqual(completed.map(w=>[w.kind,w.workItemId,w.stopId]),
+                [["workbook","WO-FRESH",d.localIds[0]]]);
+            assert.deepEqual(d.read().google.routeIds,[d.localIds[1]]);
+            assert.deepEqual(d.read().basic.routeIds,[d.localIds[1]]);
+            assert.equal(d.read().google.orderIdsByStopId[d.localIds[0]],undefined);
             assert.equal(d.readGigs()[0].notes,"keep");
-            assert.deepEqual(d.readPlans(),[plan]);
+            assert.deepEqual(d.readPlans().find(p=>p.workItemId===plan.workItemId),plan);
+            assert.deepEqual(d.readPlans().find(p=>p.workItemId===oldPlan.workItemId),isolated.get(d)??oldPlan);
             assert.deepEqual(await d.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
         }
-        assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+1);
+        assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+2);
         f.backupUnchanged();
     }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();}
 });

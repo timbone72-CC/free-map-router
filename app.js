@@ -2226,8 +2226,9 @@ if (els.startNewRoute) {
             {ownerAction:"workbook-start"},
         );
         clearNavigationPauseState();
+        let sharedStart=null;
         if(globalThis.FMRLocalWorkWriterGate)
-            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
+            try { sharedStart=globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderAll();
@@ -2235,8 +2236,20 @@ if (els.startNewRoute) {
             els.workbookRouteOrderStatus.textContent = "";
         }
         if (els.routeStatus) {
-            els.routeStatus.textContent =
-                `New route started with ${routeIds.length} job${routeIds.length === 1 ? "" : "s"}. Google Route selected; both versions are Not Optimized.`;
+            const message=`New route started with ${routeIds.length} job${routeIds.length === 1 ? "" : "s"}. Google Route selected; both versions are Not Optimized.`;
+            const shared=Boolean(globalThis.FMRLocalWorkWriterGate);
+            const pendingMessage=message+" Started on this device; shared confirmation pending.";
+            els.routeStatus.textContent=shared?pendingMessage:message;
+            if(shared&&sharedStart){
+                const planId=routeHistory.activePlan?.planId;
+                Promise.resolve(sharedStart).then(result=>{
+                    if(routeHistory.activePlan?.planId!==planId||els.routeStatus.textContent!==pendingMessage)return;
+                    if(result?.status==="synced"&&result.pending===false)
+                        els.routeStatus.textContent=message+" Shared route confirmed.";
+                    else if(result?.status==="review"||result?.status==="paused")
+                        els.routeStatus.textContent=message+" Shared route not confirmed; check Shared data.";
+                }).catch(()=>{ /* the existing sync owner retains pending work */ });
+            }
         }
     });
 }
