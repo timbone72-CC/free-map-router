@@ -40,7 +40,7 @@ def installation_token():
     signature = subprocess.run(["/usr/bin/openssl","dgst","-sha256","-sign",KEY], input=claims.encode(), capture_output=True, check=True, timeout=10).stdout
     jwt = claims + "." + b64(signature)
     installation = api("repos/" + REPO + "/installation", jwt)
-    return api("app/installations/" + str(installation["id"]) + "/access_tokens", jwt, "POST", {"repositories":["free-map-router"],"permissions":{"statuses":"write","pull_requests":"read","contents":"read"}})["token"]
+    return api("app/installations/" + str(installation["id"]) + "/access_tokens", jwt, "POST", {"repositories":["free-map-router"],"permissions":{"statuses":"write"}})["token"]
 
 def verified_head(adapter, target):
     """Only transfer a merge-tree result to an identical, up-to-date PR head."""
@@ -75,16 +75,12 @@ def publish(pr, execution):
         raise ValueError("Worker target is stale")
     STAGE = "head tree equivalence"
     publication_sha = verified_head(adapter, before)
-    # Acquire the read token independently; publisher must not trust worker
-    # assertions of approval. The app installation needs pull-requests:read
-    # and contents:read permissions in addition to statuses:write.
-    STAGE = "GitHub App approval evidence"
-    approval_token = installation_token()
-    try:
-        from github_api_reader import read_api
-        passed = policy.valid_report(result, before, read_api(approval_token))
-    finally:
-        api("installation/token", approval_token, "DELETE")
+    # The repository is public. Fetch read-only GitHub approval evidence
+    # independently over HTTPS, with no additional GitHub App permissions.
+    # The separate installation token is used only for publishing statuses.
+    STAGE = "Independent GitHub approval evidence"
+    from github_api_reader import read_api
+    passed = policy.valid_report(result, before, read_api())
     STAGE = "GitHub App authentication"
     token = installation_token()
     try:

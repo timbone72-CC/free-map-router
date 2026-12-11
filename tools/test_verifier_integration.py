@@ -18,8 +18,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn('approval_allowed(before,candidate',s)
     def test_publisher_has_separate_authenticated_read(self):
         s=(ROOT/'verifier-integration/github-publisher.py').read_text()
-        self.assertIn('approval_token = installation_token()',s)
-        self.assertIn('pull_requests',s)
-        self.assertIn('read_api(approval_token)',s)
+        self.assertIn('policy.valid_report(result, before, read_api())',s)
+        self.assertIn('statuses',s)
+        self.assertNotIn('approval_token = installation_token()',s)
 
 if __name__=='__main__':unittest.main()
