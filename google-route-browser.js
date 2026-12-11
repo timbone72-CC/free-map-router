@@ -735,6 +735,13 @@
         return body;
     }
 
+    function assertOptimizationWritable(runtimeRoot){
+        const gate=runtimeRoot?.FMRLocalWorkWriterGate;
+        if(gate&&gate.canWrite?.()!==true)
+            throw new GoogleRouteBrowserError("LOCAL_WRITER_RECOVERY_REQUIRED",
+                "A saved route operation is still finishing. No Google calculation was requested. Try Google Optimize when the save is ready.");
+    }
+
     async function prepareSnapshotForGoogle(bridge) {
         if (typeof bridge?.prepareSelectedRouteSnapshot !== "function") {
             throw new Error("Google route preparation is unavailable. Refresh the app.");
@@ -1128,6 +1135,7 @@
             setOptimizationStatus("Preparing work times and selected addresses for Google…");
 
             try {
+                assertOptimizationWritable(runtimeRoot);
                 const workdayContext = runtimeRoot?.FMRWorkdayContext;
                 const enforceHomeBy =
                     typeof workdayContext?.homeByRestrictionEnabled === "function"
@@ -1142,6 +1150,9 @@
                         ? "Google is calculating the traffic-aware workday…"
                         : "Google is calculating the traffic-aware route with the Home By limit off…",
                 );
+                // Preparation is asynchronous. Recheck at the last
+                // synchronous boundary before requesting a paid calculation.
+                assertOptimizationWritable(runtimeRoot);
                 const result = await optimizeWithGoogle({
                     snapshot: prepared.snapshot,
                     idToken,
