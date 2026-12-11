@@ -3028,6 +3028,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
                 [aa],"2026-12-07T12:00:00Z",a.ids,{[aa]:["WO-OLD"]}).history,a.ids).history;
             history=routes.setGigRouteMembership(history,gig,true,a.ids);
             history=routes.setRouteOptimizationStatus(history,"google","google_optimized",a.ids);
+            history=routes.setRouteOptimizationStatus(history,"basic","basic_optimized",a.ids);
             a.write(history);
             await a.runtime.joinLocal(await a.runtime.inspectLocalJoin());await a.runtime.resumeOutbound();
         });
@@ -3036,8 +3037,11 @@ test("confirmed workbook start publishes from local-only preview to three joined
         // Exercise the existing verified Home invalidation owner (no
         // schedule in this optimized fixture; no timing proof fabricated).
         for(const d of [a,b,c])await d.run(()=>{
-            routes.invalidateSharedTiming(d.storage,{homeChanged:true});
+            // One receiver has a verified selective preference invalidation,
+            // not the former all-slot Home-only exception.
+            routes.invalidateSharedTiming(d.storage,d===b?{preferenceChanged:true}:{homeChanged:true});
             assert.equal(d.read().google.optimizationStatus,"not_optimized");
+            assert.equal(d.read().basic.optimizationStatus,d===b?"basic_optimized":"not_optimized");
             routes.writeVerifiedPendingWorkbookRoute(d.storage,[d.localIds[0]],
                 "2026-12-10T12:00:00Z",d.ids,{[d.localIds[0]]:["WO-FRESH"]},
                 {[d.localIds[0]]:19},"2026-12-10",{localOnly:true});
@@ -3060,6 +3064,15 @@ test("confirmed workbook start publishes from local-only preview to three joined
         a.restoreFixtureCheckpoint(original);
         // The third device has a different pending export and must not be
         // overwritten until the exact shared work is reviewed.
+        // The third receiver has additional old-plan bookkeeping only.
+        await c.run(()=>{
+            const changed=JSON.parse(JSON.stringify(c.read()));
+            const p=changed.activePlan;
+            p.revision++;
+            p.updatedAt=new Date(Date.parse(p.updatedAt)+1000).toISOString();
+            for(const day of p.days){day.revision++;day.updatedAt=p.updatedAt;}
+            routes.writeRouteHistory(c.storage,changed,c.ids);
+        });
         const samePreview=c.checkpoint();
         await c.run(()=>routes.writeVerifiedPendingWorkbookRoute(c.storage,[c.localIds[0]],
             "2026-12-11T12:00:00Z",c.ids,{[c.localIds[0]]:["WO-DIFFERENT"]},null,
