@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Single offline release/rollback entry point; never executes cloud actions.
 
-The command line loads the pinned owner-approved historical drift reference.
+The command line loads the pinned owner-approved current drift reference.
 The lower-level prepare function accepts a separate hash for offline tests.
 This entry point checks consistency, not authenticity or release authorization.
 """
@@ -16,16 +16,27 @@ from candidate_release_plan import config_hash, plan, require
 from release_identity_adapter import normalize_identity
 
 
-REFERENCE_PATH = Path(__file__).with_name('approved_configuration_reference.json')
-REFERENCE_SHA256 = '2540140c082e515c893af69cd346b87111b451b66a6b4d575e2f00bd7a7e589e'
+HISTORICAL_REFERENCE_PATH = Path(__file__).with_name('approved_configuration_reference.json')
+HISTORICAL_REFERENCE_SHA256 = '2540140c082e515c893af69cd346b87111b451b66a6b4d575e2f00bd7a7e589e'
+REFERENCE_PATH = Path(__file__).with_name('owner_sync_configuration_reference.json')
+REFERENCE_SHA256 = '57ee1e3167c71921e9e0e52a21595ae79627727c1584385ad153fa8df3fedb53'
+
+
+def _reference_hash(path, expected_digest):
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == expected_digest,
+            'Approved reference file changed')
+    return json.loads(raw)['normalizedConfigSha256']
 
 
 def approved_hash():
-    raw = REFERENCE_PATH.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == REFERENCE_SHA256,
-            'Approved reference file changed')
-    ref = json.loads(raw)
-    return ref['normalizedConfigSha256']
+    """Only the current owner-approved configuration is valid for live release."""
+    return _reference_hash(REFERENCE_PATH, REFERENCE_SHA256)
+
+
+def historical_approved_hash():
+    """Preserve December 7 evidence for offline historical reconciliation."""
+    return _reference_hash(HISTORICAL_REFERENCE_PATH, HISTORICAL_REFERENCE_SHA256)
 
 
 def prepare(bundle, expected_config_hash):
