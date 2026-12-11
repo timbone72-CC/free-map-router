@@ -2050,7 +2050,7 @@
             return {history:saved,result:"newer"};
         }
 
-        function startPendingRoute(history, validIds = null, initialDayContext = null) {
+        function startPendingRoute(history, validIds = null, initialDayContext = null, selectedGigs = []) {
             const normalized = normalizeRouteHistory(history, validIds);
             if (
                 !normalized.pending ||
@@ -2077,15 +2077,24 @@
                 google: copiedSnapshot(freshRoute),
                 basic: copiedSnapshot(freshRoute),
             });
+            let fresh = attachCompatibility({
+                activePlan: activePlan
+                    ? sanitizedRoutePlan(activePlan, validIds)
+                    : null,
+                pending: null,
+            });
+            for (const gig of selectedGigs) {
+                if (gig.routeIncluded)
+                    fresh = setGigRouteMembership(fresh, gig, true, validIds);
+            }
+            // Selected gigs are part of the NEW plan. Do not carry the
+            // compatibility-edit marker into persistence: it would rebase
+            // onto the superseded plan, retaining its ID and old progress.
             return {
-                history: markDayContextReplacement(
-                    attachCompatibility({
-                        activePlan: activePlan
-                            ? sanitizedRoutePlan(activePlan, validIds)
-                            : null,
-                        pending: null,
-                    }),
-                ),
+                history: markDayContextReplacement(attachCompatibility({
+                    activePlan: fresh.activePlan,
+                    pending: fresh.pending,
+                })),
                 result: "started",
             };
         }
