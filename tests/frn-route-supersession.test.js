@@ -4,6 +4,7 @@ const fs=require("node:fs"),{webcrypto,createHash}=require("node:crypto");
 const routes=require("../route-history.js"),device=require("../fmr-device-route-sync.js");
 const portable=require("../fmr-portable-route-state.js"),guard=require("../fmr-local-work-writer-gate.js");
 const browser=require("../google-route-browser.js");
+const work=require("../fmr-route-work-sync.js"),planning=require("../work-item-planning.js");
 const copy=v=>JSON.parse(JSON.stringify(v));
 const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?
     Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
@@ -39,11 +40,11 @@ function predicate(){
     // Exercise the actual private predicate without adding a browser API.
     // The storage suite separately exercises the configured runtime and HTTP owners.
     const source=fs.readFileSync(require.resolve("../fmr-unified-work-runtime.js"),"utf8");
-    const from=source.indexOf("async function verifiedSupersededDerivedHistory(");
+    const from=source.indexOf("async function matchesReplacementBasis(");
     const to=source.indexOf("function receiveNewer()",from);
     assert.ok(from>=0&&to>from);
-    return new Function("device","portable","timingContextForDay","crypto","digest","copy","semantic","rev",
-        source.slice(from,to)+"\nreturn verifiedReceivedPreview;")(device,portable,null,webcrypto,digest,copy,semantic,rev);
+    return new Function("device","portable","timingContextForDay","crypto","digest","copy","semantic","rev","work",
+        source.slice(from,to)+"\nreturn verifiedReceivedPreview;")(device,portable,null,webcrypto,digest,copy,semantic,rev,work);
 }
 test("17-job supersession accepts only verified harmless changes to the five-job prior plan",async()=>{
     const f=fixture(),verify=predicate(),current=h=>({history:copy(h),gigs:[],planning:[]});
@@ -56,6 +57,15 @@ test("17-job supersession accepts only verified harmless changes to the five-job
     assert.notEqual(f.started.activePlan.planId,f.prior.activePlan.planId);
     assert.equal(await check(f.preview,f.started),true,"exact fresh start");
     assert.equal(await check(f.preview),true,"missed start, received optimized plan");
+    const progressed=routes.completeActivePlanStop(f.optimized,f.list[0],f.ids,"2026-12-11T22:00:00Z");
+    assert.equal(await check(f.preview,progressed),true,"missed start and exact completed work");
+    const wrongCompleted=copy(progressed);
+    wrongCompleted.activePlan.days[0].completedWorkItems[0].workItemId="different-order";
+    assert.equal(await check(f.preview,wrongCompleted),false,"wrong completion identity");
+    const missingCompletion=copy(progressed);
+    delete missingCompletion.activePlan.days[0].completedWorkItems;
+    assert.equal(await check(f.preview,missingCompletion),false,"missing completion is not proof");
+
     const invalidate=options=>f.stage(routes.invalidateSharedTiming(memory(f.prior),options));
     assert.equal(await check(invalidate({homeChanged:true})),true,"all-slot invalidation");
     const selective=invalidate({preferenceChanged:true});
@@ -88,6 +98,25 @@ test("17-job supersession accepts only verified harmless changes to the five-job
     assert.equal(await check(timestamp,samePlan),false,"not a distinct replacement");
     assert.equal(await check(timestamp,f.preview),false,"derived exception cannot publish or consume an unstarted preview");
 });
+test("superseded workbook planning is isolated only with an exact acknowledged basis",async()=>{
+    const f=fixture(),verify=predicate();
+    const old=planning.createPlanningRecord({kind:"workbook",workItemId:"old-order-0",serviceMinutes:5},
+        {now:"2026-12-10T19:00:00Z"});
+    const current=(h,rows)=>({history:copy(h),gigs:[],planning:rows});
+    const s={payload:await portable.capture(f.prior,{gigs:[],planning:[old]},f.mapping,null,webcrypto),
+        localDigest:await digest(current(f.prior,[old]))};
+    const changed={...old,serviceMinutes:15,revision:old.revision+1,updatedAt:"2026-12-11T00:00:00.000Z"};
+    const local=current(f.stage(routes.invalidateSharedTiming(memory(f.prior),{homeChanged:true})),[changed]);
+    const target={target:{history:copy(f.optimized)}};
+    assert.equal(await verify(s,target,f.mapping,local),true,"old row can remain local");
+    assert.deepEqual(local.planning,[changed],"local edit preserved");
+    const conflicting={...target,target:{history:copy(target.target.history)}};
+    conflicting.target.history.activePlan.workItems.push({kind:"workbook",workItemId:old.workItemId,stopId:f.list[0]});
+    assert.equal(await verify(s,conflicting,f.mapping,local),false,"incoming planning conflict stays protected");
+    assert.equal(await verify(s,target,f.mapping,{...local,planning:[changed,{...changed,workItemId:"unproven"}]}),false,
+        "unproven additional work is not acknowledged");
+});
+
 test("Google Optimize refuses a blocked writer before preparation and rechecks immediately before the paid request",async()=>{
     for(const duringPreparation of [false,true]){
         const f=fixture(),storage=memory(f.started);
