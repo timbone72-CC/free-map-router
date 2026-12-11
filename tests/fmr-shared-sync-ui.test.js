@@ -64,7 +64,7 @@ test("new synchronization modules are served and included in the actual offline 
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.31-rs2","route-history.js?v=7.2.3-rs3","google-route-browser.js?v=1.13.3-rs2","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
+    for(const ref of ["app.js?v=3.36.31-rs3","route-history.js?v=7.2.3-rs4","google-route-browser.js?v=1.13.3-rs3","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const modules=[
@@ -86,7 +86,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.4":file==="fmr-local-work-writer-gate.js"?"?v=1.0.5":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.5":file==="fmr-local-work-writer-gate.js"?"?v=1.0.5":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);

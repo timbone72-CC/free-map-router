@@ -2215,17 +2215,13 @@ if (els.startNewRoute) {
             routeHistory,
             savedJobIds(),
             globalThis.FMRWorkdayContext.defaultDayContext(),
+            globalThis.FMRLocalWorkWriterGate
+                ? globalThis.FMRManualGigs.readSyncGigs()
+                : [],
         );
-        let nextHistory=started.history;
-        if(globalThis.FMRLocalWorkWriterGate){
-            // Include selected gigs BEFORE the one durable route commit.
-            for(const gig of globalThis.FMRManualGigs.readSyncGigs())
-                if(gig.routeIncluded)nextHistory=globalThis.FMRRouteHistory.setGigRouteMembership(
-                    nextHistory,gig,true,savedJobIds());
-        }
         routeHistory = writeRouteHistory(
             localStorage,
-            nextHistory,
+            started.history,
             savedJobIds(),
             {ownerAction:"workbook-start"},
         );

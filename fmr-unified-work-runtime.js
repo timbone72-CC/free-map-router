@@ -478,25 +478,34 @@
             return review;
         }
 
-        async function verifiedHomeInvalidation(s,m,current){
+        // A confirmed fresh workbook start replaces the old plan. Prove the
+        // exact acknowledged work first, then allow only derived invalidations
+        // and monotonic bookkeeping on that superseded plan. Never mask a
+        // changed stop, order, assignment, completion, gig, or planning row.
+        async function verifiedSupersededDerivedHistory(s,m,current){
             try{
                 const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
                 if(await digest({...current,history:prior.history})!==s.localDigest)return null;
                 const expected=copy(prior.history),p=expected.activePlan,next=current.history.activePlan;
-                if(!p||!next||p.planId!==next.planId||!Number.isFinite(Date.parse(next.updatedAt)))return null;
-                let changed=false;
-                for(const day of p.days){
-                    let dayChanged=false;
+                if(!p||!next||p.planId!==next.planId||p.days.length!==next.days.length)return null;
+                const bookkeeping=(before,after)=>{
+                    if(!rev(after.revision)||after.revision<before.revision||
+                        !Number.isFinite(Date.parse(after.updatedAt))||
+                        Date.parse(after.updatedAt)<Date.parse(before.updatedAt))return false;
+                    before.revision=after.revision;
+                    before.updatedAt=after.updatedAt;
+                    return true;
+                };
+                if(!bookkeeping(p,next))return null;
+                for(let i=0;i<p.days.length;i++){
+                    const day=p.days[i],localDay=next.days[i];
+                    if(day.dayId!==localDay.dayId||!bookkeeping(day,localDay))return null;
                     for(const slot of ["google","basic"]){
-                        const row=day[slot];
-                        if(!row?.routeIds.length||(row.optimizationStatus==="not_optimized"&&!row.schedule))continue;
-                        day[slot]={...row,optimizationStatus:"not_optimized",schedule:null};
-                        dayChanged=true;
+                        const row=day[slot],localRow=localDay[slot];
+                        if(row?.routeIds.length&&localRow?.optimizationStatus==="not_optimized"&&localRow.schedule===null)
+                            day[slot]={...row,optimizationStatus:"not_optimized",schedule:null};
                     }
-                    if(dayChanged){day.revision++;day.updatedAt=next.updatedAt;changed=true;}
                 }
-                if(!changed)return null;
-                p.revision++;p.updatedAt=next.updatedAt;
                 expected.pending=current.history.pending;
                 return semantic(expected,current.history)?prior:null;
             }catch{return null;}
@@ -509,7 +518,10 @@
                 const prior=device.toLocalState(plain,m).history;
                 const exactPreview=await digest({...current,history:{...current.history,pending:prior.pending}})===s.localDigest;
                 const target=r.target.history;
-                if(!exactPreview&&(!await verifiedHomeInvalidation(s,m,current)||target.pending!==null))return false;
+                if(!exactPreview&&(
+                    target.pending!==null||!target.activePlan||
+                    target.activePlan.planId===current.history.activePlan?.planId||
+                    !await verifiedSupersededDerivedHistory(s,m,current)))return false;
                 if(exactPreview&&semantic(target.pending,pending))return true;
                 // Only the exact fresh start consumes a locally staged
                 // preview. Different or newer pending work needs review.
@@ -911,10 +923,8 @@
                 }
                 if(!proven)return false;
                 const ids=new Set(m.references.map(ref=>ref.localId));
-                let next=routes.startPendingRoute(before.history,ids,
-                    routes.normalizeRouteHistory(current.history).dayContext).history;
-                for(const gig of before.gigs)if(gig.routeIncluded)
-                    next=routes.setGigRouteMembership(next,gig,true,ids);
+                const next=routes.startPendingRoute(before.history,ids,
+                    routes.normalizeRouteHistory(current.history).dayContext,before.gigs).history;
                 const expected=routes.prepareRouteHistoryWrite({getItem:()=>b.before.history},next,ids);
                 const comparable=h=>{
                     const value=copy(h);

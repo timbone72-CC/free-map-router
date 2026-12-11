@@ -3027,17 +3027,24 @@ test("confirmed workbook start publishes from local-only preview to three joined
             let history=routes.startPendingRoute(routes.stageWorkbookRoute(routes.normalizeRouteHistory(null),
                 [aa],"2026-12-07T12:00:00Z",a.ids,{[aa]:["WO-OLD"]}).history,a.ids).history;
             history=routes.setGigRouteMembership(history,gig,true,a.ids);
+            history=routes.completeActivePlanStop(history,aa,a.ids,"2026-12-07T13:00:00Z");
             history=routes.setRouteOptimizationStatus(history,"google","google_optimized",a.ids);
+            history=routes.setRouteOptimizationStatus(history,"basic","basic_optimized",a.ids);
             a.write(history);
             await a.runtime.joinLocal(await a.runtime.inspectLocalJoin());await a.runtime.resumeOutbound();
         });
         for(const d of [b,c])await d.run(async()=>d.runtime.apply((await d.runtime.inspectOperator()).projection));
         const oldWriteCount=f.writes().filter(x=>x===fileId).length;
+        const oldPlanId=a.read().activePlan.planId;
+        assert.equal(a.read().activePlan.days[0].completedWorkItems.length,1);
         // Exercise the existing verified Home invalidation owner (no
         // schedule in this optimized fixture; no timing proof fabricated).
         for(const d of [a,b,c])await d.run(()=>{
-            routes.invalidateSharedTiming(d.storage,{homeChanged:true});
+            // One receiver has a verified selective preference invalidation,
+            // not the former all-slot Home-only exception.
+            routes.invalidateSharedTiming(d.storage,d===b?{preferenceChanged:true}:{homeChanged:true});
             assert.equal(d.read().google.optimizationStatus,"not_optimized");
+            assert.equal(d.read().basic.optimizationStatus,d===b?"basic_optimized":"not_optimized");
             routes.writeVerifiedPendingWorkbookRoute(d.storage,[d.localIds[0]],
                 "2026-12-10T12:00:00Z",d.ids,{[d.localIds[0]]:["WO-FRESH"]},
                 {[d.localIds[0]]:19},"2026-12-10",{localOnly:true});
@@ -3060,6 +3067,15 @@ test("confirmed workbook start publishes from local-only preview to three joined
         a.restoreFixtureCheckpoint(original);
         // The third device has a different pending export and must not be
         // overwritten until the exact shared work is reviewed.
+        // The third receiver has additional old-plan bookkeeping only.
+        await c.run(()=>{
+            const changed=JSON.parse(JSON.stringify(c.read()));
+            const p=changed.activePlan;
+            p.revision++;
+            p.updatedAt=new Date(Date.parse(p.updatedAt)+1000).toISOString();
+            for(const day of p.days){day.revision++;day.updatedAt=p.updatedAt;}
+            routes.writeRouteHistory(c.storage,changed,c.ids);
+        });
         const samePreview=c.checkpoint();
         await c.run(()=>routes.writeVerifiedPendingWorkbookRoute(c.storage,[c.localIds[0]],
             "2026-12-11T12:00:00Z",c.ids,{[c.localIds[0]]:["WO-DIFFERENT"]},null,
@@ -3069,9 +3085,11 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+1);
         const remote=(await a.call("activeRouteRead")).record.payload;
         assert.equal(remote.history.pending,null);
+        assert.notEqual(remote.history.activePlan.planId,oldPlanId,"confirmed replacement must not rebase onto the old plan");
+        assert.deepEqual(remote.history.activePlan.days[0].completedWorkItems??[],[],"retire old acknowledged progress");
         assert.equal(remote.history.activePlan.days[0].dayContext.routeDate,"2026-12-10");
         assert.deepEqual(remote.history.activePlan.workItems.filter(w=>w.kind==="workbook").map(w=>w.workItemId),["WO-FRESH"]);
-        assert.equal((await b.run(()=>b.mounted.refresh())).status,"synced");
+        assert.deepEqual(await b.run(()=>b.mounted.refresh()),{status:"synced",projected:true});
         assert.equal((await c.run(()=>c.mounted.refresh())).status,"review");
         assert.equal(c.read().pending.orderIdsByStopId[c.localIds[0]][0],"WO-DIFFERENT");
         c.restoreFixtureCheckpoint(samePreview);
@@ -3079,6 +3097,8 @@ test("confirmed workbook start publishes from local-only preview to three joined
         for(const d of [a,b,c]){
             assert.equal(d.mounted.writerGate.readBoundary(),null);
             assert.equal(d.read().pending,null);
+            assert.equal(d.read().activePlan.planId,remote.history.activePlan.planId);
+            assert.deepEqual(d.read().activePlan.days[0].completedWorkItems??[],[]);
             assert.deepEqual(d.read().google.routeIds,d.localIds);
             assert.deepEqual(d.read().basic.routeIds,d.localIds);
             assert.equal(d.read().google.orderIdsByStopId[d.localIds[0]][0],"WO-FRESH");

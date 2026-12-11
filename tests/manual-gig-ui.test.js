@@ -109,7 +109,22 @@ test("manual gigs are reapplied after Start New Route without changing pending i
     assert.match(manualGigSource, /setGigRouteMembership\(/);
     assert.match(manualGigSource, /if \(routeHistory\.pending\?\.routeIds\.length\) return/);
     assert.doesNotMatch(manualGigSource, /stageWorkbookRoute\(/);
-    assert.match(appSource, /const started = startPendingRoute\(\s*routeHistory,\s*savedJobIds\(\),\s*globalThis\.FMRWorkdayContext\.defaultDayContext\(\),\s*\)/);
+
+    const start = appSource.indexOf("if (els.startNewRoute) {");
+    const end = appSource.indexOf("function openGoogleInsertionCityPicker", start);
+    assert.ok(start >= 0 && end > start);
+    const handler = appSource.slice(start, end);
+    assert.match(handler, /const started = startPendingRoute\(\s*routeHistory,\s*savedJobIds\(\),\s*globalThis\.FMRWorkdayContext\.defaultDayContext\(\),\s*globalThis\.FMRLocalWorkWriterGate\s*\?\s*globalThis\.FMRManualGigs\.readSyncGigs\(\)\s*:\s*\[\],\s*\)/);
+    assert.match(handler, /routeHistory = writeRouteHistory\(\s*localStorage,\s*started\.history,\s*savedJobIds\(\),\s*\{ownerAction:"workbook-start"\},\s*\)/);
+    assert.equal([...handler.matchAll(/writeRouteHistory\(/g)].length, 1);
+    assert.doesNotMatch(handler, /stageWorkbookRoute\(|setGigRouteMembership\(/);
+    const owner = fs.readFileSync(path.join(root, "route-history.js"), "utf8");
+    const from = owner.indexOf("function startPendingRoute(");
+    const to = owner.indexOf("function completeActivePlanStop(", from);
+    assert.ok(from >= 0 && to > from);
+    const replacement = owner.slice(from, to);
+    assert.match(replacement, /for \(const gig of selectedGigs\)\s*\{\s*if \(gig\.routeIncluded\)\s*fresh = setGigRouteMembership\(fresh, gig, true, validIds\)/);
+    assert.match(replacement, /history: markDayContextReplacement\(attachCompatibility\(\{\s*activePlan: fresh\.activePlan,\s*pending: fresh\.pending,\s*\}\)\)/);
 });
 
 test("address deletion is blocked before it can orphan manual gigs", () => {
