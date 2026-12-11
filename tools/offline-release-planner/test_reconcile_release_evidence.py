@@ -28,6 +28,14 @@ class ReconciliationTests(unittest.TestCase):
         self.assertFalse(result['liveExecutionAuthorized'])
         self.assertTrue(result['remainingStops'])
 
+    def test_current_approved_reference_reconciles_offline_only(self):
+        from release_procedure import approved_hash
+        identity, cloud = records()
+        cloud['configurationFingerprint'] = approved_hash()
+        result = reconcile(identity, cloud)
+        self.assertEqual(result['configurationFingerprint'], approved_hash())
+        self.assertFalse(result['liveExecutionAuthorized'])
+
     def test_inconsistent_cloud_evidence_stops(self):
         cases = {'mode': 'other', 'commit': HEAD, 'buildId': 'other',
                  'capturedAt': '2026-12-08T05:00:00Z', 'candidate': OLD,
