@@ -19,10 +19,13 @@ def verify(pr_number, api, expected=None):
         head, base = pr["head"]["sha"], pr["base"]["sha"]
         if not all(isinstance(s, str) and SHA.fullmatch(s) for s in (head, base)):
             return False
-        if pr["base"]["ref"] != "main" or pr["head"]["repo"]["full_name"] != REPO:
+        if (pr["base"]["ref"] != "main" or pr["head"]["repo"]["full_name"] != REPO
+                or pr["base"]["repo"]["full_name"] != REPO):
             return False
         files = api(f"{prefix}/pulls/{pr_number}/files?per_page=100")
-        if not isinstance(files, list) or len(files) != 1 or files[0].get("filename") not in PROTECTED:
+        if (not isinstance(files, list) or len(files) != 1
+                or pr.get("changed_files") != 1
+                or files[0].get("filename") not in PROTECTED):
             return False
         path = files[0]["filename"]
         if files[0].get("status") != "modified":

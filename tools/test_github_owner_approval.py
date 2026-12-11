@@ -9,7 +9,7 @@ BODY = '\n'.join((PREFIX, 'PR: 329', f'HEAD: {A}', 'PATH: CONTRACT.md', f'BEFORE
 
 def fixture():
     return {
-        f'{P}/pulls/329': {'state':'open', 'head':{'sha':A,'repo':{'full_name':REPO}},'base':{'sha':B,'ref':'main'}},
+        f'{P}/pulls/329': {'state':'open', 'changed_files':1, 'head':{'sha':A,'repo':{'full_name':REPO}},'base':{'sha':B,'ref':'main','repo':{'full_name':REPO}}},
         f'{P}/pulls/329/files?per_page=100': [{'filename':'CONTRACT.md','status':'modified'}],
         f'{P}/contents/CONTRACT.md?ref={B}': {'sha':B},
         f'{P}/contents/CONTRACT.md?ref={A}': {'sha':C},
@@ -40,3 +40,11 @@ class AdapterTests(unittest.TestCase):
         d=fixture();d[f'{P}/pulls/329']['base']['ref']='other';self.assertFalse(verify(329,lambda p:d[p]))
 
 if __name__=='__main__': unittest.main()
+
+class IncompleteEvidenceTests(unittest.TestCase):
+    def test_file_count_disagreement(self):
+        d=fixture();d[f'{P}/pulls/329']['changed_files']=2
+        self.assertFalse(verify(329,lambda p:d[p]))
+    def test_wrong_base_repo(self):
+        d=fixture();d[f'{P}/pulls/329']['base']['repo']['full_name']='other/repo'
+        self.assertFalse(verify(329,lambda p:d[p]))
