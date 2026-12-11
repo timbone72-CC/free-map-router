@@ -53,6 +53,28 @@ class ProductionApprovalTests(unittest.TestCase):
     def test_wrong_base_repo(self):
         d=fixture();d[P+'/pulls/329']['base']['repo']['full_name']='other/repo'
         self.assertFalse(allowed(target(),report(),lambda p:d[p]))
+    def test_wrong_report_blob(self):
+        d=fixture();r=report();r['protected_evidence']['after_blob']='f'*40
+        self.assertFalse(allowed(target(),r,lambda p:d[p]))
+    def test_missing_evidence(self):
+        d=fixture();r=report();del r['protected_evidence']
+        self.assertFalse(allowed(target(),r,lambda p:d[p]))
+    def test_multiple_files_in_github(self):
+        d=fixture();d[P+'/pulls/329/files?per_page=100'].append({'filename':'app.js','status':'added'})
+        self.assertFalse(allowed(target(),report(),lambda p:d[p]))
+    def test_no_network_fails_closed(self):
+        self.assertFalse(allowed(target(),report(),lambda p:(_ for _ in ()).throw(OSError('offline'))))
+    def test_changed_base_during_review(self):
+        d=fixture();n=[0]
+        def api(path):
+            if path==P+'/pulls/329':
+                n[0]+=1
+                if n[0]>1:
+                    import copy
+                    pr=copy.deepcopy(d[path]);pr['base']['sha']='e'*40;return pr
+            return d[path]
+        self.assertFalse(allowed(target(),report(),api))
+
     def test_ordinary_unchanged(self):
         self.assertTrue(allowed(target(),{'protected_changes':[]},lambda p:1/0))
 
