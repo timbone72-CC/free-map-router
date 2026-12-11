@@ -178,7 +178,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
         // Separate these revised workspace assets from older cached copies.
         html=html.replace(
             /(data-fmr-src="(?:app|manual-gigs|manual-work-library|gig-contract|route-history|work-item-planning|google-route-browser|work-item-planning-runtime|fmr-shared-sync-ui|route-plan-controls|route-work-controls|workday-context)[.]js[?]v=)([^"]+)"/g,
-            (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs5':/(?:route-history|manual-work-library|fmr-shared-sync-ui|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs3':/app[.]js[?]v=$/.test(prefix)?'-rs2':'-rs1')+'"'
+            (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs5':/route-history[.]js[?]v=$/.test(prefix)?'-rs4':/(?:app|manual-work-library|fmr-shared-sync-ui|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs3':'-rs1')+'"'
         );
     }
     if(routeTest==="owner"){
