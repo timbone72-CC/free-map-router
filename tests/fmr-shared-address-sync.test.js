@@ -2664,3 +2664,30 @@ test("confirmed route isolation refuses overlapping aliases and a retired disput
     assert.deepEqual(await c.inspect(),pending);assert.deepEqual(f.local.readStops(),local);
     assert.equal(f.calls.length,calls);
 });
+
+test("confirmed ordinary address receipt releases route mapping after an interrupted read without projecting or reposting",async()=>{
+    const f=fixture(),c=f.controller();
+    const stops=Array.from({length:17},(_,i)=>stop("stop-"+i,(100+i)+" Example St"));
+    const mapping=f.seedMany(stops);
+    await c.initialize(f.snapshot(),mapping);
+    const changed=stops.slice(0,4).map((s,i)=>({...s,addressAliases:[(200+i)+" Alias St"]}));
+    await c.saveStops([...changed,...stops.slice(4)],stops);
+    f.snapshotTransform(()=>{throw Object.assign(Error("read busy"),{code:"SHARED_RECORD_CHANGED",statusCode:409});});
+    assert.equal((await c.resume()).paused,true);
+    const pending=await c.inspect();
+    assert.equal(pending.length,1);assert.ok(pending[0].receipt);
+    assert.equal(f.calls.length,1);
+    f.snapshotTransform(null);
+    await assert.rejects(c.withVerifiedRouteMapping({online:true,allowDisplayPending:true,allowUnrelated:true},()=>assert.fail("blocked mapping")),{code:"SYNC_PENDING_REVIEW"});
+    const original=f.local.readStops(),refs=structuredClone(f.references),remote=structuredClone(f.record());
+    f.protect(true);
+    const result=await c.reconcileConfirmedAddressReceipt();
+    assert.equal(result.applied,true);assert.equal(result.pending,0);
+    assert.deepEqual(await c.inspect(),[]);
+    assert.deepEqual(f.local.readStops(),original);assert.deepEqual(f.references,refs);
+    assert.deepEqual(f.record(),remote);assert.equal(f.calls.length,1);assert.equal(f.projections.length,0);
+    await c.withVerifiedRouteMapping({online:true,allowDisplayPending:true,allowUnrelated:true},m=>{
+        assert.equal(m.references.length,17);
+        assert.deepEqual(new Set(m.references.map(r=>r.localId)),new Set(stops.map(s=>s.id)));
+    });
+});

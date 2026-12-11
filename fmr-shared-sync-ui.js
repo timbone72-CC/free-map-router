@@ -447,14 +447,6 @@
                 if(disposed)return;
                 if(rememberCooldown())return cooldownState();
                 if(retryRateLimited){periodic=false;retryRateLimited=false;}
-                if(activeRoute?.writerGate.canWrite()===false){
-                    if(connection.isConnected())await activeRoute.refresh();
-                    rememberCooldown();
-                    if(activeRoute.writerGate.canWrite()!==false)return resume({periodic});
-                    state={status:"paused",code:"LOCAL_WORK_PENDING",count:0};
-                    display();
-                    return state;
-                }
                 if(running){
                     // An explicit save or manual sync must not be swallowed by
                     // a read-only periodic pass. Coalesce one full follow-up.
@@ -468,6 +460,23 @@
                 running=(async()=>{
                     sync.disabled=true;
                     try{
+                        if(activeRoute?.writerGate.canWrite()===false){
+                            if(connection.isConnected()){
+                                // The exact confirmed address receipt may be
+                                // preventing recovery of this route-slot write.
+                                // Do not drain unconfirmed saves or project data.
+                                if(activeRoute.writerGate.readBoundary?.()?.kind==="route-slot"){
+                                    const receipt=await controller.reconcileConfirmedAddressReceipt();
+                                    state=receipt;
+                                    if(rememberCooldown())return cooldownState();
+                                    if(receipt.paused)return state;
+                                }
+                                await activeRoute.refresh();
+                            }
+                            if(rememberCooldown())return cooldownState();
+                            if(activeRoute.writerGate.canWrite()===false)
+                                return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
+                        }
                         const result=await controller.resume({incomingOnly:periodic});
                         state=result;
                         if(rememberCooldown())return cooldownState();

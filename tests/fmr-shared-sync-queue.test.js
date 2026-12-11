@@ -162,3 +162,31 @@ test("IndexedDB distinguishes quota from unavailable transactions",async()=>{
     assert.equal(value,"old");errorName=null;
     await store.replace("key","new");assert.equal(value,"new");
 });
+
+test("receipt-only recovery never dispatches or applies an unconfirmed queued intent",async()=>{
+    const f=fixture(),q=f.queue(),first=f.envelope(),second=f.envelope("2 Example St");
+    await q.enqueue(first);f.online(true);f.localFail(true);
+    assert.equal((await q.resume()).paused,true);
+    await q.enqueue(second);
+    const saved=await q.inspect();assert.ok(saved[0].receipt);assert.equal(saved[1].receipt,null);
+    const intents=structuredClone(f.intents);
+    f.localFail(false);
+    assert.deepEqual(await q.reconcileConfirmedAddressReceipt(),{pending:1,paused:false,applied:true});
+    assert.deepEqual(await q.inspect(),[saved[1]]);
+    assert.deepEqual(await q.reconcileConfirmedAddressReceipt(),{pending:1,paused:false,applied:false});
+    assert.deepEqual(await q.inspect(),[saved[1]]);assert.deepEqual(f.calls,[first]);
+    assert.deepEqual(f.intents,intents);
+});
+
+test("receipt-only recovery retains exact evidence on offline, authorization or persistence failure",async()=>{
+    const f=fixture(),q=f.queue();await q.enqueue(f.envelope());f.online(true);f.localFail(true);
+    await q.resume();const saved=await q.inspect();assert.ok(saved[0].receipt);
+    f.localFail(false);f.online(false);
+    assert.deepEqual(await q.reconcileConfirmedAddressReceipt(),{pending:1,paused:false,applied:false});
+    f.online(true);f.allowed(false);await assert.rejects(q.reconcileConfirmedAddressReceipt(),{code:"SYNC_LOCAL_DENIED"});
+    f.allowed(true);f.storageFail(true);
+    assert.equal((await q.reconcileConfirmedAddressReceipt()).pending,1);
+    assert.deepEqual(await q.inspect(),saved);assert.equal(f.calls.length,1);
+    f.storageFail(false);
+    assert.equal((await q.reconcileConfirmedAddressReceipt()).applied,true);assert.equal(f.calls.length,1);
+});
