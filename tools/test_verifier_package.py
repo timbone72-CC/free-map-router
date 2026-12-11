@@ -26,8 +26,11 @@ class PackageTests(unittest.TestCase):
                 (p/name).write_bytes((ROOT/name).read_bytes())
             (p/'publish-policy.py').write_bytes((ROOT/'verifier-integration/publisher-policy.py').read_bytes())
             (p/'test-dynamic-approval.py').write_bytes((ROOT/'verifier-integration/test-dynamic-approval.py').read_bytes())
+            (p/'test-production-approval.py').write_bytes((ROOT/'verifier-integration/test-production-approval.py').read_bytes())
             run=subprocess.run([sys.executable,'-B','test-dynamic-approval.py'],cwd=p,capture_output=True,text=True)
             self.assertEqual(run.returncode,0,run.stderr)
+            run2=subprocess.run([sys.executable,'-B','test-production-approval.py'],cwd=p,capture_output=True,text=True)
+            self.assertEqual(run2.returncode,0,run2.stderr)
 
     def test_publisher_imports_from_flat_image_directory(self):
         with tempfile.TemporaryDirectory() as d:
