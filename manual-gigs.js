@@ -42,6 +42,7 @@
     const { addressKey, normalizeAddress, normalizeStop } = stopContract;
     const {
         DEFAULT_ALERT_LEAD_DAYS,
+        MANUAL_WORK_STORAGE_KEY,
         advanceTemplateDue,
         dueCounts,
         dueState,
@@ -218,11 +219,19 @@
                 if (!api) throw Error("Google connection is not ready. Tap Sync Library to retry.");
                 const remote = await api.read("manualWork", parseManualWorkRecord);
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
-                const local = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
-                const baseline = JSON.stringify(manualWorkLibrary);
-                const storedBaseline = JSON.stringify(readManualWork(localStorage));
                 const observedKey = "fmr_manual_work_observed_v1";
                 const observedRaw = localStorage.getItem(observedKey);
+                const baseline = JSON.stringify(manualWorkLibrary);
+                // The existing API has just authenticated, parsed and verified
+                // the remote record. Exact equality with both local copies
+                // and the observed baseline means there is nothing to merge.
+                // Do not normalize away a different or damaged stored value.
+                if (quiet && observedRaw === baseline &&
+                    localStorage.getItem(MANUAL_WORK_STORAGE_KEY) === baseline &&
+                    JSON.stringify(remote.record) === baseline)
+                    return {saved:true,restoredCount:0};
+                const local = mergeManualWorkLibraries(readManualWork(localStorage), manualWorkLibrary);
+                const storedBaseline = JSON.stringify(readManualWork(localStorage));
                 const observed = observedRaw === null ? null : parseManualWorkRecord(observedRaw);
                 const delta = api.planDelta("manualWork", observed, local, remote.record);
                 if (quiet && delta.changed) return {saved:false,restoredCount:0};
