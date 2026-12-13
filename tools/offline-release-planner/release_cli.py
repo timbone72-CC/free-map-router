@@ -10,10 +10,10 @@ import sys
 from candidate_release_plan import PROJECT, REGION, SERVICE, REPOSITORY, require, revision_name
 from cloud_release_backend import CloudBackend
 from cloud_release_transport import CloudTransport
-from collect_cloud_evidence import gcloud_read, registry_digest, strict_json
-from release_execution import execute_release
+from collect_cloud_evidence import gcloud_read, named_traffic, registry_digest, strict_json
+from release_execution import ExecutionStopped, execute_release
 from release_identity_adapter import REPO, WORKFLOW_ID, normalize_identity
-from release_lock import release_lock
+from release_lock import ReleaseLockError, release_lock
 from release_procedure import approved_hash, prepare
 
 
@@ -38,6 +38,40 @@ def verify_protection(p):
 def bounded_rows(response, key):
     require(response['total_count'] == len(response[key]) <= 100, 'Incomplete GitHub result')
     return response[key]
+
+
+BUILD_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def discover_build(pr, read):
+    # Exact merge identity, not the newest build or the current main head.
+    # Refuse ambiguous evidence rather than choose a build for the owner.
+    commit = pr['merge_commit_sha']
+    require(pr['merged'] is True and pr['state'] == 'closed' and
+            pr['base'] == 'main' and pr['head_repo_full_name'] == REPO and
+            isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit),
+            'Cannot discover build for unmerged or foreign pull request')
+    rows = read(['builds', 'list', '--region=global',
+                 '--filter=substitutions.COMMIT_SHA='+commit+' AND status=SUCCESS',
+                 '--limit=2'])
+    require(isinstance(rows, list) and len(rows) == 1,
+            'No unique successful build; supply exact build ID after review')
+    row = rows[0]
+    require(row.get('projectId') == PROJECT and row.get('status') == 'SUCCESS' and
+            row.get('substitutions', {}).get('COMMIT_SHA') == commit and
+            isinstance(row.get('id'), str) and BUILD_ID.fullmatch(row['id']),
+            'Discovered build identity mismatch')
+    return row['id']
+
+
+def discover_previous(production, read):
+    # The explicit production pin is never inferred or replaced.
+    service = read(['run', 'services', 'describe', SERVICE, '--region='+REGION])
+    require(service['metadata']['name'] == SERVICE, 'Wrong service')
+    desired, observed = named_traffic(service, 'spec'), named_traffic(service, 'status')
+    require(desired == observed and desired[0] == production,
+            'Production pin or observed routing differs; inspect before release')
+    return revision_name(desired[1])
 
 
 def fresh_identity(pr_number, build_id, read, gh=github_read):
@@ -74,6 +108,8 @@ def fresh_identity(pr_number, build_id, read, gh=github_read):
         selected.append(match)
     evidence = dict(repository=REPO, queriedHead=head, workflow_runs=runs,
                     statuses=selected, verify_check=verify[0])
+    if build_id is None:
+        build_id = discover_build(pr, read)
     raw_build = read(['builds', 'describe', build_id])
     require(raw_build['id'] == build_id, 'Wrong build ID')
     build = dict(id=raw_build['id'], project=raw_build['projectId'], status=raw_build['status'],
@@ -113,27 +149,94 @@ def confirm(scope, ask=input):
     require(ask('Type '+phrase+' to authorize this exact scope: ') == phrase, 'Release not approved')
 
 
-def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release_lock):
-    require(args.pr > 0 and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', args.build_id),
-            'Exact PR and build ID required')
+# Only fixed repository-owned diagnostics are exposed. Never print raw
+# provider responses, stderr, configuration values or arbitrary exceptions.
+DIAGNOSTIC_STAGES = {
+    'inputs': 'release inputs',
+    'identity': 'GitHub and exact Cloud Build evidence',
+    'scope': 'registry digest and candidate routing',
+    'configuration': 'approved configuration reference',
+    'lock': 'release lock and initial preflight',
+    'recheck': 'fresh approval-scope identity',
+    'approval': 'interactive owner confirmation',
+    'transaction': 'protected transaction or read-only validation',
+}
+DIAGNOSTIC_REASONS = {
+    'Required main protection missing': 'Required main protection is missing.',
+    'Missing unambiguous successful CI': 'Exact-head CI has not been proven successful.',
+    'Missing unambiguous preservation success': 'Independent preservation has not been proven successful.',
+    'Wrong preservation publisher': 'Preservation is not from the trusted publisher.',
+    'No unique successful build; supply exact build ID after review': 'No unique successful build; inspect builds for this exact merge.',
+    'Build does not match successful merged commit': 'Build does not match the successful protected merge.',
+    'Production pin or observed routing differs; inspect before release': 'Production pin or observed routing differs.',
+    'Configuration drift': 'Live service configuration differs from the approved reference.',
+    'Candidate revision configuration drift': 'Candidate configuration differs from the approved baseline.',
+    'Registry digest changed': 'The exact commit image digest changed.',
+    'Previous candidate not healthy': 'Previous candidate health was not confirmed.',
+    'Previous image unavailable': 'Previous immutable image is unavailable.',
+    'Unexpected initial template revision': 'Service template does not match the expected previous revision.',
+    'Another FRN release is running': 'Another release holds the existing host lock.',
+    'Cannot safely acquire FRN release lock': 'The existing host lock could not be safely acquired.',
+    'Interactive owner terminal required': 'An interactive owner terminal is required.',
+    'Release not approved': 'The exact release scope was not confirmed.',
+    'GitHub or build evidence changed': 'GitHub or build evidence changed during verification.',
+    'State changed before mutation': 'The protected state changed before mutation.',
+    'Cloud service changed before mutation': 'The service changed before mutation.',
+    'Operation outcome uncertain; inspect before retry': 'The provider operation outcome is uncertain.',
+    'Cloud read failed': 'An authenticated Cloud read failed.',
+    'Exact revision health log unavailable': 'Exact revision health evidence is unavailable.',
+}
+
+
+def failure_notice(stage, error):
+    label = DIAGNOSTIC_STAGES.get(stage, 'release verification')
+    reason = 'Required evidence unavailable, inconsistent, or outcome uncertain.'
+    if type(error) in (ValueError, RuntimeError, ExecutionStopped, ReleaseLockError):
+        if len(error.args) == 1 and type(error.args[0]) is str:
+            reason = DIAGNOSTIC_REASONS.get(error.args[0], reason)
+    elif isinstance(error, KeyboardInterrupt):
+        reason = 'Operation interrupted.'
+    return ('STOP at '+label+': '+reason+
+            ' Do not rerun a mutation without inspecting current state.')
+
+
+def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release_lock,
+        report=lambda stage: None):
+    report('inputs')
+    require(args.pr > 0 and (args.build_id is None or BUILD_ID.fullmatch(args.build_id)),
+            'Exact PR and optional build ID required')
     require(re.fullmatch(r'[^\s@]+@[^\s@]+', args.account), 'Designated account required')
     read = lambda fields: cloud_read([*fields, '--account='+args.account])
+    report('identity')
     identity = fresh_identity(args.pr, args.build_id, read, gh)
+    report('scope')
+    # Discovery is read-only. Freeze the selected identities for all later
+    # exact checks; never discover again during an authorized transaction.
+    from copy import copy
+    args = copy(args)
+    args.build_id = identity['build']['id']
+    if args.previous is None:
+        args.previous = discover_previous(revision_name(args.production), read)
     scope, bundle = scope_and_bundle(args, identity, read)
+    report('configuration')
     fingerprint = approved_hash()
     if getattr(args, 'restoration_receipt', None):
         from isolated_cloud import load_restoration
         scope['restoration'] = load_restoration(args.restoration_receipt,scope['production'],scope['previous'],fingerprint)
     def authorize(requested):
+        report('recheck')
         require(requested == scope, 'Unexpected approval scope')
         current = fresh_identity(args.pr, args.build_id, read, gh)
         require(current == identity, 'GitHub or build evidence changed')
         if args.execute:
+            report('approval')
             require(sys.stdin.isatty(), 'Interactive owner terminal required')
             confirm(scope, ask)
+        report('transaction')
         return dict(scope=scope, identity=current)
     backend = CloudBackend(scope=scope, expected_hash=fingerprint, authorize=authorize,
                            transport=CloudTransport(args.account), read=read)
+    report('lock')
     if args.execute:
         result = execute_release(bundle, fingerprint, backend, lock=lock)
         return dict(mode='candidate-transaction', phase=result['phase'], scope=scope,
@@ -148,18 +251,23 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pr', required=True, type=int)
-    for field in ('build-id', 'production', 'previous', 'account'):
+    parser.add_argument('--build-id', help='Exact successful build ID; omit for unique merged-commit lookup')
+    parser.add_argument('--previous', help='Exact tagged candidate; omit to read current verified routing')
+    for field in ('production', 'account'):
         parser.add_argument('--'+field, required=True)
     parser.add_argument('--restoration-receipt', help='Explicit reviewed isolated restoration completion receipt')
     parser.add_argument('--execute', action='store_true', help='Separately authorized candidate release; interactive confirmation required')
     args = parser.parse_args()
+    stage = 'inputs'
+    def report(value):
+        nonlocal stage
+        stage = value
     try:
-        result = run(args)
+        result = run(args, report=report)
         print(json.dumps(result, indent=2))
         return 1 if result.get('phase') == 'rolledBack' else 0
-    except (Exception, KeyboardInterrupt):
-        # Cloud responses may contain configuration values; never print them.
-        print('STOP: release checks failed or outcome uncertain. Do not rerun a mutation without inspecting current state.', file=sys.stderr)
+    except (Exception, KeyboardInterrupt) as error:
+        print(failure_notice(stage, error), file=sys.stderr)
         return 1
 
 
