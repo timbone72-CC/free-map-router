@@ -1216,7 +1216,7 @@ function getFilteredAddressRows() {
     updateAddressFilterOptions(
         els.addressTownFilter,
         ["All", ...options.towns],
-        "All towns",
+        "All cities",
     );
     updateAddressFilterOptions(
         els.addressCountyFilter,
