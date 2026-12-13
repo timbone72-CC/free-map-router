@@ -3176,6 +3176,11 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal((await c.run(()=>c.mounted.refresh())).status,"review");
         assert.equal(c.read().pending.orderIdsByStopId[c.localIds[0]][0],"WO-DIFFERENT");
         c.restoreFixtureCheckpoint(samePreview);
+        await c.run(()=>gigs.writeGigs(c.storage,c.readGigs().map(g=>({...g,notes:"independent local edit"})),c.ids));
+        const independentConflict=await c.run(()=>c.mounted.refresh());
+        assert.equal(independentConflict.code,"ROUTE_DEVICE_LOCAL_ONLY_REVIEW");
+        assert.equal(c.readGigs().find(g=>g.id===gig.id).notes,"independent local edit");
+        c.restoreFixtureCheckpoint(samePreview);
         assert.equal((await c.run(()=>c.mounted.refresh())).status,"synced");
         assert.equal(c.readPlans().find(p=>p.workItemId==="orphan-september").serviceMinutes,5);
         // A fence with no changed local bytes cannot block future reception.
