@@ -74,6 +74,88 @@ class CliTests(unittest.TestCase):
             return run(cloud.args, gh=cloud.gh, cloud_read=cloud.read,
                        ask=lambda _: answer, lock=lambda: _locked_home(Path(home)))
 
+    def test_read_only_discovery_reuses_exact_existing_gates(self):
+        cloud = Inputs()
+        cloud.args.build_id = cloud.args.previous = None
+        original = cloud.read
+        queries = []
+        def read(args):
+            if args[:2] == ['builds', 'list']:
+                queries.append(args)
+                self.assertIn('--filter=substitutions.COMMIT_SHA='+COMMIT+' AND status=SUCCESS', args)
+                self.assertIn('--region=global', args)
+                return [original(['builds', 'describe', cloud.scope['buildId']])]
+            return original(args)
+        cloud.read = read
+        result = self.invoke(cloud)
+        self.assertEqual(result['scope'], cloud.scope)
+        self.assertEqual(len(queries), 1)
+        self.assertEqual(cloud.writes, [])
+        self.assertIsNone(cloud.args.build_id)
+        self.assertIsNone(cloud.args.previous)
+
+    def test_discovery_refuses_missing_ambiguous_or_wrong_build(self):
+        for mode in ('empty', 'multiple', 'wrong-commit', 'wrong-project', 'failed'):
+            cloud = Inputs()
+            cloud.args.build_id = None
+            original = cloud.read
+            def read(args):
+                if args[:2] != ['builds', 'list']:
+                    return original(args)
+                row = original(['builds', 'describe', cloud.scope['buildId']])
+                if mode == 'empty':
+                    return []
+                if mode == 'multiple':
+                    return [row, deepcopy(row)]
+                if mode == 'wrong-commit':
+                    row['substitutions']['COMMIT_SHA'] = 'a'*40
+                if mode == 'wrong-project':
+                    row['projectId'] = 'foreign'
+                if mode == 'failed':
+                    row['status'] = 'FAILURE'
+                return [row]
+            cloud.read = read
+            with self.assertRaises(ValueError):
+                self.invoke(cloud)
+            self.assertEqual(cloud.writes, [])
+
+    def test_discovery_does_not_adopt_changed_production_or_routing(self):
+        for mode in ('wrong-production', 'observed-drift'):
+            cloud = Inputs()
+            cloud.args.previous = None
+            original = cloud.read
+            def read(args):
+                row = original(args)
+                if args[:3] == ['run', 'services', 'describe']:
+                    if mode == 'wrong-production':
+                        row['spec']['traffic'][0]['revisionName'] = NEW
+                        row['status']['traffic'][0]['revisionName'] = NEW
+                    else:
+                        row['status']['traffic'][1]['revisionName'] = NEW
+                return row
+            cloud.read = read
+            with self.assertRaises(ValueError):
+                self.invoke(cloud)
+            self.assertEqual(cloud.writes, [])
+
+    def test_discovered_execution_still_requires_exact_owner_confirmation(self):
+        cloud = Inputs()
+        cloud.args.build_id = cloud.args.previous = None
+        cloud.args.execute = True
+        original = cloud.read
+        def read(args):
+            if args[:2] == ['builds', 'list']:
+                return [original(['builds', 'describe', cloud.scope['buildId']])]
+            return original(args)
+        cloud.read = read
+        with self.assertRaisesRegex(ValueError, 'not approved'):
+            self.invoke(cloud, 'yes')
+        self.assertEqual(cloud.writes, [])
+        result = self.invoke(cloud, 'RELEASE '+NEW)
+        self.assertEqual(result['scope'], cloud.scope)
+        self.assertEqual(result['phase'], 'activated')
+        self.assertEqual(cloud.writes, ['create', NEW])
+
     def test_default_preflight_never_mutates(self):
         cloud = Inputs()
         result = self.invoke(cloud)

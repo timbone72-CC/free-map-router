@@ -10,7 +10,7 @@ import sys
 from candidate_release_plan import PROJECT, REGION, SERVICE, REPOSITORY, require, revision_name
 from cloud_release_backend import CloudBackend
 from cloud_release_transport import CloudTransport
-from collect_cloud_evidence import gcloud_read, registry_digest, strict_json
+from collect_cloud_evidence import gcloud_read, named_traffic, registry_digest, strict_json
 from release_execution import execute_release
 from release_identity_adapter import REPO, WORKFLOW_ID, normalize_identity
 from release_lock import release_lock
@@ -38,6 +38,40 @@ def verify_protection(p):
 def bounded_rows(response, key):
     require(response['total_count'] == len(response[key]) <= 100, 'Incomplete GitHub result')
     return response[key]
+
+
+BUILD_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+def discover_build(pr, read):
+    # Exact merge identity, not the newest build or the current main head.
+    # Refuse ambiguous evidence rather than choose a build for the owner.
+    commit = pr['merge_commit_sha']
+    require(pr['merged'] is True and pr['state'] == 'closed' and
+            pr['base'] == 'main' and pr['head_repo_full_name'] == REPO and
+            isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit),
+            'Cannot discover build for unmerged or foreign pull request')
+    rows = read(['builds', 'list', '--region=global',
+                 '--filter=substitutions.COMMIT_SHA='+commit+' AND status=SUCCESS',
+                 '--limit=2'])
+    require(isinstance(rows, list) and len(rows) == 1,
+            'No unique successful build; supply exact build ID after review')
+    row = rows[0]
+    require(row.get('projectId') == PROJECT and row.get('status') == 'SUCCESS' and
+            row.get('substitutions', {}).get('COMMIT_SHA') == commit and
+            isinstance(row.get('id'), str) and BUILD_ID.fullmatch(row['id']),
+            'Discovered build identity mismatch')
+    return row['id']
+
+
+def discover_previous(production, read):
+    # The explicit production pin is never inferred or replaced.
+    service = read(['run', 'services', 'describe', SERVICE, '--region='+REGION])
+    require(service['metadata']['name'] == SERVICE, 'Wrong service')
+    desired, observed = named_traffic(service, 'spec'), named_traffic(service, 'status')
+    require(desired == observed and desired[0] == production,
+            'Production pin or observed routing differs; inspect before release')
+    return revision_name(desired[1])
 
 
 def fresh_identity(pr_number, build_id, read, gh=github_read):
@@ -74,6 +108,8 @@ def fresh_identity(pr_number, build_id, read, gh=github_read):
         selected.append(match)
     evidence = dict(repository=REPO, queriedHead=head, workflow_runs=runs,
                     statuses=selected, verify_check=verify[0])
+    if build_id is None:
+        build_id = discover_build(pr, read)
     raw_build = read(['builds', 'describe', build_id])
     require(raw_build['id'] == build_id, 'Wrong build ID')
     build = dict(id=raw_build['id'], project=raw_build['projectId'], status=raw_build['status'],
@@ -114,11 +150,18 @@ def confirm(scope, ask=input):
 
 
 def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release_lock):
-    require(args.pr > 0 and re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', args.build_id),
-            'Exact PR and build ID required')
+    require(args.pr > 0 and (args.build_id is None or BUILD_ID.fullmatch(args.build_id)),
+            'Exact PR and optional build ID required')
     require(re.fullmatch(r'[^\s@]+@[^\s@]+', args.account), 'Designated account required')
     read = lambda fields: cloud_read([*fields, '--account='+args.account])
     identity = fresh_identity(args.pr, args.build_id, read, gh)
+    # Discovery is read-only. Freeze the selected identities for all later
+    # exact checks; never discover again during an authorized transaction.
+    from copy import copy
+    args = copy(args)
+    args.build_id = identity['build']['id']
+    if args.previous is None:
+        args.previous = discover_previous(revision_name(args.production), read)
     scope, bundle = scope_and_bundle(args, identity, read)
     fingerprint = approved_hash()
     if getattr(args, 'restoration_receipt', None):
@@ -148,7 +191,9 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pr', required=True, type=int)
-    for field in ('build-id', 'production', 'previous', 'account'):
+    parser.add_argument('--build-id', help='Exact successful build ID; omit for unique merged-commit lookup')
+    parser.add_argument('--previous', help='Exact tagged candidate; omit to read current verified routing')
+    for field in ('production', 'account'):
         parser.add_argument('--'+field, required=True)
     parser.add_argument('--restoration-receipt', help='Explicit reviewed isolated restoration completion receipt')
     parser.add_argument('--execute', action='store_true', help='Separately authorized candidate release; interactive confirmation required')
