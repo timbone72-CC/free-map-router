@@ -46,7 +46,8 @@ function fixture({routeGuard=false}={}) {
         if(!observed.has(operation.operationId))observed.set(operation.operationId,createHash("sha256").update(files[fileId].raw).digest("hex"));
         return {...decision,observedDigest:observed.get(operation.operationId)};
     };
-    let row=null, version=0, writes=[], afterReserve=null, duringPatch=null, failure="", listMode="";
+    let row=null, version=0, writes=[], afterReserve=null, duringPatch=null, failure="", listMode="", folderReads=0;
+    const reads=[];
     const store = {
         async read(kind){assert.equal(kind,"manualWork");return structuredClone(row);},
         async compareAndSet(kind,expected,pending){
@@ -73,18 +74,43 @@ function fixture({routeGuard=false}={}) {
             return Response.json(meta(id));
         }
         assert.equal(options.method,"GET");
+        reads.push(url.toString());
         if(failure==="unconfirmed"&&writes.length)throw Error("simulated unavailable read");
-        if(id===folderId)return Response.json({id:folderId,name:"Free Map Router",
-            mimeType:"application/vnd.google-apps.folder",trashed:false});
+        if(id===folderId){
+            folderReads++;
+            return Response.json({id:folderId,name:listMode==="folder-changed"&&folderReads===2?"Moved folder":"Free Map Router",
+                mimeType:"application/vnd.google-apps.folder",trashed:false});
+        }
         if(url.pathname==="/drive/v3/files"){
-            const found=Object.keys(files).find(key=>url.searchParams.get("q")===
-                "name = '"+files[key].name+"' and '"+folderId+"' in parents and trashed = false");
+            const q=url.searchParams.get("q");
+            const tail=" and '"+folderId+"' in parents and trashed = false";
+            const pair="(name = '"+files[fileId].name+"' or name = '"+files[sharedFileId].name+"')"+tail;
+            if(q===pair){
+                const route=meta(fileId), address=meta(sharedFileId);
+                if(listMode==="duplicate")return Response.json({files:[route,address,{...route,id:"duplicate"}]});
+                if(listMode==="duplicate-shared")return Response.json({files:[route,address,{...address,id:"duplicate"}]});
+                if(listMode==="missing-shared")return Response.json({files:[route]});
+                if(listMode==="wrong-pin")return Response.json({files:[route,{...address,id:"different"}]});
+                if(listMode==="wrong-parent")return Response.json({files:[route,{...address,parents:["other"]}]});
+                if(listMode==="incomplete")return Response.json({files:[route,address],incompleteSearch:true});
+                if(listMode==="paginated"||listMode==="late-duplicate"){
+                    if(!url.searchParams.has("pageToken"))return Response.json({files:[route],nextPageToken:"next"});
+                    assert.equal(url.searchParams.get("pageToken"),"next");
+                    return Response.json({files:listMode==="late-duplicate"?[address,{...route,id:"duplicate"}]:[address]});
+                }
+                return Response.json({files:[route,address]});
+            }
+            const found=Object.keys(files).find(key=>q==="name = '"+files[key].name+"'"+tail);
             assert.ok(found);
             return Response.json({files:found===fileId&&listMode==="duplicate"?
                 [meta(found),{...meta(found),id:"duplicate"}]:[meta(found)]});
         }
         assert.ok(files[id]);
-        return url.searchParams.get("alt")==="media"?new Response(files[id].raw):Response.json(meta(id));
+        if(url.searchParams.get("alt")==="media"){
+            if(listMode==="shared-version-drift"&&id===sharedFileId)files[id].version++;
+            return new Response(files[id].raw);
+        }
+        return Response.json(meta(id));
     };
     const storage = (extra={})=>createActiveRouteStorage({...config,store,fetchImpl,...extra});
     const guard=createSharedLibraryGuard({...scope,folderId,fileId:sharedFileId,existingFileIds:pins,fetchImpl,reservations:store,
@@ -96,7 +122,7 @@ function fixture({routeGuard=false}={}) {
         identity:{address:"2 Example St",addressAliases:[]}}]);
     return {record,addresses,stopId,valid,active,op,storage,addressStorage,addressAuth,addressOp,auth,fetchImpl,store,
         alterRoute:fn=>{const r=JSON.parse(files[fileId].raw);fn(r);files[fileId].raw=JSON.stringify(r);files[fileId].version++;},
-        row:()=>structuredClone(row),writes:()=>[...writes],
+        row:()=>structuredClone(row),writes:()=>[...writes],reads:()=>[...reads],
         backupUnchanged:()=>assert.deepEqual(files[pins.backup],backup),
         drift:id=>{files[id].version++;},
         reserve:fn=>{afterReserve=fn;},pause:fn=>{duringPatch=fn;},
@@ -3289,4 +3315,46 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal(f.writes().filter(x=>x===fileId).length,beforeReceive,"receiver did not publish retired journal");
         f.backupUnchanged();
     }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();d.mounted.dispose();}
+});
+
+test("paired route read searches once and independently confirms both exact files",async()=>{
+    for(const mode of ["","paginated"]){
+        const f=fixture();f.list(mode);
+        const result=await f.storage().read(f.auth);
+        assert.equal(result.record.epoch,f.record.epoch);
+        assert.equal(result.addressRevision,f.addresses.revision);
+        const requests=f.reads().map(v=>new URL(v));
+        assert.equal(requests.length,mode==="paginated"?8:7);
+        assert.equal(requests[0].pathname.split("/").at(-1),folderId);
+        assert.equal(requests.at(-1).pathname.split("/").at(-1),folderId);
+        const lists=requests.filter(u=>u.pathname==="/drive/v3/files");
+        assert.equal(lists.length,mode==="paginated"?2:1);
+        for(const id of [fileId,sharedFileId]){
+            const gets=requests.filter(u=>u.pathname.endsWith("/"+id));
+            assert.equal(gets.length,2);
+            assert.equal(gets[0].searchParams.get("alt"),"media");
+            assert.ok(gets[1].searchParams.has("fields"));
+        }
+        assert.deepEqual(f.writes(),[]);
+    }
+});
+test("paired route read refuses ambiguity or wrong pins before downloading either file",async()=>{
+    for(const [mode,code] of [
+        ["duplicate","DRIVE_RECORD_DUPLICATE"],["duplicate-shared","DRIVE_RECORD_DUPLICATE"],
+        ["late-duplicate","DRIVE_RECORD_DUPLICATE"],["missing-shared","DRIVE_ACCESS_REQUIRED"],
+        ["wrong-pin","DRIVE_RECORD_INVALID"],["wrong-parent","DRIVE_RECORD_INVALID"],
+        ["incomplete","DRIVE_SEARCH_INCOMPLETE"]
+    ]){
+        const f=fixture();f.list(mode);
+        await assert.rejects(f.storage().read(f.auth),{code});
+        assert.equal(f.reads().some(v=>new URL(v).searchParams.get("alt")==="media"),false);
+        assert.deepEqual(f.writes(),[]);
+    }
+});
+test("paired route read fails closed on changed file version or folder scope",async()=>{
+    for(const [mode,code] of [["shared-version-drift","DRIVE_RECORD_CHANGED"],["folder-changed","DRIVE_ACCESS_REQUIRED"]]){
+        const f=fixture();f.list(mode);
+        await assert.rejects(f.storage().read(f.auth),{code});
+        assert.deepEqual(f.writes(),[]);
+    }
 });

@@ -64,11 +64,13 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
             typeof fileIds[k] !== "string" || !/^[A-Za-z0-9_-]{1,256}$/.test(fileIds[k]) ||
             fileIds[k] === folderId || fileIds[k] === WORKBOOK_FOLDER_ID))))
         throw Error("Verified Drive folder and file pins required.");
-    async function read(kind, token) {
-        if (!Object.hasOwn(types, kind)) throw Error("Unknown governed Drive record.");
-        const type = types[kind];
+    async function readRecords(kinds, token) {
+        if (!Array.isArray(kinds) || !kinds.length || kinds.length > 2 ||
+            new Set(kinds).size !== kinds.length || !kinds.every(kind => Object.hasOwn(types, kind)))
+            throw Error("Unknown governed Drive record.");
+        const paired = kinds.length === 2;
         if (typeof token !== "string" || !token || /[\r\n]/.test(token)) throw unavailable();
-        const signal = AbortSignal.timeout(10000);
+        const signal = AbortSignal.timeout(paired ? 20000 : 10000);
         async function get(url, max = 128 * 1024, json = true) {
             try {
                 const response = await fetchImpl(url, {
@@ -89,22 +91,31 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
                 throw unavailable();
             }
         }
-        const folder = await get(urlFor(folderId, { fields: "id,name,mimeType,trashed" }));
-        if (folder?.id !== folderId || folder.name !== DRIVE_FOLDER_NAME ||
-            folder.mimeType !== "application/vnd.google-apps.folder" || folder.trashed !== false) throw accessRequired();
-        let selected = null, pageToken = "", finished = false;
+        async function verifyFolder() {
+            const folder = await get(urlFor(folderId, { fields: "id,name,mimeType,trashed" }));
+            if (folder?.id !== folderId || folder.name !== DRIVE_FOLDER_NAME ||
+                folder.mimeType !== "application/vnd.google-apps.folder" || folder.trashed !== false) throw accessRequired();
+        }
+        await verifyFolder();
+        // Both names are server-owned constants. Search the same pinned folder
+        // once, but establish uniqueness and exact identity for each record.
+        const names = kinds.map(kind => "name = '" + types[kind].name + "'").join(" or ");
+        const nameQuery = paired ? "(" + names + ")" : names;
+        const selected = new Map();
+        let pageToken = "", finished = false;
         const seen = new Set();
         for (let page = 0; page < MAX_PAGES; page++) {
             const list = await get(urlFor(null, {
-                q: "name = '" + type.name + "' and '" + folderId + "' in parents and trashed = false",
+                q: nameQuery + " and '" + folderId + "' in parents and trashed = false",
                 spaces: "drive", fields: "nextPageToken,incompleteSearch,files(" + FIELDS + ")",
                 pageSize: "100", ...(pageToken ? { pageToken } : {}),
             }));
             if (list?.incompleteSearch === true || !Array.isArray(list?.files)) throw incomplete();
             for (const file of list.files) {
-                if (!metadataValid(file, type, folderId)) throw invalid();
-                if (selected) throw duplicate();
-                selected = file;
+                const kind = kinds.find(k => types[k].name === file?.name);
+                if (!kind || !metadataValid(file, types[kind], folderId)) throw invalid();
+                if (selected.has(kind)) throw duplicate();
+                selected.set(kind, file);
             }
             if (list.nextPageToken === undefined || list.nextPageToken === "") { finished = true; break; }
             if (typeof list.nextPageToken !== "string" || list.nextPageToken.length > 4096 || seen.has(list.nextPageToken)) throw incomplete();
@@ -112,21 +123,32 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
             seen.add(pageToken);
         }
         if (!finished) throw incomplete();
-        if (!selected) {
-            if (fileIds) throw accessRequired();
-            return { contents: null, file: null };
+        // Validate every selected pin before downloading either record.
+        for (const kind of kinds) {
+            const file = selected.get(kind);
+            if (!file && fileIds) throw accessRequired();
+            if (file && fileIds && file.id !== fileIds[kind]) throw invalid();
+            if (file && Number(file.size) > (types[kind].maxBytes ?? MAX_BYTES)) throw tooLarge();
         }
-        if (fileIds && selected.id !== fileIds[kind]) throw invalid();
-        const maxBytes = type.maxBytes ?? MAX_BYTES;
-        if (Number(selected.size) > maxBytes) throw tooLarge();
-        const contents = await get(urlFor(selected.id, { alt: "media" }), maxBytes, false);
-        const after = await get(urlFor(selected.id, { fields: FIELDS }));
-        if (!metadataValid(after, type, folderId) || after.id !== selected.id) throw invalid();
-        if (after.version !== selected.version || after.size !== selected.size || Buffer.byteLength(contents, "utf8") !== Number(after.size)) throw changed();
-        // Preserve the original compatible document; use the existing parser
-        // to reject unsupported versions and malformed records.
-        try { type.parse(contents); } catch { throw invalid(); }
-        return { contents, file: after };
+        async function download(kind) {
+            const file = selected.get(kind), type = types[kind];
+            if (!file) return { contents: null, file: null };
+            const contents = await get(urlFor(file.id, { alt: "media" }), type.maxBytes ?? MAX_BYTES, false);
+            const after = await get(urlFor(file.id, { fields: FIELDS }));
+            if (!metadataValid(after, type, folderId) || after.id !== file.id) throw invalid();
+            if (after.version !== file.version || after.size !== file.size || Buffer.byteLength(contents, "utf8") !== Number(after.size)) throw changed();
+            try { type.parse(contents); } catch { throw invalid(); }
+            return { contents, file: after };
+        }
+        const result = {};
+        for (const kind of kinds) result[kind] = await download(kind);
+        // Preserve two folder checks for a paired read, now bracketing both
+        // downloads. No permission, file metadata or content is cached.
+        if (paired) await verifyFolder();
+        return result;
+    }
+    async function read(kind, token) {
+        return (await readRecords([kind], token))[kind];
     }
     async function update(kind, token, file, contents) {
         if (!metadataValid(file, types[kind], folderId) || (fileIds && file.id !== fileIds[kind])) throw invalid();
@@ -142,7 +164,7 @@ function createTransport({ fetchImpl = globalThis.fetch, types = TYPES, fileIds 
         if (!metadataValid(result, types[kind], folderId) || result.id !== file.id || result.version === file.version || Number(result.size) !== Buffer.byteLength(contents)) throw recoveryRequired();
         return result;
     }
-    return Object.freeze({ read, update });
+    return Object.freeze({ read, readRecords, update });
 }
 
 function createGovernedDriveReader({ fetchImpl, fileIds = null, folderId = WORKBOOK_FOLDER_ID } = {}) {
@@ -555,17 +577,21 @@ function createSharedSyncTransport({ fetchImpl, folderId, fileId, existingFileId
 
 // Separate, pinned candidate active-route resource. Never use the rolling
 // backup or permanent record as an automatic route synchronization target.
-function createActiveRouteTransport({ fetchImpl, folderId, fileId, sharedFileId, existingFileIds, parse, maxBytes } = {}) {
+function createActiveRouteTransport({ fetchImpl, folderId, fileId, sharedFileId, existingFileIds, parse, maxBytes, parseShared = null } = {}) {
     const all = Array.isArray(existingFileIds) ? [...existingFileIds, sharedFileId, fileId] : [];
     if (typeof parse !== "function" || !Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > MAX_BYTES ||
         typeof folderId !== "string" || !ID.test(folderId) || folderId === WORKBOOK_FOLDER_ID ||
         all.length !== 8 || new Set(all).size !== 8 || all.some(id =>
             typeof id !== "string" || !ID.test(id) || id === folderId || id === WORKBOOK_FOLDER_ID))
         throw Error("Distinct isolated route and seven existing resource pins required.");
-    const transport = createTransport({ fetchImpl, folderId, fileIds: { activeRoute: fileId },
-        types: Object.freeze({ activeRoute: Object.freeze({ name: "Field Route Navigator Active Route.json", parse, maxBytes }) }) });
+    if (parseShared !== null && typeof parseShared !== "function") throw Error("Shared record parser required.");
+    const transport = createTransport({ fetchImpl, folderId, fileIds: {
+        activeRoute: fileId, ...(parseShared ? { sharedSync: sharedFileId } : {}) },
+        types: Object.freeze({ activeRoute: Object.freeze({ name: "Field Route Navigator Active Route.json", parse, maxBytes }),
+            ...(parseShared ? { sharedSync: Object.freeze({ name: "Field Route Navigator Shared Data.json", parse: parseShared }) } : {}) }) });
     return Object.freeze({
         read: token => transport.read("activeRoute", token),
+        ...(parseShared ? { readPair: token => transport.readRecords(["activeRoute","sharedSync"], token) } : {}),
         update: (token, file, contents) => transport.update("activeRoute", token, file, contents),
     });
 }

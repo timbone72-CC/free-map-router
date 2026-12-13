@@ -36,7 +36,7 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         return r;
     };
     const routeTransport=createActiveRouteTransport({fetchImpl,folderId,fileId,sharedFileId,existingFileIds,
-        parse:parseRoute,maxBytes:engine.MAX_BYTES});
+        parse:parseRoute,maxBytes:engine.MAX_BYTES,parseShared});
     const addressTransport=createSharedSyncTransport({fetchImpl,folderId,fileId:sharedFileId,existingFileIds,parse:parseShared});
     const reservations=store??createFirestoreDriveSaveStore({environment,workspaceId,request});
     if(typeof reservations.read!=="function"||typeof reservations.compareAndSet!=="function")
@@ -80,10 +80,12 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const row=await held(p);
         if(!await reservations.compareAndSet(KIND,row.version,null))throw uncertain();
     }
-    async function snapshot(transport,parse,token,pin) {
-        const raw=await transport.read(token);
+    function snapshotValue(raw,parse,pin) {
         if(raw.file?.id!==pin||typeof raw.contents!=="string")throw uncertain();
         return {file:raw.file,record:parse(raw.contents),digest:hash(raw.contents)};
+    }
+    async function snapshot(transport,parse,token,pin) {
+        return snapshotValue(await transport.read(token),parse,pin);
     }
     const route=token=>snapshot(routeTransport,parseRoute,token,fileId);
     const addresses=token=>snapshot(addressTransport,parseShared,token,sharedFileId);
@@ -98,7 +100,9 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
     async function read(authorize) {
         const g=await gate(authorize,"read");
         const before=await idle();
-        const r=await route(g.accessToken), a=await addresses(g.accessToken);
+        const pair=await routeTransport.readPair(g.accessToken);
+        const r=snapshotValue(pair.activeRoute,parseRoute,fileId),
+            a=snapshotValue(pair.sharedSync,parseShared,sharedFileId);
         verifyRefs(r.record,a.record);
         await gate(authorize,"read",null,g,true);
         const after=await idle();

@@ -299,9 +299,9 @@ async function terminalReadFixture(kind, afterProviderRead = null) {
         if (u.pathname.endsWith("/"+folderId)) return Response.json({
             id:folderId,name:"Free Map Router",mimeType:"application/vnd.google-apps.folder",trashed:false});
         if (u.pathname==="/drive/v3/files") {
-            const id=Object.keys(files).find(id=>u.searchParams.get("q").includes("name = '"+files[id].name+"'"));
-            assert.ok(id);
-            return Response.json({files:[meta(id)]});
+            const ids=Object.keys(files).filter(id=>u.searchParams.get("q").includes("name = '"+files[id].name+"'"));
+            assert.ok(ids.length);
+            return Response.json({files:ids.map(meta)});
         }
         const id=u.pathname.split("/").at(-1);
         assert.ok(files[id]);
@@ -340,7 +340,7 @@ for (const kind of ["shared","route"]) {
         const record=await x.storage.read(x.bound);
         assert.equal(record.record.workspaceId,"first");
         assert.deepEqual(x.counts(),{workspace:kind==="shared"?9:12,binding:3,access:1,
-            provider:kind==="shared"?4:8,reservation:2,session:4});
+            provider:kind==="shared"?4:7,reservation:2,session:4});
     });
     test(kind+" terminal confirmation cannot authorize a write or start without a prior read",async()=>{
         const x=await terminalReadFixture(kind);
