@@ -187,7 +187,7 @@ test("rendered test app and offline manifest share exact isolated marker; ordina
     const manifest=JSON.parse(/const FMR_OFFLINE_MANIFEST = (.*);/.exec(worker.body)[1]);
     assert.equal(manifest.entries.find(e=>e.path==="/app").digest,hash(isolated.body));
     assert.notEqual(manifest.entries.find(e=>e.path==="/app").digest,hash(ordinary.body));
-    assert.ok(manifest.entries.some(e=>e.path==="/fmr-startup.js?v=1.3.4"));
+    assert.ok(manifest.entries.some(e=>e.path==="/fmr-startup.js?v="+e.digest));
 });
 
 test("owner mode uses normal entry, exact registered resource authority and the existing active-route service",async()=>{
