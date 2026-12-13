@@ -45,18 +45,19 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
     // authorize MUST be a trusted server closure, not a client decision.
     // Future binding must independently check device, resource claims,
     // observed route base proof and exact replacement intent.
-    async function gate(authorize,action,operation=null,previous=null) {
-        if(typeof authorize!=="function")throw denied();
-        const g=await authorize({action,...(operation?{operation:structuredClone(operation)}:{})});
+    async function gate(authorize,action,operation=null,previous=null,confirmOnly=false) {
+        if(typeof authorize!=="function"||(confirmOnly&&(action!=="read"||!previous||operation)))throw denied();
+        const g=await authorize({action,...(operation?{operation:structuredClone(operation)}:{}),
+            ...(confirmOnly?{confirmOnly:true}:{})});
         if(!g||g.environment!==environment||g.workspaceId!==workspaceId||g.subject!==subject||
             g.role!=="owner"||g.fullOwnerScope!==true||g.folderId!==folderId||g.fileId!==fileId||
             g.sharedFileId!==sharedFileId||g.grantSubject!==subject||
             (action!=="reconcile"&&(typeof g.deviceId!=="string"||!UUID.test(g.deviceId)))||
-            !text(g.policyVersion)||!text(g.grantGeneration)||!text(g.accessToken)||/[\r\n]/.test(g.accessToken)||
+            !text(g.policyVersion)||!text(g.grantGeneration)||(!confirmOnly&&(!text(g.accessToken)||/[\r\n]/.test(g.accessToken)))||
             (action==="write"&&(g.observedBaseVerified!==true||g.replacementIntentVerified!==true||typeof g.observedDigest!=="string"||!HASH.test(g.observedDigest)))||
             (action==="reconcile"&&(g.recoveryAuthorized!==true||g.recoveryPrincipal!=="private-active-route-admin")))throw denied();
         if(previous&&["deviceId","policyVersion","grantGeneration","observedDigest","recoveryPrincipal"].some(k=>g[k]!==previous[k]))throw denied();
-        return {deviceId:g.deviceId,policyVersion:g.policyVersion,grantGeneration:g.grantGeneration,accessToken:g.accessToken,observedDigest:g.observedDigest,recoveryPrincipal:g.recoveryPrincipal};
+        return {deviceId:g.deviceId,policyVersion:g.policyVersion,grantGeneration:g.grantGeneration,...(confirmOnly?{}:{accessToken:g.accessToken}),observedDigest:g.observedDigest,recoveryPrincipal:g.recoveryPrincipal};
     }
     async function current() {
         const row=await reservations.read(KIND);
@@ -99,7 +100,7 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         const before=await idle();
         const r=await route(g.accessToken), a=await addresses(g.accessToken);
         verifyRefs(r.record,a.record);
-        await gate(authorize,"read",null,g);
+        await gate(authorize,"read",null,g,true);
         const after=await idle();
         if(versionOf(before)!==versionOf(after))throw stale();
         const {lastOperation,...record}=r.record;
