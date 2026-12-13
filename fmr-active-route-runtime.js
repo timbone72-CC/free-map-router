@@ -196,7 +196,7 @@
                             // obsolete route-slot write. If no replacement is
                             // available it returns the existing boundary
                             // review and normal recovery continues below.
-                            if(s.boundary==="route-slot"){
+                            if(s.boundary==="route-slot"&&!s.pending){
                                 const incoming=await runtime.receiveNewer();
                                 if(!(incoming.status==="review"&&
                                     incoming.code==="ROUTE_DEVICE_LOCAL_BOUNDARY"))
