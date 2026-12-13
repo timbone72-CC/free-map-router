@@ -16,9 +16,11 @@ function fixture(){
     const tails=new Map();
     let online=true,allowed=true,lose=false,failLocal=false,protect=false,failHome=false,failCommit=false,snapshotTransform=null,workbookEligible=false,rejectWorkbook=false;
     const projections=[];
+    let baselineReads=0,baselineWrites=0,snapshotReads=0;
     let stops=[],home=null,preference=true,record=createRecord(scope);
     const clone=v=>structuredClone(v);
-    const storage={async read(k){return clone(rows.get(k)??null);},async replace(k,v){if(failCommit&&k.startsWith("address-baseline:")&&v.journal===null)throw Error("fixture interrupted commit");rows.set(k,clone(v));}};
+    const storage={async read(k){if(k.startsWith("address-baseline:"))baselineReads++;return clone(rows.get(k)??null);},
+        async replace(k,v){if(k.startsWith("address-baseline:"))baselineWrites++;if(failCommit&&k.startsWith("address-baseline:")&&v.journal===null)throw Error("fixture interrupted commit");rows.set(k,clone(v));}};
     const locks={request(name,_opts,fn){const task=(tails.get(name)||Promise.resolve()).catch(()=>{}).then(fn);tails.set(name,task);return task;}};
     const local={readStops:()=>clone(stops),readHome:()=>clone(home),
         writeStops(next){if(failLocal)return false;stops=clone(next);return true;},
@@ -29,7 +31,7 @@ function fixture(){
     const request=async(kind,e)=>{
         assert.equal(kind,"sharedSync");
         if(!online)throw Error("offline");
-        if(e===undefined)return snapshotTransform?snapshotTransform(snapshot()):snapshot();
+        if(e===undefined){snapshotReads++;return snapshotTransform?snapshotTransform(snapshot()):snapshot();}
         if(e.workbookCheck)return {eligible:workbookEligible};
         calls.push(clone(e));const {workbook,...baselineProof}=e.proof;proof.verify(e.operation,baselineProof,scope.deviceId);
         let result;
@@ -91,7 +93,8 @@ function fixture(){
     return {controller,snapshot,seed,seedMany,otherDevice,local,calls,references,remote,projections,record:()=>record,rows,storage,locks,request,online:v=>{online=v;},
         snapshotTransform:v=>{snapshotTransform=v;},workbookEligible:v=>{workbookEligible=v;},rejectWorkbook:v=>{rejectWorkbook=v;},
         protect:v=>{protect=v;},failHome:v=>{failHome=v;},failCommit:v=>{failCommit=v;},
-        allowed:v=>{allowed=v;},lose:v=>{lose=v;},failLocal:v=>{failLocal=v;}};
+        allowed:v=>{allowed=v;},lose:v=>{lose=v;},failLocal:v=>{failLocal=v;},
+        counts:()=>({baselineReads,baselineWrites,snapshotReads})};
 }
 test("initial baseline requires exact approved local/server match; never overwrites existing data",async()=>{
     const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
@@ -2690,4 +2693,60 @@ test("confirmed ordinary address receipt releases route mapping after an interru
         assert.equal(m.references.length,17);
         assert.deepEqual(new Set(m.references.map(r=>r.localId)),new Set(stops.map(s=>s.id)));
     });
+});
+
+test("quiet unchanged address pass reuses one recovered baseline and performs no projection or writes",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
+    const mapping={"local-a":f.seed(a),"local-b":f.seed(b)},c=f.controller();
+    await c.initialize(f.snapshot(),mapping);
+    const counts=f.counts(),before=f.local.readStops();
+    assert.deepEqual(await c.resume({incomingOnly:true}),{pending:0,paused:false,projected:false});
+    assert.deepEqual(f.counts(),{baselineReads:counts.baselineReads+1,
+        baselineWrites:counts.baselineWrites,snapshotReads:counts.snapshotReads+1});
+    assert.deepEqual(f.local.readStops(),before);
+    assert.deepEqual(f.projections,[]);
+    assert.deepEqual(f.calls,[]);
+    // A normal sending pass must still refresh after queue processing.
+    const later=f.counts();
+    await c.resume();
+    assert.ok(f.counts().baselineReads>=later.baselineReads+2);
+});
+
+test("quiet unchanged revision still rejects altered remote bytes and unexpected local edits",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.snapshotTransform(s=>{s.record.stops[server].notes.value="different bytes";return s;});
+    assert.equal((await c.resume({incomingOnly:true})).code,"SYNC_SNAPSHOT_CONFLICT");
+    f.snapshotTransform(null);
+    f.local.writeStops([stop("local-a","1 Example St",{notes:"unsaved"})]);
+    assert.equal((await c.resume({incomingOnly:true})).code,"SYNC_LOCAL_CONFLICT");
+    assert.equal(f.local.readStops()[0].notes,"unsaved");
+    assert.deepEqual(f.calls,[]);
+});
+
+test("quiet same-revision pass still projects a locally incomplete acknowledged snapshot",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    f.remote([remoteEdit(f.record(),server,"notes","received")]);
+    const key=[...f.rows.keys()].find(k=>k.startsWith("address-baseline:"));
+    const row=f.rows.get(key);
+    // A stored receipt can advance the snapshot before unrelated remote
+    // fields have been applied. The fast path must not hide that work.
+    f.rows.set(key,{...row,snapshot:f.snapshot()});
+    assert.equal((await c.resume({incomingOnly:true})).projected,true);
+    assert.equal(f.local.readStops()[0].notes,"received");
+    assert.equal(f.projections.length,1);
+    assert.deepEqual(f.calls,[]);
+});
+
+test("quiet unchanged record retains new proof bytes without rewriting local addresses",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    const counts=f.counts();
+    f.snapshotTransform(s=>{s.proofs.root="b".repeat(64);return s;});
+    assert.equal((await c.resume({incomingOnly:true})).projected,false);
+    const key=[...f.rows.keys()].find(k=>k.startsWith("address-baseline:"));
+    assert.equal(f.rows.get(key).snapshot.proofs.root,"b".repeat(64));
+    assert.equal(f.counts().baselineWrites,counts.baselineWrites+1);
+    assert.equal(f.projections.length,0);
 });

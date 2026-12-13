@@ -1148,7 +1148,12 @@
         function checkProgress(before,after,allowRetirement=false){
             const a=before.record,b=after.record;
             requireOk(a.epoch===b.epoch&&b.revision>=a.revision,"SYNC_EPOCH_REVIEW");
-            requireOk(b.revision!==a.revision||equal(a,b),"SYNC_SNAPSHOT_CONFLICT");
+            if(b.revision===a.revision){
+                requireOk(equal(a,b),"SYNC_SNAPSHOT_CONFLICT");
+                // Exact validated record equality already proves every
+                // field revision, generation and tombstone unchanged.
+                return true;
+            }
             for(const [k,old] of Object.entries(a.stops)){
                 const next=b.stops[k];
                 if(!next){
@@ -1172,6 +1177,7 @@
                 "SYNC_SNAPSHOT_CONFLICT");
             for(const [k,v] of Object.entries(a.tombstones))
                 requireOk(equal(b.tombstones[k],v),"SYNC_DELETION_REVIEW");
+            return false;
         }
         const byId=stops=>{
             requireOk(Array.isArray(stops)&&stops.every(s=>id(s.id))&&new Set(stops.map(s=>s.id)).size===stops.length,"SYNC_LOCAL_CONFLICT");
@@ -1340,14 +1346,18 @@
                 ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})});
             return next;
         }
-        async function pull(){
-            const state=await recoverProjection();
+        async function pull(recovered=null){
+            // A quiet pass already recovered and validated this baseline
+            // under the same address lock. A sending pass may have changed
+            // it through a receipt and must obtain a new baseline.
+            const state=recovered??await recoverProjection();
             if(!isConnected())return {projected:false,code:"OFFLINE"};
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
             return projectSnapshot(state,snapshot);
         }
         async function projectSnapshot(state,snapshot,{onlyConfirmedRemovals=false}={}){
-            authorized();checkProgress(state.snapshot,snapshot,hasRemovalOwner);
+            authorized();
+            const unchangedRecord=checkProgress(state.snapshot,snapshot,hasRemovalOwner);
             checkMappedGenerations(state,snapshot,hasRemovalOwner);
             const current=local.readStops(),before=state.applied;
             requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home)&&
@@ -1365,6 +1375,26 @@
                     deleted:removed.length};
             }
             if(onlyConfirmedRemovals)return {projected:false};
+            // A same-revision record is not by itself proof of a complete
+            // local projection: receipts/recovery may leave work to apply.
+            // Only reuse the normalized applied values if every mapped
+            // identity and field, Home and preference agree with the fresh
+            // validated record. Retain the duplicate-address check.
+            if(unchangedRecord&&
+                Object.keys(state.mapping).length===Object.keys(snapshot.record.stops).length&&
+                Object.entries(state.mapping).every(([k,v])=>snapshot.record.stops[v]&&
+                    equal(groups(before.stops[k]),remoteGroups(snapshot.record.stops[v])))&&
+                equal(before.home,snapshot.record.ownerPrivate.home.value===null?null:
+                    contract.normalizeHome({...snapshot.record.ownerPrivate.home.value.identity,
+                        ...snapshot.record.ownerPrivate.home.value.pin}))&&
+                before.homeByEnabled===(pref(snapshot.record).value??before.homeByEnabled)){
+                const claimed=new Set();
+                for(const stop of current)for(const k of keys(stop)){
+                    requireOk(!claimed.has(k),"SYNC_DUPLICATE_REVIEW");claimed.add(k);
+                }
+                if(!equal(state.snapshot,snapshot))await persist({...state,snapshot});
+                return {projected:false};
+            }
             const mapping={...state.mapping},reverse=new Map(Object.entries(mapping).map(([k,v])=>[v,k]));
             const target={stops:{},home:null,homeByEnabled:pref(snapshot.record).value??before.homeByEnabled};
             for(const old of current){
@@ -1459,7 +1489,7 @@
                         const pending=(await queue.inspect()).length;
                         if(pending)return {pending,paused:false};
                     }
-                    await recoverProjection();
+                    const recovered=await recoverProjection();
                     if(!incomingOnly){
                         result=await queue.resume();
                         if(result.code==="FIELD_CONFLICT"&&result.pending===2&&isConnected()&&
@@ -1470,7 +1500,7 @@
                         }
                     }
                     if(result.pending||result.paused||!isConnected())return result;
-                    return {...result,...await pull()};
+                    return {...result,...await pull(incomingOnly?recovered:null)};
                 }catch(e){
                     const code=e?.code||"SYNC_PULL_UNCONFIRMED";
                     try{onState({status:"paused",count:result.pending,code});}catch{}
