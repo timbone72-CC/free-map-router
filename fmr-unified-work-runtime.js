@@ -502,52 +502,59 @@
             });
             return await digest({...baseline,planning})===acknowledged;
         }
-        async function verifiedSupersededDerivedHistory(s,m,current,targetHistory){
+        async function verifiedReceivedPreview(s,r,m,current,retire=false){
+            const pending=current.history.pending;
+            if(!pending||r.base.revision<=s.base.revision)return false;
             try{
-                const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
-                if(!await matchesReplacementBasis(s.localDigest,prior,current,targetHistory))return null;
-                const expected=copy(prior.history),p=expected.activePlan,next=current.history.activePlan;
-                if(!p||!next||p.planId!==next.planId||p.days.length!==next.days.length)return null;
-                const bookkeeping=(before,after)=>{
-                    if(!rev(after.revision)||after.revision<before.revision||
-                        !Number.isFinite(Date.parse(after.updatedAt))||
-                        Date.parse(after.updatedAt)<Date.parse(before.updatedAt))return false;
-                    before.revision=after.revision;
-                    before.updatedAt=after.updatedAt;
-                    return true;
-                };
-                if(!bookkeeping(p,next))return null;
-                for(let i=0;i<p.days.length;i++){
-                    const day=p.days[i],localDay=next.days[i];
-                    if(day.dayId!==localDay.dayId||!bookkeeping(day,localDay))return null;
-                    for(const slot of ["google","basic"]){
-                        const row=day[slot],localRow=localDay[slot];
-                        if(row?.routeIds.length&&localRow?.optimizationStatus==="not_optimized"&&localRow.schedule===null)
-                            day[slot]={...row,optimizationStatus:"not_optimized",schedule:null};
+                const target=r.target.history,replacement=retirementTarget(s,r);
+                if(retire&&replacement){
+                    const localPlan=current.history.activePlan;
+                    // A different, locally started plan is not merely a
+                    // retired preview unless its export is strictly older.
+                    if(localPlan&&localPlan.planId!==s.payload.history.activePlan?.planId&&
+                        localPlan.planId!==target.activePlan?.planId&&!emptyActive(current.history)){
+                        const stamp=localPlan.days.flatMap(d=>[d.google?.sourceUpdatedAt,d.basic?.sourceUpdatedAt])
+                            .filter(Boolean).sort().at(-1);
+                        if(!stamp||routes.workbookRouteRelation(target,stamp)!=="older")return false;
+                    }
+                    if(routes.workbookRouteRelation(target,pending.sourceUpdatedAt)==="older")return true;
+                }else{
+                    // Without a local-only marker or verified retirement
+                    // context, keep the existing protection for unrecorded
+                    // local changes. Derived timing and old-plan metadata
+                    // can be reconstructed here, not in a separate recovery.
+                    const {timing:_timing,...plain}=s.payload;
+                    const priorHistory=device.toLocalState(plain,m).history;
+                    if(await digest({...current,history:{...current.history,pending:priorHistory.pending}})!==s.localDigest){
+                        if(!replacement||target.pending!==null)return false;
+                        const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
+                        if(!await matchesReplacementBasis(s.localDigest,prior,current,target))return false;
+                        const p=copy(prior.history.activePlan),next=current.history.activePlan;
+                        if(!p||!next||p.planId!==next.planId||p.days.length!==next.days.length)return false;
+                        const bookkeeping=(a,b)=>{
+                            if(!rev(b.revision)||b.revision<a.revision||
+                                !Number.isFinite(Date.parse(b.updatedAt))||
+                                Date.parse(b.updatedAt)<Date.parse(a.updatedAt))return false;
+                            a.revision=b.revision;a.updatedAt=b.updatedAt;
+                            return true;
+                        };
+                        if(!bookkeeping(p,next))return false;
+                        for(const [i,day] of p.days.entries()){
+                            const localDay=next.days[i];
+                            if(day.dayId!==localDay.dayId||!bookkeeping(day,localDay))return false;
+                            for(const slot of ["google","basic"]){
+                                if(day[slot]?.routeIds.length&&localDay[slot]?.optimizationStatus==="not_optimized"&&
+                                    localDay[slot].schedule===null)
+                                    day[slot]={...day[slot],optimizationStatus:"not_optimized",schedule:null};
+                            }
+                        }
+                        if(!semantic(p,next))return false;
                     }
                 }
-                expected.pending=current.history.pending;
-                return semantic(expected,current.history)?prior:null;
-            }catch{return null;}
-        }
-        async function verifiedReceivedPreview(s,r,m,current){
-            const pending=current.history.pending;
-            if(!pending)return false;
-            try{
-                const {timing:_timing,...plain}=s.payload;
-                const prior=device.toLocalState(plain,m).history;
-                const exactPreview=await digest({...current,history:{...current.history,pending:prior.pending}})===s.localDigest;
-                const target=r.target.history;
-                if(!exactPreview&&(
-                    target.pending!==null||!target.activePlan||
-                    target.activePlan.planId===current.history.activePlan?.planId||
-                    !await verifiedSupersededDerivedHistory(s,m,current,target)))return false;
-                if(exactPreview&&semantic(target.pending,pending))return true;
-                // Only the exact fresh start consumes a locally staged
-                // preview. Different or newer pending work needs review.
+                if(semantic(target.pending,pending))return true;
+                if(!replacement)return false;
                 const day=target.activePlan?.days?.[0];
                 if(target.pending!==null||target.activePlan?.days.length!==1||!day||
-                    target.activePlan.planId===current.history.activePlan?.planId||
                     (pending.planningDate&&day.dayContext?.routeDate!==pending.planningDate))return false;
                 // A receiver may miss the initial publication and see an
                 // already completed stop. Prove exact workbook identities
@@ -621,18 +628,25 @@
                     await p.apply(review);
                     return {status:"synced",projected:true};
                 }
-                const preview=r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current);
+                const changed=await digest(current)!==s.localDigest;
+                const preview=r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current,b?.kind==="local-only");
                 const supersededBoundary=r.base.revision>s.base.revision&&
                     await verifiedSupersededRouteBoundary(s,r,m,current,b);
-                if(b&&!preview&&!supersededBoundary)
+                // An unchanged local-only marker is not pending work. A
+                // verified consumed/retired preview likewise is not a
+                // competing edit; the projection clears its marker.
+                const emptyMarker=b?.kind==="local-only"&&!changed;
+                if(b&&!emptyMarker&&!preview&&!supersededBoundary)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
-                const changed=await digest(current)!==s.localDigest;
                 const prior=changed&&!preview?await verifiedRetirementPrior(s,r,m,current):null;
                 if(changed&&!prior&&!preview&&!supersededBoundary)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
-                if(r.base.revision===s.base.revision)
+                if(r.base.revision===s.base.revision){
+                    if(emptyMarker)writerGate.clearBoundary(b);
                     return {status:"unchanged"};
-                const review=await automaticReview(p,s,r,m,current,prior);
+                }
+                const review=await automaticReview(p,s,r,m,current,
+                    preview&&retirementTarget(s,r)?retirementWork(s,m):prior);
                 if(supersededBoundary)
                     // The exact before-image proof above is the disposition
                     // for this obsolete temporary route write. Clear only
@@ -935,7 +949,23 @@
                 check(!s?.pending||had,
                     "ROUTE_DEVICE_PENDING");
 
-                const result=await p.recover();
+                let result;
+                try{result=await p.recover();}
+                catch(error){
+                    if(!outbound||!had||error?.code!=="LOCAL_WORK_TARGET_CHANGED"||!s||s.pending)throw error;
+                    const r=await remote(m);
+                    const basis=await conflictBase(s,r,m);
+                    const review=await p.inspectSuperseded(reviewedTarget(basis,r,m));
+                    // The existing exact journal review already verifies
+                    // revision, original basis and every partial local write.
+                    // Auto-replace only when no gig/planning row would change
+                    // and no distinct newer local preview would be lost.
+                    if(!semantic(review.current.gigs,review.proposed.gigs)||
+                        !semantic(review.current.planning,review.proposed.planning)||
+                        (review.current.history.pending&&
+                            !await verifiedReceivedPreview(s,r,m,review.current,true)))throw error;
+                    result=await p.acceptSuperseded(review);
+                }
                 const {snapshot:_snapshot,...status}=result;return status;
             });
         }
@@ -1502,8 +1532,7 @@
             if(!tip)return false;
             if(!cleared){
                 if(!s.payload.history.activePlan||current.history.activePlan?.planId!==s.payload.history.activePlan.planId)return false;
-                if(current.history.pending&&!semantic(current.history.pending,r.target.history.pending)&&
-                    !await verifiedReceivedPreview({...tip,localDigest:(s.tail?.at(-1)??s.pending).localDigest},r,m,current))return false;
+                if(current.history.pending&&!await verifiedReceivedPreview(s,r,m,current,true))return false;
             }
             const basis=await conflictBase(s,r,m);
             if(r.base.revision<=basis.base.revision)return false;
