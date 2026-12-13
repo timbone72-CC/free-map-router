@@ -2,6 +2,7 @@
 """Read-only GitHub PR adapter. Never publishes or merges."""
 import json, pathlib, re, subprocess, sys, tempfile, urllib.request
 import protected_approval
+from owner_approval import PROTECTED
 from preservation_approval_gate import allowed as approval_allowed
 from github_api_reader import read_api
 import os
@@ -45,7 +46,7 @@ def main():
         after=snapshot(n)
         fresh=before==after
         evidence=None
-        if len(changed)==1 and changed==protected and changed[0] in ('AGENTS.md','CONTRACT.md'):
+        if len(changed)==1 and changed==protected and changed[0] in PROTECTED:
             path=changed[0]
             evidence={'before_blob':git(d,'rev-parse',base+':'+path),'after_blob':git(d,'rev-parse',merged+':'+path)}
         candidate={'changed_paths':changed,'protected_changes':protected,'protected_evidence':evidence}
