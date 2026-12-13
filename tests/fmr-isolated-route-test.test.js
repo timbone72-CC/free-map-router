@@ -78,7 +78,10 @@ function configuredFixture(ownerMode=false){
         assert.equal(opts.method,"GET");assert.equal(opts.headers.authorization,"Bearer fixture-only");
         if(id===folderId)return Response.json({id:folderId,name:"Free Map Router",mimeType:"application/vnd.google-apps.folder",trashed:false});
         if(u.pathname==="/drive/v3/files"){
-            const key=Object.keys(files).find(k=>u.searchParams.get("q")==="name = '"+files[k].name+"' and '"+folderId+"' in parents and trashed = false");
+            const q=u.searchParams.get("q"),tail=" and '"+folderId+"' in parents and trashed = false";
+            const pair="(name = '"+files[fileId].name+"' or name = '"+files[sharedFileId].name+"')"+tail;
+            if(q===pair)return Response.json({files:[meta(fileId),meta(sharedFileId)]});
+            const key=Object.keys(files).find(k=>q==="name = '"+files[k].name+"'"+tail);
             assert.ok(key);return Response.json({files:[meta(key)]});
         }
         assert.ok(files[id]);return u.searchParams.get("alt")==="media"?new Response(files[id].raw):Response.json(meta(id));
@@ -128,7 +131,7 @@ test("actual configured business entry verifies claims and serves guarded route 
     const r=await s.handle(routePath,"GET",ctx);
     assert.equal(r.record.revision,0);assert.equal(r.record.epoch,f.record.epoch);
     assert.equal(r.record.workspaceId,WORKSPACE);assert.equal(typeof r.base.proof==="string"||typeof r.base==="object",true);
-    assert.ok(f.counts().driveReads>0&&f.counts().grantCalls>0);
+    assert.equal(f.counts().driveReads,7);assert.ok(f.counts().grantCalls>0);
     f.wrong({activeRouteFileId:"foreign"});
     await assert.rejects(s.handle(entry+"/isolated-route-test","GET",ctx),{code:"BUSINESS_DENIED"});
     await assert.rejects(s.handle(routePath,"GET",ctx),{code:"ROUTE_SYNC_ACCESS_DENIED"});
