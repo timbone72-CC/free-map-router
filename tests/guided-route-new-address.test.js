@@ -110,7 +110,7 @@ function setup({ shared = false, reject = false, deleted = false, approveReadd =
 
 test("one existing address editor is hosted by a native route dialog, not a second form", () => {
     assert.equal(html.split('id="jobForm"').length - 1, 1);
-    assert.match(html, /id="manualRouteNewAddress"[^>]*>Enter New Address/);
+    assert.match(html, /id="manualRouteNewAddress"[^>]*>Add New Address/);
     assert.match(html, /<dialog id="manualRouteAddressDialog"/);
     assert.match(html, /id="manualRouteAddressFormHost"/);
     assert.match(html, /Saving alone does not change your route/);

@@ -423,7 +423,9 @@ function clearNavigationPauseState() {
 }
 
 function renderNavigationPauseStatus() {
-    if (!els.routeStatus || !navigationRoutePaused()) return;
+    if (!navigationRoutePaused()) return;
+    if (els.routePauseControls) els.routePauseControls.open = true;
+    if (!els.routeStatus) return;
     els.routeStatus.textContent =
         "Route paused. FRN cannot pause external Google Maps navigation; close it there if needed. Resume Route when ready.";
 }
@@ -571,6 +573,7 @@ const els = {
     homeForm: document.getElementById("homeForm"),
     homeAddress: document.getElementById("homeAddress"),
     homeStatus: document.getElementById("homeStatus"),
+    homeAddressEditor: document.getElementById("homeAddressEditor"),
     findHomeLocation: document.getElementById("findHomeLocation"),
     homeLocationStatus: document.getElementById("homeLocationStatus"),
     homeLocationMap: document.getElementById("homeLocationMap"),
@@ -664,6 +667,7 @@ const els = {
     clearEntireLocalPlan: document.getElementById("clearEntireLocalPlan"),
     startRouteNavigation: document.getElementById("startRouteNavigation"),
     pauseRoute: document.getElementById("pauseRoute"),
+    routePauseControls: document.getElementById("routePauseControls"),
     resumeRoute: document.getElementById("resumeRoute"),
     completeAndNavigateNext: document.getElementById(
         "completeAndNavigateNext",
@@ -1096,7 +1100,7 @@ function ensureSelectionControls() {
     // NEW: Delete button beside Clear
     const btnDeleteSelected = document.createElement("button");
     btnDeleteSelected.type = "button";
-    btnDeleteSelected.textContent = "Delete";
+    btnDeleteSelected.textContent = "Delete Selected";
 
     const btnDeleteAll = document.createElement("button");
     btnDeleteAll.type = "button";
@@ -1112,7 +1116,19 @@ function ensureSelectionControls() {
 
     // Insert controls right above the job list
     const parent = els.jobList.parentNode;
-    if (parent) parent.insertBefore(wrap, els.jobList);
+    if (parent) {
+        const manage = document.createElement("details");
+        manage.className = "frnDisclosure";
+        const summary = document.createElement("summary");
+        summary.textContent = "Manage Addresses";
+        const description = document.createElement("span");
+        description.className = "frnDisclosureDescription";
+        description.textContent = "Select addresses, clear the route or delete saved addresses.";
+        summary.appendChild(description);
+        manage.appendChild(summary);
+        manage.appendChild(wrap);
+        parent.insertBefore(manage, els.jobList);
+    }
 
     // Select All = only filtered jobs
     btnSelectAll.addEventListener("click", () => {
@@ -1646,12 +1662,12 @@ function renderJobsList() {
         pinIndicator.className = "tiny";
         const hasPin = globalThis.FMRAddressFilters.hasMapPin(job);
         pinIndicator.textContent = hasPin ? "📍 Map pin saved" :
-            row.needsPinReview ? "Needs review — automatic lookup attempted" : "⚠ Needs map pin";
+            row.needsPinReview ? "Location Needs Review" : "⚠ Needs map pin";
         li.appendChild(pinIndicator);
         if (row.needsPinReview) {
             const retry = document.createElement("button");
             retry.type = "button";
-            retry.textContent = "Retry lookup";
+            retry.textContent = "Find Again";
             retry.style.width = "auto";
             retry.addEventListener("click", () => openBulkPinLookup(job.id));
             li.appendChild(retry);
@@ -1702,13 +1718,13 @@ function renderRouteList() {
 
     if (!home) {
         const li = document.createElement("li");
-        li.textContent = "Save your Home / Route Base first.";
+        li.textContent = "Save your Home Address first.";
         list.appendChild(li);
         return;
     }
 
     const start = document.createElement("li");
-    start.textContent = `Start — ${currentReplanMapOrigin()?.label || home.address}`;
+    start.textContent = `Starting from — ${(currentReplanMapOrigin()?.label || home.address).replace(/^(Heading Here|Assumed start) — /, "")}`;
     list.appendChild(start);
 
     if (routeIds.length === 0) {
@@ -1956,7 +1972,7 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
         globalThis.FMRRemainingReplan.point(fieldOrigin.origin, "Starting location");
         if (fieldOrigin.source === "heading") {
             if (!heading || JSON.stringify(heading) !== JSON.stringify(fieldOrigin.origin)) {
-                throw new Error("Heading Here changed. Nothing was inserted.");
+                throw new Error("Saved location changed. Nothing was inserted.");
             }
         } else if (fieldOrigin.source !== "gps") {
             throw new Error("Choose a valid field starting location.");
@@ -1995,8 +2011,8 @@ async function chooseGoogleInsertionOrigin(newStopId) {
     }
     heading.disabled = !initial.heading;
     summary.textContent = initial.heading
-        ? initial.heading.label + " (not GPS)"
-        : "No confirmed Heading Here address with a map pin. Choose GPS, or cancel and set Heading Here.";
+        ? initial.heading.label.replace(/^Heading Here — /, "") + " (not GPS)"
+        : "No saved starting location with a map pin. Choose GPS, or cancel and use Set My Location.";
     const source = await new Promise(resolve => {
         const finish = value => {
             heading.removeEventListener("click", useHeading);
@@ -2099,13 +2115,19 @@ function renderHome() {
 
     if (els.homeStatus) {
         els.homeStatus.textContent = home
-            ? `Saved privately in this browser: ${home.address}`
+            ? `Saved on this device: ${home.address}`
             : "Required before building a round trip.";
     }
 
     homeDraftLatitude = home?.latitude ?? null;
     homeDraftLongitude = home?.longitude ?? null;
     homeDraftPinStatus = home?.pinStatus || "unverified";
+    const editor = els.homeAddressEditor;
+    if (editor) {
+        const configured = Boolean(home?.address && homeDraftLatitude != null && homeDraftLongitude != null);
+        if (!editor.dataset.initialized || !configured) editor.open = !configured;
+        editor.dataset.initialized = "true";
+    }
 
     if (els.homeLocationStatus) {
         const hasSavedPin = homeDraftLatitude != null && homeDraftLongitude != null;
@@ -2187,7 +2209,7 @@ function selectRequestedRouteVersion(requested) {
     if (els.routeStatus) els.routeStatus.textContent =
         routeChoiceName(requested) + " created from " + routeChoiceName(sourceSlot) +
         " — " + routeIds.length + " remaining stops, Not Optimized. " +
-        routeChoiceName(sourceSlot) + " kept. Optimize or Replan Remaining From Here.";
+        routeChoiceName(sourceSlot) + " kept. Optimize or Replan Remaining Stops.";
     return true;
 }
 
@@ -2639,7 +2661,7 @@ function finishManualRouteAddress(stopId) {
     renderGoogleInsertionChoices();
     select.dispatchEvent(new Event("change"));
     if (status) status.textContent = select.value === stopId
-        ? "Address saved and selected. Tap Optimize New Stop Only to review its position. Nothing has been added to the route yet."
+        ? "Address saved and selected. Tap Find Best Position to review its placement. Nothing has been added to the route yet."
         : "Address saved. Select an eligible address to continue.";
     select.focus();
 }
@@ -3049,7 +3071,7 @@ function exportToGoogleMaps() {
         return;
     }
     if (!home) {
-        alert("Save your Home / Route Base first.");
+        alert("Save your Home Address first.");
         return;
     }
 
@@ -3085,7 +3107,7 @@ function completeCurrentStopAndNavigate() {
         return;
     }
     if (!home) {
-        alert("Save your Home / Route Base first.");
+        alert("Save your Home Address first.");
         return;
     }
 
@@ -3144,7 +3166,7 @@ function startCurrentStopNavigation() {
         return;
     }
     if (!home) {
-        alert("Save your Home / Route Base first.");
+        alert("Save your Home Address first.");
         return;
     }
 
@@ -3190,7 +3212,7 @@ globalThis.FMRSettings?.bindAvoidTollsControl?.({
         if (routeIds.length) renderRouteList();
         else renderGoogleMapsActions();
         writeOptimizationFeedback("Avoid tolls " + (avoidTolls ? "ON" : "OFF") +
-            " saved. Optimize Google Route again to apply the choice to your route.");
+            " saved. Optimize Route (Google) again to apply the choice to your route.");
     },
 });
 // The authorized startup composition owns installation of this controller.
@@ -3207,7 +3229,7 @@ function routeProjectionBusyReason() {
     if (routeOrderSendPromise) return "The route order is being sent to the workbook.";
     if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
     if (googleInsertionBusy) return "Google route insertion is in progress.";
-    if (pendingAssumedRouteLocation) return "Confirm or cancel the Heading Here action.";
+    if (pendingAssumedRouteLocation) return "Confirm or cancel Set My Location.";
     if (pendingRemainingReplan) return "Apply or cancel the remaining-route preview.";
     return null;
 }
@@ -3532,6 +3554,15 @@ if (els.homeForm) {
             home = writeHome(localStorage, nextHome);
         }
         renderAll();
+        if (els.homeAddressEditor && home?.address === nextHome.address && home?.latitude === nextHome.latitude && home?.longitude === nextHome.longitude && home?.latitude != null && home?.longitude != null) {
+            els.homeAddressEditor.open = false;
+        }
+    });
+}
+
+if (els.homeAddressEditor) {
+    els.homeAddressEditor.addEventListener("toggle", () => {
+        if (els.homeAddressEditor.open) homeLocationMap?.invalidateSize?.();
     });
 }
 
@@ -3764,7 +3795,7 @@ async function loadPermanentAddressCorrections() {
     const token = currentDriveToken();
     if (!token) {
         throw new Error(
-            "Tap Check Workbook Route to connect Google Drive and safely load saved address corrections.",
+            "Tap Check for New Jobs to connect Google Drive and safely load saved address corrections.",
         );
     }
 
@@ -4127,7 +4158,7 @@ async function syncWorkbookInboxFrom(
                     if (inboxRelation !== "newer")
                         return review("Previously deleted addresses require a new workbook export. Saved work kept.");
                     if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
-                        return review("Returning deleted addresses need review. Connect and tap Check Workbook Route. Saved work kept.");
+                        return review("Returning deleted addresses need review. Connect and tap Check for New Jobs. Saved work kept.");
                     const controller=sharedAddressController;
                     const connection=globalThis.FMRRouteConnection;
                     const sameInbox=async()=>typeof connection?.request==="function"&&
@@ -4140,7 +4171,7 @@ async function syncWorkbookInboxFrom(
                             fallback.push(stop);continue;
                         }
                         if(!await sameInbox()||jobs!==expectedJobs)
-                            return review("Workbook export or saved addresses changed. Check Workbook Route again.");
+                            return review("Workbook export or saved addresses changed. Check for New Jobs again.");
                         if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,imported.orderIdsByStopId[stop.id])){
                             fallback.push(stop);continue;
                         }
@@ -4155,10 +4186,10 @@ async function syncWorkbookInboxFrom(
                         fallback.map(stop=>stop.address).join("\n")+
                         "\n\nRestore these addresses to shared data and load the workbook route?"))
                         return review("Returning addresses were not restored. Saved work kept.");
-                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check Workbook Route again.");
+                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check for New Jobs again.");
                     for(const stop of fallback){
                         if(!await sameInbox()||jobs!==expectedJobs)
-                            return review("Workbook export or saved addresses changed during review. Check Workbook Route again.");
+                            return review("Workbook export or saved addresses changed during review. Check for New Jobs again.");
                         await controller.readdStop(stop);
                         const result=await (controller.resumeAddresses?.()??controller.resume());
                         if(!result||result.paused||result.status==="paused"||result.pending||result.count||
@@ -5112,12 +5143,11 @@ function plannerWorkIdentity(item, card) {
     return `${source} Gig ${item.workItemId}${workOrder}`;
 }
 
-function plannerWorkFacts(item) {
-    const facts = [
-        item.serviceMinutes === null
-            ? "Service unknown"
-            : `Service ${plannerMinutesText(item.serviceMinutes)}`,
-    ];
+function plannerWorkFacts(item, omitService = false) {
+    const facts = [];
+    if (!omitService) facts.push(item.serviceMinutes === null
+        ? "Service unknown"
+        : `Service ${plannerMinutesText(item.serviceMinutes)}`);
     if (item.assignedDate) facts.push(`Assigned ${item.assignedDate}`);
     if (item.lockedDay) facts.push("Locked day");
     if (item.dueDate) facts.push(`Due ${item.dueDate}`);
@@ -5150,7 +5180,7 @@ function plannerStopHeader(card, timeZone) {
     }
     const mapState = document.createElement("span");
     mapState.className = "plannerMapTag";
-    mapState.textContent = card.mapPlottable ? "Mapped" : "No saved pin";
+    mapState.textContent = card.mapPlottable ? "Mapped" : "No saved map pin";
     meta.appendChild(mapState);
     const service = document.createElement("span");
     service.dataset.fmrStopServiceTime = "true";
@@ -5180,7 +5210,10 @@ function plannerWorkRows(card) {
         identity.textContent = plannerWorkIdentity(item, card);
         const facts = document.createElement("div");
         facts.className = "plannerWorkFacts";
-        facts.textContent = plannerWorkFacts(item);
+        // Only suppress a duplicate if the exact single-item and stop totals agree.
+        facts.textContent = plannerWorkFacts(item, card.workItems.length === 1 &&
+            card.serviceComplete === true && item.serviceMinutes !== null &&
+            item.serviceMinutes === card.serviceMinutes);
         row.append(identity, facts);
         list.appendChild(row);
     }
@@ -5254,7 +5287,7 @@ function renderRemainingReplanDialog(state) {
     replanElement("replanGps").disabled = !state || state.calculating;
     replanElement("replanHeading").disabled = !state?.context.assumedStop || state.calculating;
     replanElement("replanHeading").textContent = state?.context.assumedStop
-        ? "Use Heading Here — " + state.context.assumedStop.address : "Use Heading Here (not set)";
+        ? "Use Saved Location — " + state.context.assumedStop.address : "Use Saved Location (not set)";
     const addresses = state?.context.startingAddresses || [];
     const search = replanElement("replanAddressSearch");
     search.disabled = !state || state.calculating || !addresses.length;
@@ -5285,10 +5318,12 @@ function renderRemainingReplanDialog(state) {
         !matches.some(row => row.origin.savedStopId === state.selectedAddressId);
     replanElement("replanApply").disabled = !ready || state.calculating;
     replanElement("replanPreview").hidden = !ready;
-    replanElement("replanStatus").textContent = state?.message || "";
+    const status = replanElement("replanStatus");
+    status.textContent = state?.message || "";
+    status.setAttribute("aria-busy", String(Boolean(state?.calculating)));
     replanElement("replanPreview").textContent = "";
     if (ready) {
-        replanElement("replanOriginSummary").textContent = "Start: " + state.origin.label + " • End: Home";
+        replanElement("replanOriginSummary").textContent = "Starting from: " + state.origin.label.replace(/^(Heading Here|Assumed start) — /, "") + " • End: Home";
         const list = replanElement("replanPreview");
         for (const id of state.result.orderedIds) {
             const li = document.createElement("li");
@@ -5623,13 +5658,12 @@ function plannerCard(card, index, timeZone) {
     const stopId = document.createElement("div");
     stopId.className = "plannerStopId";
     stopId.textContent = `Stop ID: ${card.stopId}`;
-    li.appendChild(stopId);
     const actions = document.createElement("div");
     actions.className = "plannerCardActions";
     const headingHereBtn = document.createElement("button");
     headingHereBtn.type = "button";
-    headingHereBtn.textContent = "Heading Here";
-    headingHereBtn.setAttribute("aria-label", `Heading Here: ${card.address || card.stopId}`);
+    headingHereBtn.textContent = "Set My Location";
+    headingHereBtn.setAttribute("aria-label", `Set My Location: ${card.address || card.stopId}`);
     headingHereBtn.addEventListener("click", (event) => {
         event.stopPropagation();
         beginAssumedRouteLocation(card.stopId);
@@ -5682,7 +5716,15 @@ function plannerCard(card, index, timeZone) {
         showPage("addresses");
         startEditJob(card.stopId, true);
     });
-    actions.append(headingHereBtn, upBtn, downBtn, editBtn, removeBtn);
+    actions.appendChild(headingHereBtn);
+    const manage = document.createElement("details");
+    manage.className = "plannerManageStop frnDisclosure";
+    const summary = document.createElement("summary");
+    summary.textContent = "Manage Stop";
+    const managementActions = document.createElement("div");
+    managementActions.className = "plannerManagementActions";
+    managementActions.append(upBtn, downBtn, editBtn, removeBtn);
+    manage.append(summary, managementActions, stopId);
     // Reuse the existing completion control only on the current first stop.
     // Reparenting preserves its original Done & Navigate Next event handler.
     if (
@@ -5692,14 +5734,14 @@ function plannerCard(card, index, timeZone) {
     ) {
         actions.prepend(els.completeAndNavigateNext);
     }
-    li.appendChild(actions);
+    li.append(actions, manage);
     li.addEventListener("click", (event) => {
-        if (event.target?.closest?.("button")) return;
+        if (event.target?.closest?.("button, summary")) return;
         focusPlannerStop(card.stopId);
     });
     li.addEventListener("keydown", (event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
-        if (event.target?.closest?.("button")) return;
+        if (event.target?.closest?.("button, summary")) return;
         event.preventDefault();
         focusPlannerStop(card.stopId);
     });
@@ -5780,13 +5822,13 @@ function renderPlannerRouteCards(model) {
     if (!home) {
         const li = document.createElement("li");
         li.className = "plannerEndpoint";
-        li.textContent = "Save your Home / Route Base first.";
+        li.textContent = "Save your Home Address first.";
         list.appendChild(li);
         return;
     }
     const start = document.createElement("li");
     start.className = "plannerEndpoint";
-    start.textContent = `Start — ${currentReplanMapOrigin()?.label || home.address}`;
+    start.textContent = `Starting from — ${(currentReplanMapOrigin()?.label || home.address).replace(/^(Heading Here|Assumed start) — /, "")}`;
     list.appendChild(start);
     if (!model.stopCards.length) {
         const li = document.createElement("li");
@@ -5935,7 +5977,7 @@ globalThis.FMRRouteBridge = Object.freeze({
         renderRouteList();
         const text = String(message || "");
         if (
-            text.startsWith("Tap Check Workbook Route to connect Google Drive") &&
+            (text.startsWith("Tap Check for New Jobs to connect Google Drive") || text.startsWith("Tap Check Workbook Route to connect Google Drive")) &&
             els.workbookRouteCheckStatus
         ) {
             els.workbookRouteCheckStatus.textContent = text;

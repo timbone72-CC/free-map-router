@@ -82,16 +82,16 @@
         const backtracking = assumedIndex < 0 ? null : insertionIndex <= assumedIndex;
         return {
             address: newStop.address,
-            position: `After: ${insertionIndex === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}` +
-                (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location") + " • End: Home" : ""),
+            position: `After: ${insertionIndex === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}` +
+                (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") + " • End: Home" : ""),
             mapSection: section
                 ? `Proposed Map ${section.number} of ${section.total}`
                 : "Proposed map section unavailable",
             backtrackingMessage: backtracking === null
-                ? "Backtracking check unavailable: select Heading Here on a Google-route stop to set your assumed position."
+                ? "Backtracking check unavailable: use Set My Location on a Google-route stop to set your assumed position."
                 : backtracking
-                    ? "Possible backtracking: Google placed this stop before your Heading Here location in route order. This is not a GPS check."
-                    : "This stop is after your Heading Here location in route order. This is not a GPS check.",
+                    ? "Possible backtracking: Google placed this stop before your selected location in route order. This is not a GPS check."
+                    : "This stop is after your selected location in route order. This is not a GPS check.",
             backtracking,
         };
     }
@@ -710,7 +710,7 @@
             if (controller?.signal.aborted) {
                 throw new GoogleRouteBrowserError(
                     "WORKBOOK_INBOX_TIMEOUT",
-                    "The automatic route check timed out. Tap Check Workbook Route.",
+                    "The automatic route check timed out. Tap Check for New Jobs.",
                     408,
                 );
             }

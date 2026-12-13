@@ -11,12 +11,12 @@ const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
 
 test("Route summary is one closed-by-default native disclosure near Workday", () => {
-    const start = html.indexOf('<details class="plannerSummaryDetails" id="plannerSummaryDetails">');
+    const start = html.indexOf('<details class="plannerSummaryDetails frnDisclosure" id="plannerSummaryDetails">');
     const end = html.indexOf("</details>", start);
     assert.ok(start >= 0 && end > start);
     const drawer = html.slice(start, end + "</details>".length);
 
-    assert.match(drawer, /<summary>Route summary <span[^>]*>— stops, work, pay &amp; timing<\/span><\/summary>/);
+    assert.match(drawer, /<summary>Route Summary<span[^>]*>Stops, work, pay &amp; timing.<\/span><\/summary>/);
     assert.doesNotMatch(drawer.slice(0, drawer.indexOf(">") + 1), /\sopen(?:\s|=|>)/);
     assert.match(drawer, /id="plannerDaySummary" class="plannerDaySummary" aria-live="polite"/);
     assert.match(drawer, /id="routePaySummary"/);
@@ -51,5 +51,5 @@ test("the summary drawer is visible as one compact colored control, with readabl
     }
     assert.match(css, /@media \(max-width: 760px\)\s*\{\s*\.plannerDaySummary\s*\{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
     assert.match(css, /@media \(max-width: 480px\)\s*\{\s*\.plannerDaySummary\s*\{\s*grid-template-columns: 1fr/);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
 });

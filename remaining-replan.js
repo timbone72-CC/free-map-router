@@ -41,7 +41,7 @@
     // One explicit browser request only. No watcher, storage, or automatic retry.
     function requestGps(geolocation) {
         if (typeof geolocation?.getCurrentPosition !== "function") {
-            return Promise.reject(new Error("GPS is unavailable. Choose a saved starting address or use Heading Here."));
+            return Promise.reject(new Error("GPS is unavailable. Choose a saved starting address or use Set My Location."));
         }
         return new Promise((resolve, reject) => {
             geolocation.getCurrentPosition(position => {
@@ -49,7 +49,7 @@
                     const fix = point(position?.coords, "GPS");
                     const accuracy = position.coords.accuracy;
                     if (!Number.isFinite(accuracy) || accuracy > 1000 || accuracy < 0) {
-                        throw new Error("GPS is too imprecise on this device. Choose a saved starting address or use Heading Here.");
+                        throw new Error("GPS is too imprecise on this device. Choose a saved starting address or use Set My Location.");
                     }
                     resolve({ ...fix, pinStatus: "manual", label: "GPS location" });
                 } catch (error) { reject(error); }

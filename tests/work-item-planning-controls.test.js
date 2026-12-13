@@ -49,7 +49,7 @@ test('minimal planning control source uses the exact runtime API, not direct pla
 });
 
 test('Build Route planning panel keeps one compact editor and adds only read-only service summaries', () => {
-  assert.match(controlsSource, />Plan Work Item</);
+  assert.match(controlsSource, />Job Planning</);
   assert.match(controlsSource, /id="workItemPlanningServiceSummary"/);
   assert.match(controlsSource, /data-fmr-stop-service-time/);
   assert.match(controlsSource, /id="workItemPlanningSelect"/);
@@ -194,7 +194,7 @@ test('complete route service summary formats the true derived total', () => {
 
 test('route work adapter loads the projection before the planning controls consumer', () => {
   assert.match(routeWorkControlsSource, /route-work-planning\.js\?v=1\.0\.0/);
-  assert.match(routeWorkControlsSource, /work-item-planning-controls\.js\?v=1\.1\.1/);
+  assert.match(routeWorkControlsSource, /work-item-planning-controls\.js\?v=1\.1\.2/);
   assert.match(routeWorkControlsSource, /script\.addEventListener\("load", loadPlanningControlsScript/);
   assert.match(routeWorkControlsSource, /if \(root\.FMRRouteWorkPlanning\)/);
 });

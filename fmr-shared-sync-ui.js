@@ -74,7 +74,7 @@
         const doc=root.document;
         const section=doc.createElement("section");
         const heading=doc.createElement("h4");
-        heading.textContent="Route and gig synchronization";
+        heading.textContent="Route and job synchronization";
         section.appendChild(heading);
         const status=doc.createElement("p");
         status.setAttribute?.("role","status");
@@ -86,6 +86,18 @@
         const eventStatus=doc.createElement("p");
         eventStatus.setAttribute?.("role","status");
         section.appendChild(eventStatus);
+        const tools=doc.createElement("details");
+        tools.className="frnDisclosure frnRecoveryTools";
+        const summary=doc.createElement("summary");
+        summary.textContent="Recovery Tools";
+        const description=doc.createElement("span");
+        description.className="frnDisclosureDescription";
+        description.textContent="Review conflicts and recover interrupted saves.";
+        summary.appendChild(description);
+        tools.appendChild(summary);
+        const controls=doc.createElement("div");
+        controls.className="btnRow";
+        tools.appendChild(controls);
         const details=doc.createElement("div");
         const buttons=[],detailButtons=[];
         let busy=false,disposed=false,sequence=0,stateVersion=0;
@@ -173,7 +185,7 @@
             };
         }
         function reviewButton(label,inspect,accept,mode){
-            const b=addButton(section,label,()=>run(async()=>{
+            const b=addButton(controls,label,()=>run(async()=>{
                 invalidate();
                 const generation=sequence;
                 const review=await inspect();
@@ -223,7 +235,7 @@
         reviewButton("Review newer recovery target",()=>runtime.inspectSuperseded(),
             r=>runtime.acceptSuperseded(r),"superseded");
         if(typeof runtime.inspectUncapturedRoute==="function"){
-            buttons.push(addButton(section,"Review unsynchronized local route",()=>run(async()=>{
+            buttons.push(addButton(controls,"Review unsynchronized local route",()=>run(async()=>{
                 invalidate();
                 const generation=sequence,review=await runtime.inspectUncapturedRoute();
                 if(disposed||generation!==sequence)return;
@@ -244,7 +256,7 @@
             })));
         }
         if(typeof runtime.inspectLocalJoin==="function"){
-            buttons.push(addButton(section,"Review publishing this device's route",()=>run(async()=>{
+            buttons.push(addButton(controls,"Review publishing this device's route",()=>run(async()=>{
                 invalidate();
                 const generation=sequence;
                 const review=await runtime.inspectLocalJoin();
@@ -271,7 +283,7 @@
             })));
         }
         if(typeof runtime.inspectPristineMigration==="function"){
-            buttons.push(addButton(section,"Review initial local gig migration",()=>run(async()=>{
+            buttons.push(addButton(controls,"Review initial local gig migration",()=>run(async()=>{
                 invalidate();
                 const generation=sequence;
                 const review=await runtime.inspectPristineMigration();
@@ -299,7 +311,7 @@
             ["Retry pending save","resumeOutbound","Retry the exact previously staged saves in order? No unstaged work will be submitted."],
             ["Resume interrupted recovery","recoverInterrupted","Resume the exact recorded local save or reviewed incoming recovery? No unrelated queued save will be submitted."]
         ]){
-            buttons.push(addButton(section,label,()=>run(async()=>{
+            buttons.push(addButton(controls,label,()=>run(async()=>{
                 invalidate();
                 if(!root.confirm(message)){
                     status.textContent="Cancelled. Saved work unchanged.";
@@ -325,7 +337,8 @@
                     :"Recovery or save checked. Review again if needed.";
             })));
         }
-        section.appendChild(details);
+        tools.appendChild(details);
+        section.appendChild(tools);
         container.appendChild(section);
         refreshReviewState();
         return Object.freeze({stateMessage,dispose(){

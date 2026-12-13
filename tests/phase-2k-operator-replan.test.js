@@ -186,7 +186,7 @@ test("actual Google controls use the authenticated request shape and a confirmed
     assert.equal(h.gpsCalls(), 0);
     assert.equal(h.googleCalls(), 1);
     assert.equal(h.writes(), writes);
-    assert.match(h.get("replanOriginSummary").textContent, /Heading Here — Near field/);
+    assert.match(h.get("replanOriginSummary").textContent, /Starting from: Near field/);
     assert.equal(h.sandbox.applyRemainingReplan(), true);
     assert.equal(h.current().google.fieldStart, true);
     assert.equal(h.current().google.schedule, null);
@@ -388,7 +388,7 @@ test("laptop GPS rejection offers an address fallback without weakening the accu
     select.children.find(o=>o.value==="done").listeners.click();
     assert.equal(h.get("replanUseAddress").disabled, false);
     await s.calculateRemainingReplan("address");
-    assert.match(h.get("replanOriginSummary").textContent, /Assumed start — Completed/);
+    assert.match(h.get("replanOriginSummary").textContent, /Starting from: Completed/);
     assert.equal(h.writes(), writes);
     assert.equal(h.gpsCalls(), 1);
     assert.equal(h.googleCalls(), 0);

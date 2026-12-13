@@ -10,11 +10,11 @@ const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 
 function routeTools() {
-    const open = html.indexOf('<details class="plannerUtilities">');
-    const close = html.indexOf("</details>", open);
+    const open = html.indexOf('<div class="plannerUtilities">');
+    const close = html.indexOf('<div id="googleRouteSignIn"', open);
     assert.ok(open >= 0 && close > open, "Route tools dropdown must exist");
-    assert.equal(html.split('<details class="plannerUtilities">').length - 1, 1);
-    return { open, content: html.slice(open, close + "</details>".length) };
+    assert.equal(html.split('<div class="plannerUtilities">').length - 1, 1);
+    return { open, content: html.slice(open, close) };
 }
 
 test("the entire Route tools dropdown appears directly after route selection, before planning", () => {
@@ -22,9 +22,10 @@ test("the entire Route tools dropdown appears directly after route selection, be
     const plan = html.indexOf('id="routePlanControls"');
     const { open, content } = routeTools();
     assert.ok(routeHeader >= 0 && routeHeader < open && open < plan);
-    assert.match(content, /<summary>Route tools &amp; maintenance<\/summary>/);
+    assert.match(content, /<details id="routeMapTools" class="frnDisclosure">/);
     assert.doesNotMatch(html, /class="plannerQuickActions"/);
-    assert.doesNotMatch(content.slice(content.indexOf(">") + 1), /<details/);
+    assert.equal((content.match(/<details\b/g) || []).length, 2);
+    assert.match(content, /id="routeClearTools"/);
 });
 
 test("all route tools retain their original unique IDs inside the same dropdown", () => {
@@ -44,13 +45,13 @@ test("all route tools retain their original unique IDs inside the same dropdown"
     assert.match(content, /id="routeMapLinks" class="btnRow" hidden/);
     assert.ok(content.indexOf('id="sendRouteOrder"') < content.indexOf('id="workbookRouteOrderStatus"'));
     assert.ok(content.indexOf('id="exportRoute"') < content.indexOf('id="routeMapLinks"'));
-    assert.match(content, /<\/details>$/);
+    assert.ok(content.indexOf('id="startNewRoute"') < content.indexOf('id="routeMapTools"'));
 });
 
 test("the moved dropdown remains compact and no unused Quick Actions CSS remains", () => {
     assert.match(css, /\.plannerContext > \.plannerUtilities\s*\{/);
     assert.doesNotMatch(css, /\.plannerQuickActions/);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
 });
 
 test("Start New Route keeps the original pending-only display and confirmation logic", () => {

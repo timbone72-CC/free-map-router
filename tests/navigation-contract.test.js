@@ -13,7 +13,7 @@ test("the approved five-page dropdown menu remains intact", () => {
         '<option value="home">Home</option>',
         '<option value="addresses">Addresses</option>',
         '<option value="import">Import Addresses</option>',
-        '<option value="route">Build Route</option>',
+        '<option value="route">Route Planner</option>',
         '<option value="settings">Settings</option>',
     ];
 

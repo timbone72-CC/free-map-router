@@ -133,7 +133,7 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
     // local scripts and styles, including workspace-only additions.
     if (workspace) html = html
         .replace('<header class="appHeader">','<header class="appHeader"><p id="fmrSharedSyncHeader" class="tiny muted" role="status" hidden></p><button id="fmrSharedSyncResolve" type="button" class="btn btnSmall" hidden>Resolve sync pause</button>')
-        .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Shared data</h3><p id="fmrSharedSyncStatus" role="status"></p><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button><div id="fmrSharedSyncDetails"></div></section>')
+        .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Device Sync — shared addresses</h3><p id="fmrSharedSyncStatus" role="status"></p><div class="btnRow"><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button></div><div id="fmrSharedSyncDetails"></div></section>')
         .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=asset"></script><script src="fmr-shared-address-sync.js?v=asset"></script><script src="fmr-shared-sync-ui.js?v=asset"></script>'+match);
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
         .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=asset"></script>\n    </body>')

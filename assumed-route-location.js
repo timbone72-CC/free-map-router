@@ -79,7 +79,7 @@
 
     function confirm(storage, selection, history, routeSlot, savedStops) {
         if (!isCurrent(selection, history, routeSlot, savedStops)) {
-            throw new Error("The route changed. Choose Heading Here again.");
+            throw new Error("The route changed. Use Set My Location again.");
         }
         if (typeof storage?.setItem !== "function") {
             throw new Error("Your browser cannot save the assumed location.");

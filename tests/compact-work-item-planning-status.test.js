@@ -13,10 +13,10 @@ const controls = fs.readFileSync(path.join(root, "work-item-planning-controls.js
 const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 const loader = fs.readFileSync(path.join(root, "route-work-controls.js"), "utf8");
 
-test("desktop Work Item panel collapses by default but phone editor stays open", () => {
+test("Job Planning collapses by default on desktop and phone", () => {
     assert.match(controls, /panel = document\.createElement\("details"\)/);
     assert.match(controls, /panel\.id = "workItemPlanningPanel"/);
-    assert.match(controls, /panel\.open = !globalThis\.matchMedia\?\.\("\(min-width: 1101px\)"\)\?\.matches/);
+    assert.match(controls, /panel\.open = false/);
     assert.match(controls, /<summary class="workItemPlanningSummary">/);
     for (const id of [
         "workItemPlanningRouteSummary", "workItemPlanningServiceSummary",
@@ -31,22 +31,22 @@ test("desktop Work Item panel collapses by default but phone editor stays open",
     assert.match(controls, /anchor\.insertAdjacentElement\("beforebegin", panel\)/);
     assert.match(css, /#routePage #workItemPlanningPanel\s*\{[\s\S]*?max-width:\s*680px/);
     assert.match(css, /#routePage #workItemPlanningPanel > summary:focus-visible/);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
-    assert.match(html, /app\.js\?v=3\.36\.31/);
-    assert.match(html, /route-work-controls\.js\?v=1\.0\.2/);
-    assert.match(loader, /work-item-planning-controls\.js\?v=1\.1\.1/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
+    assert.match(html, /app\.js\?v=3\.36\.32/);
+    assert.match(html, /route-work-controls\.js\?v=1\.0\.3/);
+    assert.match(loader, /work-item-planning-controls\.js\?v=1\.1\.2/);
 });
 
 test("Workbook Check status appears inside tools and navigation retains its original status node", () => {
-    const toolsOpen = html.indexOf('<details class="plannerUtilities">');
-    const toolsEnd = html.indexOf("</details>", toolsOpen);
+    const toolsOpen = html.indexOf('<div class="plannerUtilities">');
+    const toolsEnd = html.indexOf('<div id="googleRouteSignIn"', toolsOpen);
     const drive = html.indexOf('<section class="plannerActionSection"');
     const help = html.indexOf('id="workbookRouteCheckStatus"');
     const checkButton = html.indexOf('id="checkWorkbookRoute"');
     const routeStatus = html.indexOf('id="routeStatus"');
     assert.ok(toolsOpen >= 0 && toolsOpen < checkButton && checkButton < help && help < toolsEnd);
     assert.ok(toolsEnd < drive && drive < routeStatus);
-    assert.match(html.slice(toolsOpen, toolsEnd), /Check Workbook Route loads new jobs and saved address corrections/);
+    assert.match(html.slice(toolsOpen, toolsEnd), /Check for New Jobs/);
     assert.equal(html.split('id="workbookRouteCheckStatus"').length - 1, 1);
     assert.equal(html.split('id="routeStatus"').length - 1, 1);
     assert.match(app, /workbookRouteCheckStatus: document\.getElementById\("workbookRouteCheckStatus"\)/);
@@ -100,7 +100,7 @@ test("permanent-address-correction connection prompt is routed to the workbook c
         FMRRouteBridge: {},
     };
     vm.runInNewContext(app.slice(start, end), sandbox);
-    const prompt = "Tap Check Workbook Route to connect Google Drive and safely load saved address corrections.";
+    const prompt = "Tap Check for New Jobs to connect Google Drive and safely load saved address corrections.";
     sandbox.FMRRouteBridge.setRouteStatus(prompt);
     assert.equal(checkStatus.textContent, prompt);
     assert.equal(drivingStatus.textContent, "Driving status");

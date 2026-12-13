@@ -216,7 +216,7 @@
                 const draftOpen = () => quiet && (editingSchedulePropertyId !== null || editingGigId !== null);
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const api = root.FMRPermanentRecords;
-                if (!api) throw Error("Google connection is not ready. Tap Sync Library to retry.");
+                if (!api) throw Error("Google connection is not ready. Tap Sync Properties to retry.");
                 const remote = await api.read("manualWork", parseManualWorkRecord);
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
                 const observedKey = "fmr_manual_work_observed_v1";
@@ -242,7 +242,7 @@
                     JSON.stringify(readManualWork(localStorage)) !== storedBaseline;
                 // A save result must not replace work edited while it was in flight.
                 if (newer) {
-                    setManualWorkStatus("Earlier changes saved. Newer changes remain on this device; Sync Library to verify them.");
+                    setManualWorkStatus("Earlier changes saved. Newer changes remain on this device; Sync Properties to verify them.");
                     return { saved: false, restoredCount: 0 };
                 }
                 if (draftOpen()) return {saved:false,deferred:true,restoredCount:0};
@@ -251,7 +251,7 @@
                 const restored = {restoredCount:0};
                 if (JSON.stringify(manualWorkLibrary) !== baseline ||
                     JSON.stringify(readManualWork(localStorage)) !== storedBaseline) {
-                    setManualWorkStatus("Newer library changes remain on this device. Sync Library to review.");
+                    setManualWorkStatus("Newer library changes remain on this device. Sync Properties to review.");
                     return { saved: false, restoredCount: restored.restoredCount };
                 }
                 // Never advance the observed baseline while a local mutation
@@ -271,7 +271,7 @@
                 );
                 return { saved: true, restoredCount: restored.restoredCount };
             } catch (error) {
-                setManualWorkStatus((error?.message || "Shared library save not confirmed.") + " Local work kept; tap Sync Library to retry.");
+                setManualWorkStatus((error?.message || "Shared library save not confirmed.") + " Local work kept; tap Sync Properties to retry.");
                 return { saved: false, restoredCount: 0 };
             }
         });
@@ -333,7 +333,7 @@
         );
         if (!result.saved) {
             setManualWorkStatus(
-                "Gig saved on this device. Its property is not yet saved permanently in Google Drive; tap Sync Library to retry.",
+                "Gig saved on this device. Its property is not yet saved permanently in Google Drive; tap Sync Properties to retry.",
             );
         }
         return result;
@@ -383,7 +383,7 @@
         summary = document.createElement("div");
         summary.id = "manualDueSummary";
         summary.className = "subSection manualDueSummary";
-        homeForm.insertAdjacentElement("afterend", summary);
+        (document.getElementById("homeAddressEditor") || homeForm).insertAdjacentElement("afterend", summary);
         return summary;
     }
 
@@ -408,15 +408,15 @@
         const dueNow = counts.overdue + counts.dueToday + counts.dueSoon;
         const message = document.createElement("span");
         if (manualWorkLibrary.templates.length === 0) {
-            message.textContent = "No manual repeat schedules yet.";
+            message.textContent = "No repeat jobs scheduled yet.";
         } else if (dueNow === 0) {
-            message.textContent = `No manual repeat work due in the next ${DEFAULT_ALERT_LEAD_DAYS} days.`;
+            message.textContent = `No repeat jobs due in the next ${DEFAULT_ALERT_LEAD_DAYS} days.`;
         } else {
             const parts = [];
             if (counts.overdue) parts.push(`${counts.overdue} overdue`);
             if (counts.dueToday) parts.push(`${counts.dueToday} due today`);
             if (counts.dueSoon) parts.push(`${counts.dueSoon} due soon`);
-            message.textContent = `Manual work: ${parts.join(" • ")}`;
+            message.textContent = `Upcoming repeat jobs: ${parts.join(" • ")}`;
         }
         summary.appendChild(message);
 
@@ -424,7 +424,7 @@
             const button = document.createElement("button");
             button.type = "button";
             button.className = "btn btnSmall";
-            button.textContent = "View Due Work";
+            button.textContent = "View Due Jobs";
             button.addEventListener("click", openDueWork);
             summary.appendChild(document.createTextNode(" "));
             summary.appendChild(button);
@@ -442,7 +442,7 @@
         if (cancel) cancel.hidden = true;
         if (status) {
             status.textContent =
-                "Manual gigs stay separate from InspectorADE prediction history.";
+                "Manual jobs stay separate from InspectorADE prediction history.";
         }
     }
 
@@ -450,7 +450,7 @@
         const gig = manualGigs.find((item) => item.id === gigId);
         const stop = stopForGig(gig);
         if (!gig || !stop) {
-            alert("That manual gig is no longer attached to a saved address.");
+            alert("That manual job is no longer attached to a saved address.");
             return;
         }
 
@@ -468,7 +468,7 @@
         const cancel = document.getElementById("cancelGigEdit");
         const status = document.getElementById("gigStatus");
         if (cancel) cancel.hidden = false;
-        if (status) status.textContent = `Editing ${gig.source} manual gig.`;
+        if (status) status.textContent = `Editing ${gig.source} manual job.`;
         document.getElementById("gigAddress")?.focus();
     }
 
@@ -496,7 +496,7 @@
     function deleteManualGig(gigId) {
         const gig = manualGigs.find((item) => item.id === gigId);
         if (!gig) return;
-        if (!confirm(`Delete this ${gig.source} manual gig? The saved address and Manual Work Library property will be kept.`)) {
+        if (!confirm(`Delete this ${gig.source} manual job? The saved address and Saved Properties record will be kept.`)) {
             return;
         }
 
@@ -604,7 +604,7 @@
 
         if (manualGigs.length === 0) {
             const li = document.createElement("li");
-            li.textContent = "No manual gigs yet.";
+            li.textContent = "No manual jobs yet.";
             list.appendChild(li);
             return;
         }
@@ -639,7 +639,7 @@
 
             const remove = document.createElement("button");
             remove.type = "button";
-            remove.textContent = "Delete Gig";
+            remove.textContent = "Delete Job";
             remove.style.width = "auto";
             remove.addEventListener("click", () => deleteManualGig(gig.id));
 
@@ -773,7 +773,7 @@
             );
             if (!result.saved) {
                 setManualWorkStatus(
-                    "Repeat schedule is saved on this device, but Google Drive did not save it permanently. Tap Sync Library to retry.",
+                    "Repeat schedule is saved on this device, but Google Drive did not save it permanently. Tap Sync Properties to retry.",
                 );
             }
         } catch (error) {
@@ -907,7 +907,7 @@
                 `${template.source} scheduled work added to both saved routes as a new manual gig. Next due ${advanced?.nextDueDate || "date saved"}. Saving the advanced schedule to Google Drive…`,
             );
             if(gate?.readBoundary()?.kind==="compound-scheduled"){
-                setManualWorkStatus("Scheduled work and the next due date are saved on this device. Finish route synchronization before Sync Library.");
+                setManualWorkStatus("Scheduled work and the next due date are saved on this device. Finish route synchronization before Sync Properties.");
                 return;
             }
             const result = await syncManualWorkLibrary(
@@ -915,7 +915,7 @@
             );
             if (!result.saved) {
                 setManualWorkStatus(
-                    `Scheduled work was added to the route and the next due date is saved on this device, but Google Drive did not save the advanced schedule. Tap Sync Library to retry.`,
+                    `Scheduled work was added to the route and the next due date is saved on this device, but Google Drive did not save the advanced schedule. Tap Sync Properties to retry.`,
                 );
             }
         } catch (error) {
@@ -1030,7 +1030,7 @@
                 const schedule = document.createElement("button");
                 schedule.type = "button";
                 schedule.style.width = "auto";
-                schedule.textContent = template ? "Edit Schedule" : "Add Schedule";
+                schedule.textContent = template ? "Edit Schedule" : "Schedule Repeat Job";
                 schedule.addEventListener("click", () =>
                     startScheduleEdit(property.propertyId),
                 );
@@ -1168,7 +1168,7 @@
             renderRouteList();
             await savePropertyPermanently(stopForGig(nextGig) || stop);
         } catch (error) {
-            alert(error?.message || "The manual gig could not be saved.");
+            alert(error?.message || "The manual job could not be saved.");
         } finally {
             gigMutationBusy = false;
             if(committedGigEvent){
@@ -1333,7 +1333,7 @@
                         `Restored ${manualGigs.length} manual gig${manualGigs.length === 1 ? "" : "s"} with the backup.`;
                 }
                 setManualWorkStatus(
-                    "Manual properties and repeat schedules remain in their separate permanent library. Tap Sync Library if this browser needs the latest Drive copy.",
+                    "Manual properties and repeat schedules remain in their separate permanent library. Tap Sync Properties if this browser needs the latest Drive copy.",
                 );
             }
             return result;
@@ -1423,7 +1423,7 @@
             setManualWorkStatus("Scheduled work recovery is kept on this device. Finish route synchronization before another scheduled addition or library sync.");
         }else if (manualWorkLibrary.properties.length > 0) {
             setManualWorkStatus(
-                `${manualWorkLibrary.properties.filter((property) => !property.archived).length} active manual propert${manualWorkLibrary.properties.filter((property) => !property.archived).length === 1 ? "y" : "ies"} saved on this device. Sync Library verifies the permanent Drive copy.`,
+                `${manualWorkLibrary.properties.filter((property) => !property.archived).length} active manual propert${manualWorkLibrary.properties.filter((property) => !property.archived).length === 1 ? "y" : "ies"} saved on this device. Sync Properties verifies the permanent Drive copy.`,
             );
         }
     }

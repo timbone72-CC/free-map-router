@@ -1661,3 +1661,127 @@ li {
     font-weight: 700;
     font-size: 17px;
 }
+
+/* Consolidated FRN presentation: compact disclosures, existing controls only. */
+.frnSectionGrid,
+#routePage .plannerSettingsGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px 20px;
+}
+.frnSectionGrid > *,
+#routePage .plannerSettingsGrid > * { min-width: 0; }
+.frnSectionGrid > details[open],
+#routePage .plannerSettingsGrid > details[open] { grid-column: 1 / -1; }
+.frnDisclosure { margin: 8px 0; min-width: 0; }
+.frnDisclosure > summary,
+#routePage .frnDisclosure > summary {
+    width: fit-content;
+    max-width: 100%;
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 8px 12px;
+    cursor: pointer;
+    border: 1px solid #c5d9e8;
+    border-radius: 8px;
+    background: #f5f9fc;
+    color: #204c70;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.frnDisclosureDescription {
+    display: block;
+    color: #405565;
+    font-size: 0.9em;
+    line-height: 1.35;
+    font-weight: 400;
+    margin-top: 4px;
+}
+.frnDisclosure > summary:focus-visible {
+    outline: 3px solid #2c6f9d;
+    outline-offset: 2px;
+}
+.frnDisclosure[open] > summary { margin-bottom: 10px; }
+#routePage .plannerSettingsGrid > .frnDisclosure:not([open]),
+#routePage .plannerSummaryDetails:not([open]) {
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+}
+#routePage .plannerContext > .plannerUtilities {
+    margin: 10px 0;
+    padding: 10px;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+}
+#routePage .plannerUtilities .plannerToolsGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 0;
+}
+#routePage .plannerUtilities .plannerToolGroup { display: block; min-width: 0; }
+#routePage .plannerWorkbookTools h4 { margin: 0 0 8px; }
+#routePage .plannerUtilities .plannerToolGroup > .btnRow,
+.frnSettingsGrid .btnRow, #fmrSharedSyncPanel .btnRow {
+    flex-wrap: wrap;
+    gap: 8px;
+}
+#routePage .plannerOptimizeControls { margin: 0; }
+#routePage .plannerStopCard { padding: 10px; }
+#routePage .plannerWorkList { margin-top: 5px; gap: 4px; }
+#routePage .plannerWorkRow { padding: 5px 8px; }
+#routePage .plannerWorkFacts:empty { display: none; }
+#routePage .plannerCardActions { margin-top: 6px; }
+#routePage .plannerManageStop { margin: 5px 0 0; }
+#routePage .plannerManagementActions { display: flex; gap: 6px; flex-wrap: wrap; }
+#routePage .plannerManagementActions button,
+#routePage .plannerCardActions button,
+#manualWorkList button, #gigList button,
+#fmrSelectionControls button, .frnSettingsGrid button, #fmrSharedSyncPanel button {
+    min-height: 44px;
+    padding: 7px 10px;
+    max-width: 100%;
+    box-sizing: border-box;
+    white-space: normal;
+}
+#routePage #workItemPlanningPanel > summary { width: fit-content; max-width: 100%; }
+#routePage #workItemPlanningPanel .frnDisclosureDescription { flex-basis: 100%; }
+#remainingReplanDialog { max-height: 85vh; overflow: auto; }
+#remainingReplanDialog .frnDialogActions {
+    position: sticky;
+    bottom: 0;
+    background: #fff;
+    padding: 8px 0;
+    z-index: 1;
+}
+#replanStatus[aria-busy="true"]::before {
+    content: "";
+    display: inline-block;
+    width: 0.8em;
+    height: 0.8em;
+    margin-right: 0.4em;
+    border: 2px solid #2c6f9d;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: frnCalculationSpin 0.9s linear infinite;
+}
+@keyframes frnCalculationSpin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+    #replanStatus[aria-busy="true"]::before { animation: none; }
+}
+#fmrSharedSyncPanel { margin: 10px 0; }
+.frnSettingsGrid { margin-top: 12px; }
+@media (max-width: 760px) {
+    .frnSectionGrid,
+    #routePage .plannerSettingsGrid,
+    #routePage .plannerUtilities .plannerToolsGrid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    #routePage .plannerUtilities .plannerToolGroup { padding: 8px; }
+    .frnDisclosure > summary,
+    #routePage .frnDisclosure > summary { min-height: 44px; }
+}

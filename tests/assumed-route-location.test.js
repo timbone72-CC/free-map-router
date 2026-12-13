@@ -146,10 +146,10 @@ test("Heading Here has a separate Continue/Cancel modal and indicator, with no c
         assert.equal(html.split('id="' + id + '"').length - 1, 1);
     }
     assert.match(html, /<dialog id="assumedRouteLocationDialog"/);
-    assert.match(html, /assumed-route-location\.js\?v=1\.0\.0/);
+    assert.match(html, /assumed-route-location\.js\?v=1\.0\.1/);
     assert.ok(html.indexOf("assumed-route-location.js?v=") < html.indexOf("app.js?v="));
-    assert.match(html, /app\.js\?v=3\.36\.31/);
-    assert.match(app, /headingHereBtn\.textContent = "Heading Here"/);
+    assert.match(html, /app\.js\?v=3\.36\.32/);
+    assert.match(app, /headingHereBtn\.textContent = "Set My Location"/);
     assert.match(app, /beginAssumedRouteLocation\(card\.stopId\)/);
     assert.match(app, /renderAssumedRouteLocationStatus\(\);\s*renderPlannerDaySummary/);
     assert.doesNotMatch(
