@@ -110,6 +110,9 @@ class ProductionApprovalTests(unittest.TestCase):
         if policy_path.exists():
             spec=importlib.util.spec_from_file_location('workflow_policy',policy_path)
             policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+            import inspect
+            if 'approval_api' not in inspect.signature(policy.valid_report).parameters:
+                return  # Worker uses legacy policy; publisher assertion runs in publisher image.
             states={name:{'state':'pass'} for name in policy.FEATURES}
             r.update({'result':'eligible-for-review','fresh':True,'up_to_date':True,'published':False,
                       'report':{'base':B,'head':B,'pass':True,'issues':[],
