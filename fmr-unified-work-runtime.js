@@ -581,28 +581,58 @@
                         (slot.gigIdsByStopId?.[id]??[]).length>0));
             }catch{return false;}
         }
+        async function verifiedSupersededRouteBoundary(s,r,m,current,b){
+            if(b?.kind!=="route-slot"||r.base.revision<=s.base.revision||
+                r.target.history.pending!==null||!r.target.history.activePlan||
+                r.target.history.activePlan.planId===current.history.activePlan?.planId)
+                return false;
+            try{
+                const before=boundaryBefore(b);
+                // A route-slot boundary contains only temporary route state.
+                // Its before-image must be the acknowledged state, allowing
+                // only the existing superseded-workbook planning exception;
+                // independent gigs and any other work remain exact.
+                const {timing:_timing,...plain}=s.payload;
+                const prior=device.toLocalState(plain,m);
+                const basis=await matchesReplacementBasis(s.localDigest,prior,before,r.target.history);
+                const gigsMatch=semantic(before.gigs,current.gigs);
+                return basis&&gigsMatch;
+            }catch{return false;}
+        }
         function receiveNewer(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
                 const s=await noPending(p);
                 if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
                 const b=boundary();
-                if(b&&b.kind!=="local-only")return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                if(b&&b.kind!=="local-only"&&b.kind!=="route-slot")
+                    return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const current=snapshot();
                 // Other local-only actions are not evidence of a workbook
                 // preview. Avoid unnecessary route reads when no preview exists.
-                if(b&&!current.history.pending)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                if(b&&b.kind==="local-only"&&!current.history.pending)
+                    return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const r=await remote(m,{retire:!b});
                 progress(s,r,m);
                 const preview=r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current);
-                if(b&&!preview)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                const supersededBoundary=r.base.revision>s.base.revision&&
+                    await verifiedSupersededRouteBoundary(s,r,m,current,b);
+                if(b&&!preview&&!supersededBoundary)
+                    return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const changed=await digest(current)!==s.localDigest;
                 const prior=changed&&!preview?await verifiedRetirementPrior(s,r,m,current):null;
-                if(changed&&!prior&&!preview)
+                if(changed&&!prior&&!preview&&!supersededBoundary)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
                 if(r.base.revision===s.base.revision)
                     return {status:"unchanged"};
                 const review=await automaticReview(p,s,r,m,current,prior);
+                if(supersededBoundary)
+                    // The exact before-image proof above is the disposition
+                    // for this obsolete temporary route write. Clear only
+                    // after the newer shared target has been read and proven;
+                    // permanent work and the authoritative route projection
+                    // remain protected by the normal apply/readback path.
+                    writerGate.clearBoundary(b);
                 await p.apply(review);
                 return {status:"synced",projected:true};
             });

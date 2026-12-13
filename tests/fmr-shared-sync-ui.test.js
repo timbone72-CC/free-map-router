@@ -375,3 +375,20 @@ test("failed receipt reconciliation never crosses the route writer fence or star
     assert.equal(result.code,"SHARED_RECORD_CHANGED");assert.equal(result.pending,1);
     assert.deepEqual(order,[]);
 });
+
+test("foreground sync reconciles a confirmed address receipt for any local writer boundary",async()=>{
+    const f=fixture({initial:true}),order=[];
+    let gateClosed=true;
+    f.controller.reconcileConfirmedAddressReceipt=async()=>{
+        order.push("receipt");gateClosed=false;return {pending:0,paused:false,applied:true};
+    };
+    f.controller.resume=async()=>{order.push("normal");return {pending:0,paused:false};};
+    f.root.FMRStartup={prepareActiveRoute:async()=>({
+        runtime:{},writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>gateClosed?{kind:"compound-plan"}:null},
+        refresh:async()=>{order.push("route");},dispose(){}
+    })};
+    await ui.mount(f.root,f);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.paused,false);
+    assert.deepEqual(order,["receipt","route","normal","route"]);
+});
