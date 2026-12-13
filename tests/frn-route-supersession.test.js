@@ -5,6 +5,7 @@ const routes=require("../route-history.js"),device=require("../fmr-device-route-
 const portable=require("../fmr-portable-route-state.js"),guard=require("../fmr-local-work-writer-gate.js");
 const browser=require("../google-route-browser.js");
 const work=require("../fmr-route-work-sync.js"),planning=require("../work-item-planning.js");
+const membership=require("../fmr-gig-membership.js"),clear=require("../route-work-clear.js");
 const copy=v=>JSON.parse(JSON.stringify(v));
 const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?
     Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
@@ -43,14 +44,18 @@ function predicate(){
     const from=source.indexOf("async function matchesReplacementBasis(");
     const to=source.indexOf("function receiveNewer()",from);
     assert.ok(from>=0&&to>from);
-    return new Function("device","portable","timingContextForDay","crypto","digest","copy","semantic","rev","work",
-        source.slice(from,to)+"\nreturn verifiedReceivedPreview;")(device,portable,null,webcrypto,digest,copy,semantic,rev,work);
+    const retirementFrom=source.indexOf("const emptyActive=");
+    const retirementTo=source.indexOf("function locallyCleared",retirementFrom);
+    assert.ok(retirementFrom>=0&&retirementTo>retirementFrom);
+    return new Function("device","portable","timingContextForDay","crypto","digest","copy","semantic","rev","work","routes","membership",
+        source.slice(retirementFrom,retirementTo)+source.slice(from,to)+"\nreturn verifiedReceivedPreview;")(
+        device,portable,null,webcrypto,digest,copy,semantic,rev,work,routes,membership);
 }
 test("17-job supersession accepts only verified harmless changes to the five-job prior plan",async()=>{
     const f=fixture(),verify=predicate(),current=h=>({history:copy(h),gigs:[],planning:[]});
-    const s={payload:await portable.capture(f.prior,{gigs:[],planning:[]},f.mapping,null,webcrypto),
+    const s={base:{revision:39},payload:await portable.capture(f.prior,{gigs:[],planning:[]},f.mapping,null,webcrypto),
         localDigest:await digest(current(f.prior))};
-    const check=(h,target=f.optimized)=>verify(s,{target:{history:copy(target)}},f.mapping,current(h));
+    const check=(h,target=f.optimized)=>verify(s,{base:{revision:40},target:{history:copy(target)}},f.mapping,current(h));
     assert.equal(f.prior.activePlan.days[0].completedWorkItems.length,3);
     assert.equal(f.started.activePlan.workItems.length,17);
     assert.equal(f.started.pending,null);
@@ -89,9 +94,9 @@ test("17-job supersession accepts only verified harmless changes to the five-job
     const changedMetadata=copy(timestamp);changedMetadata.pending.orderIdsByStopId[f.list[0]]=["different-order"];
     assert.equal(await check(changedMetadata),false,"different workbook preview protected");
     const changedPlanning=current(timestamp);changedPlanning.planning=[{kind:"workbook",workItemId:"old-order-0",serviceMinutes:10}];
-    assert.equal(await verify(s,{target:{history:copy(f.optimized)}},f.mapping,changedPlanning),false,"local planning protected");
+    assert.equal(await verify(s,{base:{revision:40},target:{history:copy(f.optimized)}},f.mapping,changedPlanning),false,"local planning protected");
     const changedGig=current(timestamp);changedGig.gigs=[{id:"unacknowledged-gig"}];
-    assert.equal(await verify(s,{target:{history:copy(f.optimized)}},f.mapping,changedGig),false,"local gigs protected");
+    assert.equal(await verify(s,{base:{revision:40},target:{history:copy(f.optimized)}},f.mapping,changedGig),false,"local gigs protected");
     const stale=copy(timestamp);stale.activePlan.revision=0;
     assert.equal(await check(stale),false,"regressed old revision refused");
     const samePlan=copy(f.optimized);samePlan.activePlan.planId=f.prior.activePlan.planId;
@@ -103,11 +108,11 @@ test("superseded workbook planning is isolated only with an exact acknowledged b
     const old=planning.createPlanningRecord({kind:"workbook",workItemId:"old-order-0",serviceMinutes:5},
         {now:"2026-12-10T19:00:00Z"});
     const current=(h,rows)=>({history:copy(h),gigs:[],planning:rows});
-    const s={payload:await portable.capture(f.prior,{gigs:[],planning:[old]},f.mapping,null,webcrypto),
+    const s={base:{revision:39},payload:await portable.capture(f.prior,{gigs:[],planning:[old]},f.mapping,null,webcrypto),
         localDigest:await digest(current(f.prior,[old]))};
     const changed={...old,serviceMinutes:15,revision:old.revision+1,updatedAt:"2026-12-11T00:00:00.000Z"};
     const local=current(f.stage(routes.invalidateSharedTiming(memory(f.prior),{homeChanged:true})),[changed]);
-    const target={target:{history:copy(f.optimized)}};
+    const target={base:{revision:40},target:{history:copy(f.optimized)}};
     assert.equal(await verify(s,target,f.mapping,local),true,"old row can remain local");
     assert.deepEqual(local.planning,[changed],"local edit preserved");
     const conflicting={...target,target:{history:copy(target.target.history)}};
@@ -117,6 +122,26 @@ test("superseded workbook planning is isolated only with an exact acknowledged b
         "unproven additional work is not acknowledged");
 });
 
+test("recorded local retirement consumes the exact replacement without old-plan or orphan-work digest equality",async()=>{
+    const f=fixture(),verify=predicate();
+    const current=h=>({history:copy(h),gigs:[],planning:[]});
+    const s={base:{revision:39},payload:await portable.capture(f.prior,{gigs:[],planning:[]},f.mapping,null,webcrypto),
+        localDigest:await digest(current(f.prior))};
+    const target={base:{revision:40},target:{history:copy(f.started)}};
+    const cleared=f.stage(clear.clearEntireLocalPlan(f.prior,f.ids));
+    const local=current(cleared);
+    local.planning=[planning.createPlanningRecord({kind:"gig",workItemId:"orphan-september",serviceMinutes:5},
+        {now:"2026-09-11T03:00:30Z"})];
+    assert.equal(await verify(s,target,f.mapping,local),false,"unmarked divergent work still requires review");
+    assert.equal(await verify(s,target,f.mapping,local,true),true,"recorded retirement with matching preview");
+    const older=copy(local);older.history.pending.sourceUpdatedAt="2026-12-10T23:00:00.000Z";
+    assert.equal(await verify(s,target,f.mapping,older,true),true,"older export retires");
+    const newer=copy(local);newer.history.pending.sourceUpdatedAt="2026-12-12T03:04:46.572Z";
+    assert.equal(await verify(s,target,f.mapping,newer,true),false,"newer export remains protected");
+    const different=copy(local);different.history.pending.orderIdsByStopId[f.list[0]]=["different-order"];
+    assert.equal(await verify(s,target,f.mapping,different,true),false,"same export, different assignment");
+    assert.equal(await verify(s,{...target,base:{revision:39}},f.mapping,local,true),false,"no newer shared revision");
+});
 test("Google Optimize refuses a blocked writer before preparation and rechecks immediately before the paid request",async()=>{
     for(const duringPreparation of [false,true]){
         const f=fixture(),storage=memory(f.started);
