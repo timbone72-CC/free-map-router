@@ -236,6 +236,48 @@ test("existing refresh owner retries exact pending work and never auto-joins or 
 });
 
 
+test("refresh recovers a route-slot write and drains pending work before receiving",async()=>{
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    const calls=[];
+    let state={joined:true,pending:true,boundary:"route-slot"},capturing=false;
+    const events=createOwnerEvents({
+        runtime:{
+            captureRoute:async()=>assert.fail("unexpected capture"),
+            localReviewStatus:async()=>state,
+            recoverRouteWrite:async()=>{
+                assert.equal(capturing,true);
+                assert.equal(state.boundary,"route-slot");
+                calls.push("recover");
+                state={joined:true,pending:true};
+            },
+            resumeOutbound:async()=>{
+                assert.equal(capturing,false);
+                assert.equal(state.boundary,undefined);
+                assert.equal(state.pending,true);
+                calls.push("drain");
+                state={joined:true,pending:false};
+                return {pending:false};
+            },
+            receiveNewer:async()=>{
+                if(state.pending)throw Object.assign(Error("pending outbound work"),{code:"ROUTE_DEVICE_PENDING"});
+                calls.push("receive");
+                return {status:"synced",projected:true};
+            }
+        },
+        writerGate:{beginCapture(){
+            assert.equal(capturing,false);
+            capturing=true;
+            return()=>{capturing=false;};
+        }},
+        canRun:()=>true,isConnected:()=>true,isRoutePlanning:()=>true
+    });
+    try{
+        assert.deepEqual(await events.refresh(),{status:"synced",projected:true});
+        assert.deepEqual(calls,["recover","drain","receive"]);
+        assert.equal(capturing,false);
+    }finally{events.dispose();}
+});
+
 test("actual route bridge refreshes the durable route before rendering and rejects a stale target",()=>{
     const vm=require("node:vm"),fs=require("node:fs");
     const source=fs.readFileSync(require.resolve("../app.js"),"utf8");
