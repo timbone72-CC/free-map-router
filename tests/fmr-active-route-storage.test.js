@@ -3039,7 +3039,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
             a.write(history);
             await a.runtime.joinLocal(await a.runtime.inspectLocalJoin());await a.runtime.resumeOutbound();
         });
-        for(const d of [b,c,d])await d.run(async()=>d.runtime.apply((await d.runtime.inspectOperator()).projection));
+        for(const receiver of [b,c,d])await receiver.run(async()=>receiver.runtime.apply((await receiver.runtime.inspectOperator()).projection));
         const oldWriteCount=f.writes().filter(x=>x===fileId).length;
         const oldPlanId=a.read().activePlan.planId;
         assert.equal(a.read().activePlan.days[0].completedWorkItems.length,1);
