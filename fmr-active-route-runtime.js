@@ -214,6 +214,7 @@
                             status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"
                         });
                         if(sent.pending)return emit({status:"queued",...sent});
+                        if(sent.projected)return emit({status:"synced",projected:true});
                         s=await runtime.localReviewStatus();
                     }
                     return emit(await runtime.receiveNewer());
