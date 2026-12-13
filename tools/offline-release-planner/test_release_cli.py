@@ -62,14 +62,15 @@ class Inputs(FakeCloud):
 
 
 class CliTests(unittest.TestCase):
-    def invoke(self, cloud, answer=''):
+    def invoke(self, cloud, answer='', *, approved=None, sdk='595.0.0'):
         from cloud_release_backend import CloudBackend as RealBackend
         def backend(**kwargs):
             return RealBackend(**kwargs, probe=cloud.probe)
         with TemporaryDirectory() as home, redirect_stdout(io.StringIO()), \
              patch('release_cli.CloudTransport', return_value=cloud.transport), \
              patch('release_cli.CloudBackend', side_effect=backend), \
-             patch('release_cli.approved_hash', return_value=config_hash(normalized_service(cloud.v1()))), \
+             patch('release_cli.approved_hash', return_value=approved if approved is not None else config_hash(normalized_service(cloud.v1()))), \
+             patch('release_cli.installed_sdk_version', side_effect=sdk if callable(sdk) else None, return_value=sdk), \
              patch('release_cli.sys.stdin.isatty', return_value=True):
             return run(cloud.args, gh=cloud.gh, cloud_read=cloud.read,
                        ask=lambda _: answer, lock=lambda: _locked_home(Path(home)))
@@ -177,6 +178,128 @@ class CliTests(unittest.TestCase):
         self.assertIn('GitHub and exact Cloud Build evidence', stderr.getvalue())
         self.assertIn('Independent preservation has not been proven successful', stderr.getvalue())
         self.assertIn('Do not rerun a mutation', stderr.getvalue())
+
+    def sdk_cloud(self):
+        cloud = Inputs()
+        original = cloud.v1
+        annotations = {'run.googleapis.com/client-name': 'gcloud',
+                       'run.googleapis.com/client-version': '594.0.1'}
+        def v1():
+            row = original()
+            row['spec']['template']['metadata']['annotations'] = deepcopy(annotations)
+            return row
+        cloud.v1 = v1
+        approved = config_hash(normalized_service(v1()))
+        annotations['run.googleapis.com/client-version'] = '595.0.0'
+        return cloud, approved, annotations
+
+    def test_sdk_only_drift_reconstructs_pin_and_freezes_exact_live_hash(self):
+        cloud, approved, annotations = self.sdk_cloud()
+        exact = config_hash(normalized_service(cloud.v1()))
+        result = self.invoke(cloud, approved=approved)
+        self.assertEqual(result['plan']['configurationFingerprint'], exact)
+        self.assertEqual(result['metadataEquivalence']['approvedFingerprint'], approved)
+        self.assertEqual(result['metadataEquivalence']['exactLiveFingerprint'], exact)
+        self.assertEqual(result['metadataEquivalence']['liveVersion'], '595.0.0')
+        self.assertFalse(result['liveExecutionAuthorized'])
+        self.assertEqual(cloud.writes, [])
+        self.assertEqual(annotations['run.googleapis.com/client-version'], '595.0.0')
+        # A future SDK version with the same sole-field proof is allowed.
+        annotations['run.googleapis.com/client-version'] = '596.1.2'
+        result = self.invoke(cloud, approved=approved, sdk='596.1.2')
+        self.assertEqual(result['plan']['configurationFingerprint'],
+                         config_hash(normalized_service(cloud.v1())))
+
+    def test_sdk_equivalence_rejects_all_other_drift_and_unmatched_sdk(self):
+        for mode in ('other-annotation', 'client-name', 'missing-version', 'invalid-version',
+                     'runtime', 'wrong-sdk'):
+            with self.subTest(mode=mode):
+                cloud, approved, annotations = self.sdk_cloud()
+                sdk = '595.0.0'
+                if mode == 'other-annotation':
+                    annotations['run.googleapis.com/cpu-throttling'] = 'false'
+                elif mode == 'client-name':
+                    annotations['run.googleapis.com/client-name'] = 'other'
+                elif mode == 'missing-version':
+                    del annotations['run.googleapis.com/client-version']
+                elif mode == 'invalid-version':
+                    annotations['run.googleapis.com/client-version'] = 'arbitrary'
+                    sdk = 'arbitrary'
+                elif mode == 'runtime':
+                    old = cloud.v1
+                    def changed():
+                        row = old()
+                        row['spec']['template']['spec']['serviceAccountName'] = 'other'
+                        return row
+                    cloud.v1 = changed
+                else:
+                    sdk = '596.0.0'
+                with self.assertRaisesRegex(ValueError, 'Configuration drift|Installed SDK version'):
+                    self.invoke(cloud, approved=approved, sdk=sdk)
+                self.assertEqual(cloud.writes, [])
+
+    def test_sdk_version_change_inside_release_blocks_before_mutation(self):
+        cloud, approved, _ = self.sdk_cloud()
+        cloud.args.execute = True
+        versions = iter(['595.0.0', '596.0.0'])
+        with self.assertRaisesRegex(ValueError, 'Installed SDK version'):
+            self.invoke(cloud, 'RELEASE '+NEW, approved=approved, sdk=lambda: next(versions))
+        self.assertEqual(cloud.writes, [])
+
+    def test_exact_live_fingerprint_drift_after_selection_blocks(self):
+        cloud, approved, annotations = self.sdk_cloud()
+        cloud.args.execute = True
+        calls = 0
+        def version():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                annotations['run.googleapis.com/client-version'] = '596.0.0'
+            return '595.0.0'
+        with self.assertRaisesRegex(ValueError, 'Configuration drift'):
+            self.invoke(cloud, 'RELEASE '+NEW, approved=approved, sdk=version)
+        self.assertEqual(cloud.writes, [])
+
+    def test_sdk_equivalent_transaction_preserves_confirmation_and_rollback(self):
+        for bad in (False, True):
+            cloud, approved, _ = self.sdk_cloud()
+            cloud.args.execute = True
+            cloud.bad_new = bad
+            with self.assertRaisesRegex(ValueError, 'not approved'):
+                self.invoke(cloud, 'yes', approved=approved)
+            self.assertEqual(cloud.writes, [])
+            result = self.invoke(cloud, 'RELEASE '+NEW, approved=approved)
+            self.assertEqual(result['phase'], 'rolledBack' if bad else 'activated')
+            self.assertEqual(cloud.writes, ['create', NEW, OLD] if bad else ['create', NEW])
+            self.assertEqual(cloud.v2()['traffic'][0]['revision'], PROD)
+            self.assertEqual(result['metadataEquivalence']['approvedFingerprint'], approved)
+
+    def test_restoration_receipt_keeps_original_exact_reference(self):
+        cloud, approved, _ = self.sdk_cloud()
+        cloud.args.restoration_receipt = 'reviewed-receipt.json'
+        with patch('isolated_cloud.load_restoration',
+                   side_effect=ValueError('fixture restoration stop')) as load, \
+             patch('release_cli.release_fingerprint') as equivalence:
+            with self.assertRaisesRegex(ValueError, 'fixture restoration stop'):
+                self.invoke(cloud, approved=approved)
+            load.assert_called_once_with('reviewed-receipt.json', PROD, OLD, approved)
+            equivalence.assert_not_called()
+        self.assertEqual(cloud.writes, [])
+
+    def test_sdk_change_after_staging_cannot_be_adopted(self):
+        cloud, approved, annotations = self.sdk_cloud()
+        cloud.args.execute = True
+        old_run = cloud.transport.run
+        def run_and_change(args, **kwargs):
+            result = old_run(args, **kwargs)
+            if args[1:3] == ['run', 'deploy']:
+                annotations['run.googleapis.com/client-version'] = '596.0.0'
+            return result
+        cloud.transport.run = run_and_change
+        with self.assertRaisesRegex(ValueError, 'Configuration drift'):
+            self.invoke(cloud, 'RELEASE '+NEW, approved=approved)
+        self.assertEqual(cloud.writes, ['create'])
+        self.assertEqual(cloud.active, OLD)
 
     def test_default_preflight_never_mutates(self):
         cloud = Inputs()
