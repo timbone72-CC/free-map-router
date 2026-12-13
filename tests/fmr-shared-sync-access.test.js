@@ -5,6 +5,9 @@ const { createHash } = require("node:crypto");
 const { createFirestoreWorkspaceStore } = require("../fmr-workspace-store.js");
 const { createSharedSyncAccess } = require("../fmr-shared-sync-access.js");
 const { createSharedSyncStorage } = require("../fmr-shared-sync-storage.js");
+const { createActiveRouteAccess, createActiveRouteProof } = require("../fmr-active-route-access.js");
+const { createActiveRouteStorage } = require("../fmr-active-route-storage.js");
+const routeEngine = require("../fmr-active-route-sync.js");
 const { createRecord } = require("../fmr-shared-sync.js");
 const { FILE_KINDS } = require("../fmr-workspace-access.js");
 const ROOT = "projects/free-map-router/databases/fmr-auth/documents";
@@ -22,6 +25,7 @@ const stateName = ROOT + "/fmr_workspaces/candidate-first";
 function fixture() {
     let now = start, serial = 0;
     const documents = new Map(), commits = [];
+    let workspaceReads = 0, bindingReads = 0;
     const state = {
         workspace: { schemaVersion: 1, ...actor, ownerSubject: actor.subject, status: "active" },
         memberships: ["owner","user"].map(subject => ({ workspaceId: "first", subject, role: subject, status: "active" })),
@@ -40,6 +44,7 @@ function fixture() {
     set(stateName, "state", state);
     const request = async options => {
         if (options.method === "GET") {
+            workspaceReads++;
             const doc = documents.get(options.url.slice("https://firestore.googleapis.com/v1/".length));
             if (!doc) throw failure("NOT_FOUND");
             return structuredClone(doc);
@@ -59,7 +64,7 @@ function fixture() {
     };
     const store = createFirestoreWorkspaceStore({ environment: "candidate", request, clock: () => now, allowProvisioning: true });
     let generation = "g1", grantSubject = "owner", hook = null, grantCalls = 0;
-    const grant = { currentBinding: async () => ({ subject: grantSubject, generation }),
+    const grant = { currentBinding: async () => { bindingReads++; return { subject: grantSubject, generation }; },
         access: async binding => { grantCalls++; if (hook) await hook();
             return { subject: binding.subject, generation: binding.generation, accessToken: "fixture-token" }; } };
     const adapter = () => createSharedSyncAccess({ workspaceStore: store, grant, workspaceId: "first", subject: "owner",
@@ -74,7 +79,8 @@ function fixture() {
     };
     return { documents, store, request, input, register, bind, adapter, mutate, commits, set, grant,
         advance: ms => { now += ms; }, generation: v => { generation = v; }, grantSubject: v => { grantSubject = v; },
-        hook: fn => { hook = fn; }, grantCalls: () => grantCalls };
+        hook: fn => { hook = fn; }, grantCalls: () => grantCalls,
+        workspaceReads: () => workspaceReads, bindingReads: () => bindingReads, now: () => now };
 }
 test("private resource registration atomically extends existing workspace without changing six file mappings", async () => {
     const f = fixture(), old = await f.store.authorizeBusiness(actor, credential, [{ action: "shared.read", category: "addresses" }], true);
@@ -266,3 +272,105 @@ test("private recovery inspection checks registered route and shared claims with
     await assert.rejects(f.store.inspectActiveRouteProvisioning(scope,pin));
     assert.equal(f.commits.length,count);
 });
+
+async function terminalReadFixture(kind, afterProviderRead = null) {
+    const f = fixture();
+    f.mutate(s => { s.memberships[1].status = "revoked"; s.entitlements.features.push("routing"); });
+    await f.register();
+    const routeId = "active-route";
+    const routeScope = {workspaceId:"first",ownerSubject:"owner",folderId,fileIds:existingFileIds,sharedFileId:fileId};
+    if (kind === "route") {
+        const {version} = await f.store.inspectActiveRouteProvisioning(routeScope);
+        await f.store.registerActiveRouteResource({...routeScope,fileId:routeId,expectedVersion:version});
+    }
+    const address = createRecord({workspaceId:"first",subject:"owner"});
+    const files = {[fileId]:{name:"Field Route Navigator Shared Data.json",raw:JSON.stringify(address)}};
+    if (kind === "route") files[routeId] = {name:"Field Route Navigator Active Route.json",
+        raw:JSON.stringify(routeEngine.createRecord({workspaceId:"first",subject:"owner",addressEpoch:address.epoch}))};
+    const meta = id => ({id,name:files[id].name,mimeType:"application/json",parents:[folderId],
+        trashed:false,version:"1",size:String(Buffer.byteLength(files[id].raw))});
+    let providerReads=0, reservationReads=0, sessionReads=0, validSession=true, changed=false;
+    const control = {f,routeId,session:()=>{validSession=false;}};
+    const fetchImpl = async (target, options) => {
+        providerReads++;
+        assert.equal(options.method,"GET");
+        assert.equal(options.headers.authorization,"Bearer fixture-token");
+        const u=new URL(target);
+        if (u.pathname.endsWith("/"+folderId)) return Response.json({
+            id:folderId,name:"Free Map Router",mimeType:"application/vnd.google-apps.folder",trashed:false});
+        if (u.pathname==="/drive/v3/files") {
+            const id=Object.keys(files).find(id=>u.searchParams.get("q").includes("name = '"+files[id].name+"'"));
+            assert.ok(id);
+            return Response.json({files:[meta(id)]});
+        }
+        const id=u.pathname.split("/").at(-1);
+        assert.ok(files[id]);
+        if (u.searchParams.get("alt")==="media") {
+            if (!changed) { changed=true; afterProviderRead?.(control); }
+            return new Response(files[id].raw);
+        }
+        return Response.json(meta(id));
+    };
+    const store={read:async()=>{reservationReads++;return null;},
+        compareAndSet:async()=>{throw Error("Read cannot write");}};
+    const context={actor,credential,sessionExpiresAt:start+100000,
+        revalidateSession:async()=>{sessionReads++;return validSession;}};
+    const common={workspaceId:"first",subject:"owner",folderId,clock:f.now};
+    const storageConfig={...common,environment:"candidate",exclusiveWriter:true,
+        existingFileIds:Object.values(existingFileIds),store,fetchImpl};
+    let storage,bound;
+    if (kind==="route") {
+        const scope={...common,fileId:routeId,sharedFileId:fileId};
+        const proofs=createActiveRouteProof({...scope,key:"a".repeat(64)});
+        bound=createActiveRouteAccess({...scope,proofs,workspaceStore:f.store,grant:f.grant,existingFileIds}).bind(context);
+        storage=createActiveRouteStorage({...storageConfig,fileId:routeId,sharedFileId:fileId});
+    } else {
+        bound=f.adapter().bind(context);
+        storage=createSharedSyncStorage({...storageConfig,fileId});
+    }
+    const startReads=f.workspaceReads();
+    return {f,bound,storage,counts:()=>({
+        workspace:f.workspaceReads()-startReads,binding:f.bindingReads(),access:f.grantCalls(),
+        provider:providerReads,reservation:reservationReads,session:sessionReads})};
+}
+
+for (const kind of ["shared","route"]) {
+    test(kind+" terminal read confirms policy and grant without acquiring an unused bearer",async()=>{
+        const x=await terminalReadFixture(kind);
+        const record=await x.storage.read(x.bound);
+        assert.equal(record.record.workspaceId,"first");
+        assert.deepEqual(x.counts(),{workspace:kind==="shared"?9:12,binding:3,access:1,
+            provider:kind==="shared"?4:8,reservation:2,session:4});
+    });
+    test(kind+" terminal confirmation cannot authorize a write or start without a prior read",async()=>{
+        const x=await terminalReadFixture(kind);
+        await assert.rejects(x.bound({action:"read",confirmOnly:true}));
+        await assert.rejects(x.bound({action:"write",confirmOnly:true}));
+        assert.equal(x.counts().access,0);
+        const first=await x.bound({action:"read"});
+        assert.equal(first.accessToken,"fixture-token");
+        const last=await x.bound({action:"read",confirmOnly:true});
+        assert.equal(Object.hasOwn(last,"accessToken"),false);
+        assert.equal(last.policyVersion,first.policyVersion);
+        assert.equal(last.grantGeneration,first.grantGeneration);
+        await assert.rejects(x.bound({action:"write",confirmOnly:true}));
+        assert.equal(x.counts().access,1);
+    });
+    test(kind+" terminal read refuses changed authority during provider I/O",async()=>{
+        for (const change of [
+            ({f})=>f.mutate(s=>{s.devices[0].status="revoked";}),
+            ({f})=>f.mutate(s=>{s.entitlements.status="suspended";}),
+            ({f})=>f.mutate(s=>{s.devices[0].label="new";}),
+            ({f,routeId})=>f.documents.delete(kind==="route"
+                ? ROOT+"/fmr_workspace_resource_claims/"+hash(routeId):claimName),
+            ({f})=>f.generation("g2"),
+            ({f})=>f.grantSubject("other"),
+            ({f})=>f.advance(100001),
+            ({session})=>session()
+        ]) {
+            const x=await terminalReadFixture(kind,change);
+            await assert.rejects(x.storage.read(x.bound));
+            assert.equal(x.counts().access,1);
+        }
+    });
+}

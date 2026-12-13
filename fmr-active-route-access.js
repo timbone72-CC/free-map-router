@@ -85,25 +85,36 @@ function createActiveRouteAccess({workspaceStore,grant,workspaceId,subject,folde
                 !exact(d.fileIds,FILE_KINDS)||!FILE_KINDS.every(k=>d.fileIds[k]===pins[k]))throw deny();
             return d;
         }
-        return async ({action,operation}={})=>{
-            if(!["read","write","retire"].includes(action))throw deny();
+        // Expected request identity only; permissions and grant remain fresh.
+        let readBasis=null;
+        return async ({action,operation,confirmOnly=false}={})=>{
+            if(!["read","write","retire"].includes(action)||typeof confirmOnly!=="boolean"||
+                (confirmOnly&&(action!=="read"||operation||!readBasis)))throw deny();
             const policyAction=action==="retire"?"write":action;
             const observedDigest=action==="write"?proofs.verify(operation,submitted,device.deviceId):null;
             await session();
-            const first=check(await workspaceStore.authorizeActiveRoute(identity,device,policyAction));
+            const first=confirmOnly?null:check(await workspaceStore.authorizeActiveRoute(identity,device,policyAction));
             const binding=await grant.currentBinding();
             if(binding?.subject!==subject||!text(binding.generation))throw deny();
-            const access=await grant.access(binding);
-            if(access?.subject!==subject||access.generation!==binding.generation||!text(access.accessToken)||
-                /[\r\n]/.test(access.accessToken))throw deny();
-            const latestBinding=await grant.currentBinding();
-            if(latestBinding?.subject!==subject||latestBinding.generation!==binding.generation)throw deny();
+            let access;
+            if(confirmOnly){
+                // Terminal read confirmation needs no Drive bearer.
+                if(binding.generation!==readBasis.generation||binding.email!==readBasis.email)throw deny();
+            }else{
+                access=await grant.access(binding);
+                if(access?.subject!==subject||access.generation!==binding.generation||!text(access.accessToken)||
+                    /[\r\n]/.test(access.accessToken))throw deny();
+                const latestBinding=await grant.currentBinding();
+                if(latestBinding?.subject!==subject||latestBinding.generation!==binding.generation)throw deny();
+            }
             const last=check(await workspaceStore.authorizeActiveRoute(identity,device,policyAction));
             await session();
-            if(first.version!==last.version)throw deny();
+            if(confirmOnly?last.version!==readBasis.version:first.version!==last.version)throw deny();
+            if(action==="read"&&!confirmOnly)
+                readBasis=Object.freeze({generation:binding.generation,email:binding.email,version:last.version});
             return {environment:"candidate",workspaceId,subject,role:last.role,deviceId:device.deviceId,
                 fullOwnerScope:true,folderId,fileId,sharedFileId,grantSubject:subject,policyVersion:last.version,
-                grantGeneration:binding.generation,accessToken:access.accessToken,
+                grantGeneration:binding.generation,...(confirmOnly?{}:{accessToken:access.accessToken}),
                 ...(action==="write"?{observedBaseVerified:true,replacementIntentVerified:true,observedDigest}:{})};
         };
     }
