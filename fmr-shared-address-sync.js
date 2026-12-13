@@ -923,7 +923,7 @@
         // keys; the server ID and generation make their meaning portable.
         // Inactive route-sync mapping boundary. Reuse the existing approved
         // mapping and address lock; never infer a match from address text.
-        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false},commit){
+        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false,readFresh=null},commit){
             return serial(async()=>{
                 const state=await baseline();
                 requireOk(typeof online==="boolean"&&typeof commit==="function"&&
@@ -948,7 +948,12 @@
                     (Object.hasOwn(change.fields,"identity")||Object.hasOwn(change.fields,"pin")));
                 requireOk(pending.length===0||displayOnly||disjointEdit,"SYNC_PENDING_REVIEW");
                 const current=byId(local.readStops());
-                const fresh=online?validateSnapshot(await request("sharedSync"),scope):state.snapshot;
+                // Only the ordinary empty-queue receiver may supply an
+                // authenticated paired snapshot. Pending edits and offline
+                // mapping keep the existing separate read.
+                requireOk(readFresh===null||typeof readFresh==="function","SYNC_ROUTE_REVIEW");
+                const paired=online&&pending.length===0&&readFresh?await readFresh():null;
+                const fresh=online?validateSnapshot(paired??await request("sharedSync"),scope):state.snapshot;
                 // In the isolated route reader only, validate the entire
                 // retirement chain without projecting it. A changed generation
                 // is never a usable mapping until the address owner reconciles it.

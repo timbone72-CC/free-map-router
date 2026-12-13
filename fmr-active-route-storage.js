@@ -4,7 +4,7 @@
 // writers must cooperate on the SAME workspace manualWork reservation.
 // Drive does not offer a cross-file transaction against external writers.
 const { createHash, randomUUID } = require("node:crypto");
-const { createActiveRouteTransport, createSharedSyncTransport, createFirestoreDriveSaveStore, DriveRecordError } = require("./fmr-drive-records.js");
+const { createActiveRouteTransport, createSharedSyncTransport, createFirestoreDriveSaveStore, DriveRecordError, validWorkbookFence } = require("./fmr-drive-records.js");
 const engine = require("./fmr-active-route-sync.js");
 const shared = require("./fmr-shared-sync.js");
 const {planRetirement}=require("./fmr-active-route-retirement.js");
@@ -97,18 +97,51 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         if(engine.retainedIndependentGigs(record.payload,address).length!==(record.payload.independentGigs??[]).length)
             throw fail(409,"ROUTE_SYNC_REFERENCE_CONFLICT");
     }
-    async function read(authorize) {
+    // Shared access uses its existing server-only closure. Require the same
+    // owner, device, policy, resource and grant as the route decision.
+    async function sharedGate(authorizeShared,g,confirmOnly=false){
+        const a=await authorizeShared({action:"read",...(confirmOnly?{confirmOnly:true}:{})});
+        if(!a||a.environment!==environment||a.workspaceId!==workspaceId||a.subject!==subject||
+            a.role!=="owner"||a.fullOwnerScope!==true||a.folderId!==folderId||
+            a.fileId!==sharedFileId||a.grantSubject!==subject||
+            ["deviceId","policyVersion","grantGeneration"].some(k=>a[k]!==g[k])||
+            (!confirmOnly&&(!text(a.accessToken)||/[\r\n]/.test(a.accessToken))))throw denied();
+        return a;
+    }
+    function verifySharedIdle(row){
+        // The ordinary shared reader also checks the exact reservation shape
+        // and any workbook fence. Preserve that boundary in the paired read.
+        if(row!==null&&(![2,3].includes(Object.keys(row).length)||
+            !Object.hasOwn(row,"version")||row.pending!==null||
+            (Object.keys(row).length===3&&(!Object.hasOwn(row,"workbookFence")||
+                !validWorkbookFence(row.workbookFence)))))throw uncertain();
+    }
+    async function readPair(authorize,authorizeShared=null) {
         const g=await gate(authorize,"read");
+        const s=authorizeShared?await sharedGate(authorizeShared,g):null;
         const before=await idle();
-        const pair=await routeTransport.readPair(g.accessToken);
+        if(s)verifySharedIdle(before);
+        const pair=await routeTransport.readPair(s?s.accessToken:g.accessToken);
         const r=snapshotValue(pair.activeRoute,parseRoute,fileId),
             a=snapshotValue(pair.sharedSync,parseShared,sharedFileId);
         verifyRefs(r.record,a.record);
         await gate(authorize,"read",null,g,true);
         const after=await idle();
         if(versionOf(before)!==versionOf(after))throw stale();
+        if(s){
+            verifySharedIdle(after);
+            await sharedGate(authorizeShared,g,true);
+        }
         const {lastOperation,...record}=r.record;
-        return {record,digest:r.digest,addressRevision:a.record.revision};
+        const route={record,digest:r.digest,addressRevision:a.record.revision};
+        if(!s)return route;
+        const {receipts,...sharedRecord}=a.record;
+        return {route,sharedRecord};
+    }
+    const read=authorize=>readPair(authorize);
+    async function readCombined(authorize,authorizeShared){
+        if(typeof authorizeShared!=="function")throw denied();
+        return readPair(authorize,authorizeShared);
     }
     async function retireDeletedReferences(authorize) {
         const first=await gate(authorize,"retire");
@@ -212,6 +245,6 @@ function createActiveRouteStorage({environment,workspaceId,subject,folderId,file
         await release(p);
         return {saved};
     }
-    return Object.freeze({read,save,reconcile,retireDeletedReferences});
+    return Object.freeze({read,readCombined,save,reconcile,retireDeletedReferences});
 }
 module.exports={createActiveRouteStorage};

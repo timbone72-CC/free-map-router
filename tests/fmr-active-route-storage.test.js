@@ -3358,3 +3358,116 @@ test("paired route read fails closed on changed file version or folder scope",as
         assert.deepEqual(f.writes(),[]);
     }
 });
+
+test("ordinary automatic receiver consumes a single authorized paired snapshot; changed targets and fallback stay fresh",async()=>{
+    const {webcrypto}=require("node:crypto");
+    const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
+    const {createSharedSyncService}=require("../fmr-shared-sync-http.js");
+    const {createController}=require("../fmr-shared-address-sync.js");
+    const {createUnifiedWorkRuntime}=require("../fmr-unified-work-runtime.js");
+    const contract=require("../contract.js");
+    const f=fixture(),actor={environment:"candidate",...scope},ctx={actor,credential:{deviceId,secret:"fixture"},
+        sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>true};
+    const authorize=async(a,c)=>({...a,role:"owner",deviceId:c.deviceId,grantSubject:scope.subject,version:"v1",
+        folderId,activeRouteFileId:fileId,sharedSyncFileId:sharedFileId,fileIds:pins});
+    const ws={authorizeActiveRoute:authorize,authorizeSharedSync:authorize};
+    const grant={currentBinding:async()=>({subject:scope.subject,generation:"g1"}),access:async b=>({...b,accessToken:"fixture-only"})};
+    const options={...config,existingFileIds:pins,key:"a".repeat(64),workspaceStore:ws,grant,fetchImpl:f.fetchImpl};
+    const sharedService=createSharedSyncService({...options,fileId:sharedFileId,
+        store:{read:()=>f.store.read("manualWork"),compareAndSet:(k,v,p)=>f.store.compareAndSet("manualWork",v,p)}});
+    const service=createActiveRouteHttpService({...options,store:f.store,sharedSync:sharedService});
+    const call=(kind,input,context=ctx)=>service.handle(kind,{...context,input});
+    const copy=v=>structuredClone(v),records=new Map(),values=new Map();
+    const store={read:async k=>copy(records.get(k)??null),replace:async(k,v)=>records.set(k,copy(v)),
+        replacePair:async(k1,v1,k2,v2)=>{records.set(k1,copy(v1));records.set(k2,copy(v2));}};
+    const locks={request:(_n,_o,fn)=>fn()},routeStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v)};
+    let localStops=[contract.normalizeStop({id:"local-a",...addressFields.identity,...addressFields.pin,
+        label:addressFields.label,source:addressFields.source,notes:addressFields.notes})];
+    let localHome=null,preference=true,savedGigs=[],savedPlanning=[],mode="",combined=0,standaloneShared=0,standaloneRoute=0;
+    const address=createController({scope:{...actor,deviceId},store,locks,crypto:webcrypto,
+        request:async(kind,input)=>{assert.equal(kind,"sharedSync");assert.equal(input,undefined);
+            standaloneShared++;return sharedService.handle("GET",ctx);},
+        canUseLocal:()=>true,isConnected:()=>true,local:{readStops:()=>copy(localStops),readHome:()=>copy(localHome),
+            writeStops:v=>{localStops=copy(v);return true;},writeHome:v=>{localHome=copy(v);return true;},
+            readPreference:()=>preference,writePreference:v=>{preference=v;return true;},canProject:()=>true,canRemove:()=>true}});
+    await address.initialize(await sharedService.handle("GET",ctx),{"local-a":f.stopId});
+    const runtime=createUnifiedWorkRuntime({scope:{...actor,deviceId},addressController:address,store,locks,crypto:webcrypto,
+        routeStorage,transport:{
+            read:()=>{standaloneRoute++;return call("activeRouteRead",null);},
+            readCombined:async()=>{combined++;
+                if(mode==="old")throw Object.assign(Error("old server"),{statusCode:404});
+                if(mode==="conflict")throw Object.assign(Error("retirement needed"),{statusCode:409,code:"ROUTE_SYNC_REFERENCE_CONFLICT"});
+                if(mode==="denied")throw Object.assign(Error("denied"),{statusCode:403});
+                const pair=await call("activeRouteCombinedRead",null);
+                if(mode==="mismatch")pair.route.addressRevision++;
+                return pair;},
+            prepareIntent:(operation,base)=>call("activeRouteIntent",{operation,base}),
+            save:(operation,proof)=>call("activeRouteSave",{operation,proof})},
+        gigOwner:{readSyncGigs:()=>copy(savedGigs),canProjectSyncGigs:()=>true,
+            applySyncGigs:(before,after)=>{assert.deepEqual(before,savedGigs);savedGigs=after;}},
+        planningOwner:{readSyncPlanning:()=>copy(savedPlanning),applySyncPlanning:(before,after)=>{
+            assert.deepEqual(before,savedPlanning);savedPlanning=after;}},
+        canProject:()=>true,canUseLocal:()=>true,isConnected:()=>true});
+    // Establish acknowledged state through the ordinary reviewed route owner.
+    await runtime.apply(await runtime.inspect());
+    assert.equal((await runtime.status()).joined,true);
+    const count=()=>({combined,standaloneShared,standaloneRoute,drive:f.reads().length});
+    let before=count();
+    assert.deepEqual(await runtime.receiveNewer(),{status:"unchanged"});
+    assert.deepEqual(count(),{...before,combined:before.combined+1,drive:before.drive+7});
+    // A newer route is received from the same paired observation, with the
+    // original fresh verification/commit reads retained for actual projection.
+    const replacement=f.op();
+    replacement.payload.work=require("../fmr-route-work-sync.js").capture(replacement.payload.history,[],[]);
+    await f.storage().save(f.auth,replacement);
+    before=count();
+    assert.deepEqual(await runtime.receiveNewer(),{status:"synced",projected:true});
+    assert.equal(combined,before.combined+1);
+    assert.equal(standaloneShared,before.standaloneShared);
+    assert.ok(standaloneRoute>before.standaloneRoute);
+    assert.ok(routes.readRouteHistory(routeStorage).activePlan);
+    // Older server: original two independently authorized reads still work.
+    for(const fallback of ["old","conflict"]){
+        mode=fallback;before=count();
+        assert.deepEqual(await runtime.receiveNewer(),{status:"unchanged"});
+        assert.deepEqual(count(),{combined:before.combined+1,standaloneShared:before.standaloneShared+1,
+            standaloneRoute:before.standaloneRoute+1,drive:before.drive+11});
+    }
+    // Denial and contradictory observations are not treated as fallback.
+    for(const bad of ["denied","mismatch"]){
+        mode=bad;before=count();
+        await assert.rejects(runtime.receiveNewer());
+        assert.equal(standaloneShared,before.standaloneShared);
+        assert.equal(standaloneRoute,before.standaloneRoute);
+    }
+    assert.equal(f.writes().length,1);
+    f.backupUnchanged();
+});
+
+test("paired disclosure refuses changed shared authority and preserves reservation validation",async()=>{
+    const sharedAuth=async()=>({...decision,fileId:sharedFileId});
+    for(const mode of ["wrong-policy","wrong-grant","wrong-file","revoked-after","malformed-fence","changed-reservation"]){
+        const f=fixture();
+        let calls=0,reads=0;
+        const storage=f.storage({store:{read:async kind=>{
+            reads++;assert.equal(kind,"manualWork");
+            if(mode==="malformed-fence")return {version:"1",pending:null,workbookFence:{}};
+            if(mode==="changed-reservation")return {version:String(reads),pending:null};
+            return null;
+        },compareAndSet:async()=>assert.fail("read attempted a write")}});
+        const authorizeShared=async input=>{
+            calls++;
+            const g=await sharedAuth();
+            if(mode==="wrong-policy")g.policyVersion="v2";
+            if(mode==="wrong-grant")g.grantGeneration="g2";
+            if(mode==="wrong-file")g.fileId="wrong";
+            if(mode==="revoked-after"&&input.confirmOnly)throw Error("revoked");
+            return g;
+        };
+        await assert.rejects(storage.readCombined(f.auth,authorizeShared));
+        const after=["revoked-after","changed-reservation"].includes(mode);
+        assert.equal(f.reads().length,after?7:0);
+        assert.equal(calls,mode==="revoked-after"?2:1);
+        assert.deepEqual(f.writes(),[]);
+    }
+});

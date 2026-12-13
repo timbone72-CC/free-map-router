@@ -11,7 +11,7 @@ const exact=(v,k)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).len
 const fail=(status,code)=>new DriveRecordError(status,code,"Active route operation could not be confirmed. Keep local work.");
 const WRITE_BODY_MAX=MAX_BYTES+4096;
 function createActiveRouteHttpService({workspaceId,subject,folderId,fileId,sharedFileId,existingFileIds,key,workspaceStore,
-    grant,fetchImpl,store,clock=Date.now,exclusiveWriter=false}={}){
+    grant,fetchImpl,store,clock=Date.now,exclusiveWriter=false,sharedSync=null}={}){
     if(exclusiveWriter!==true||typeof store?.read!=="function"||typeof store?.compareAndSet!=="function")
         throw Error("Existing cooperative writer reservation required.");
     const scope={workspaceId,subject,folderId,fileId,sharedFileId};
@@ -30,6 +30,11 @@ function createActiveRouteHttpService({workspaceId,subject,folderId,fileId,share
             if(kind==="activeRouteRead"){
                 if(input!==null&&input!==undefined)throw fail(400,"ROUTE_SYNC_INVALID");
                 return await service.read(bound);
+            }
+            if(kind==="activeRouteCombinedRead"){
+                if(input!==null&&input!==undefined)throw fail(400,"ROUTE_SYNC_INVALID");
+                if(typeof sharedSync?.bindRead!=="function")throw fail(404,"NOT_FOUND");
+                return await service.readCombined(bound,sharedSync.bindRead(bound));
             }
             if(kind==="activeRouteIntent"||kind==="activeRouteSave"){
                 if(!exact(input,kind==="activeRouteIntent"?["operation","base"]:["operation","proof"])||

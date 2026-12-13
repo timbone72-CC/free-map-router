@@ -129,6 +129,13 @@ function createActiveRouteService({storage,access,proofs}={}) {
         const result=await storage.read(access.bind(context));
         return {...result,base:proofs.issueBase(result,context.credential.deviceId)};
     }
+    async function readCombined(context,sharedRead) {
+        if(typeof storage.readCombined!=="function"||typeof sharedRead?.authorize!=="function"||
+            typeof sharedRead.issue!=="function")throw deny();
+        const result=await storage.readCombined(access.bind(context),sharedRead.authorize);
+        return {route:{...result.route,base:proofs.issueBase(result.route,context.credential.deviceId)},
+            shared:sharedRead.issue(result.sharedRecord)};
+    }
     async function prepareIntent(context,operation,base) {
         operation=structuredClone(operation);base=structuredClone(base);
         const device=context.credential.deviceId;
@@ -145,6 +152,6 @@ function createActiveRouteService({storage,access,proofs}={}) {
         return storage.retireDeletedReferences(access.bind(context));
     }
     // No HTTP route or private recovery method is exposed here.
-    return Object.freeze({read,prepareIntent,save,retireDeletedReferences});
+    return Object.freeze({read,readCombined,prepareIntent,save,retireDeletedReferences});
 }
 module.exports={createActiveRouteProof,createActiveRouteAccess,createActiveRouteService};

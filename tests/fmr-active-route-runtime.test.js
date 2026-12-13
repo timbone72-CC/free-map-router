@@ -18,14 +18,14 @@ function fixture(){
         online:v=>{online=v;listener?.(v);},authorized:v=>{authorized=v;},scope:v=>{currentScope=v;},
         ready:v=>{ready=v;},joined:v=>{joined=v;},projecting:v=>{projecting=v;}};
 }
-test("runtime transport pins existing scope and forwards only four fixed operations",async()=>{
+test("runtime transport pins existing scope and forwards only fixed operations",async()=>{
     const f=fixture(),t=createTransport(f.connection,scope);
-    await t.read();await t.prepareIntent({id:"a"},{revision:0});await t.save({id:"a"},{token:"p"});await t.retireDeletedReferences();
-    assert.deepEqual(f.calls,[["activeRouteRead",undefined],["activeRouteIntent",{operation:{id:"a"},base:{revision:0}}],
+    await t.read();await t.readCombined();await t.prepareIntent({id:"a"},{revision:0});await t.save({id:"a"},{token:"p"});await t.retireDeletedReferences();
+    assert.deepEqual(f.calls,[["activeRouteRead",undefined],["activeRouteCombinedRead",undefined],["activeRouteIntent",{operation:{id:"a"},base:{revision:0}}],
         ["activeRouteSave",{operation:{id:"a"},proof:{token:"p"}}],["activeRouteRetire",{}]]);
     f.online(false);await assert.rejects(t.save({},{}),{code:"ROUTE_RUNTIME_OFFLINE"});
     f.online(true);f.scope({...scope,deviceId:"other"});await assert.rejects(t.read(),{code:"ROUTE_RUNTIME_OFFLINE"});
-    assert.equal(f.calls.length,4);
+    assert.equal(f.calls.length,5);
 });
 test("lifecycle never auto-joins or captures on focus; offline owner commit is retained and reconnect drains once",async()=>{
     const f=fixture();f.joined(false);

@@ -38,7 +38,7 @@ const paths = Object.freeze({
 });
 // Only the validated server-owned operation kind selects admission lanes.
 function businessLane(kind) {
-    if (["activeRouteRead", "sharedSyncRead", "corrections", "manualWork", "inbox"].includes(kind)) return "syncRead";
+    if (["activeRouteRead", "activeRouteCombinedRead", "sharedSyncRead", "corrections", "manualWork", "inbox"].includes(kind)) return "syncRead";
     if (["activeRouteIntent", "activeRouteSave", "activeRouteRetire", "sharedSyncWrite", "saveCorrections", "saveManualWork"].includes(kind)) return "syncWrite";
     if (["optimize", "routeOrder", "gigHandoff"].includes(kind)) return "routing";
     return "session";
