@@ -18,6 +18,15 @@ def fixture():
 def target(): return {'pr':329,'head':A,'base':B,'main':B,'merge':B,'mergeable':True}
 def report(): return {'protected_changes':['CONTRACT.md'],'changed_paths':['CONTRACT.md'],'protected_evidence':{'before_blob':C,'after_blob':D}}
 
+def workflow_fixture(path):
+    d,r=fixture(),report()
+    for suffix in (B,A):
+        d[P+'/contents/'+path+'?ref='+suffix]=d.pop(P+'/contents/CONTRACT.md?ref='+suffix)
+    d[P+'/pulls/329/files?per_page=100'][0]['filename']=path
+    d[P+'/pulls/329/reviews?per_page=100'][0]['body']=BODY.replace('PATH: CONTRACT.md','PATH: '+path)
+    r.update({'protected_changes':[path],'changed_paths':[path]})
+    return d,r
+
 class ProductionApprovalTests(unittest.TestCase):
     def test_exact(self):
         d=fixture();self.assertTrue(allowed(target(),report(),lambda p:d[p]))
@@ -93,6 +102,41 @@ class ProductionApprovalTests(unittest.TestCase):
         d[P+'/pulls/329/reviews?per_page=100']=[]
         self.assertFalse(policy.valid_report(r,target(),lambda p:d[p]))
         self.assertFalse(policy.valid_report(r,target()))
+
+    def test_exact_verification_workflow_approval(self):
+        d,r=workflow_fixture('.github/workflows/verify.yml')
+        self.assertTrue(allowed(target(),r,lambda p:d[p]))
+        policy_path=ROOT/'publish-policy.py'
+        if policy_path.exists():
+            spec=importlib.util.spec_from_file_location('workflow_policy',policy_path)
+            policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+            states={name:{'state':'pass'} for name in policy.FEATURES}
+            r.update({'result':'eligible-for-review','fresh':True,'up_to_date':True,'published':False,
+                      'report':{'base':B,'head':B,'pass':True,'issues':[],
+                      'base_observations':states,'head_observations':states,'unresolved':[],'restored':[]}})
+            self.assertTrue(policy.valid_report(r,target(),lambda p:d[p]))
+            d[P+'/pulls/329/reviews?per_page=100']=[]
+            self.assertFalse(policy.valid_report(r,target(),lambda p:d[p]))
+
+    def test_verification_workflow_still_requires_exact_owner_review(self):
+        for case in ('missing','wrong_owner','stale_head','wrong_blob','extra_file','duplicate'):
+            with self.subTest(case=case):
+                d,r=workflow_fixture('.github/workflows/verify.yml')
+                reviews=d[P+'/pulls/329/reviews?per_page=100']
+                if case=='missing': reviews.clear()
+                elif case=='wrong_owner': reviews[0]['user']['login']='other'
+                elif case=='stale_head': reviews[0]['commit_id']='f'*40
+                elif case=='wrong_blob': r['protected_evidence']['after_blob']='f'*40
+                elif case=='extra_file':
+                    d[P+'/pulls/329/files?per_page=100'].append({'filename':'app.js','status':'modified'})
+                elif case=='duplicate': reviews.append(reviews[0])
+                self.assertFalse(allowed(target(),r,lambda p:d[p]))
+
+    def test_no_other_workflow_or_dependency_approved(self):
+        for path in ('.github/workflows/deploy.yml','package.json','package-lock.json','TESTING_CONTRACT.md'):
+            with self.subTest(path=path):
+                d,r=workflow_fixture(path)
+                self.assertFalse(allowed(target(),r,lambda p:d[p]))
 
     def test_ordinary_unchanged(self):
         self.assertTrue(allowed(target(),{'protected_changes':[]},lambda p:1/0))
