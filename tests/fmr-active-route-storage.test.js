@@ -2995,7 +2995,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
             }};
     }
 
-    const a=await device("laptop"),b=await device("phone"),c=await device("second-phone");
+    const a=await device("laptop"),b=await device("phone"),c=await device("second-phone"),d=await device("queued-phone");
     const day={routeDate:"2026-12-10",departureTime:"08:00",preferredFinishTime:"15:00",
         homeByTime:"17:00",timeZone:"America/Chicago"};
     async function startThroughActualHandler(d,approved=true){
@@ -3039,10 +3039,31 @@ test("confirmed workbook start publishes from local-only preview to three joined
             a.write(history);
             await a.runtime.joinLocal(await a.runtime.inspectLocalJoin());await a.runtime.resumeOutbound();
         });
-        for(const d of [b,c])await d.run(async()=>d.runtime.apply((await d.runtime.inspectOperator()).projection));
+        for(const receiver of [b,c,d])await receiver.run(async()=>receiver.runtime.apply((await receiver.runtime.inspectOperator()).projection));
         const oldWriteCount=f.writes().filter(x=>x===fileId).length;
         const oldPlanId=a.read().activePlan.planId;
         assert.equal(a.read().activePlan.days[0].completedWorkItems.length,1);
+        // Actual owner writes on an offline receiver: three durable saves,
+        // not an invented success response from resumeOutbound.
+        d.online(false);
+        for(let i=0;i<3;i++)await d.run(async()=>{
+            const status=d.read().google.optimizationStatus==="google_optimized"?"not_optimized":"google_optimized";
+            routes.writeRouteHistory(d.storage,
+                routes.setRouteOptimizationStatus(d.read(),"google",status,d.ids),d.ids,{ownerAction:"google-optimize"});
+            assert.equal((await d.mounted.events.notify({kind:"route",action:"google-optimize"})).status,"offline");
+        });
+        assert.equal((await d.runtime.localReviewStatus()).queuedCount,3);
+        const routeOnlyQueue=d.checkpoint();
+        // The same queue plus real independent work must not be discarded.
+        const unsentGig=gigs.createGig({id:"unsent-independent",stopId:d.localIds[0],routeIncluded:false,notes:"unsent work"},
+            {now:"2026-12-10T11:00:00Z"});
+        await d.run(async()=>{
+            const event={kind:"gig",action:"create",before:null,after:unsentGig};
+            gigs.writeGigs(d.storage,[...d.readGigs(),unsentGig],d.ids,{ownerEvent:event});
+            assert.equal((await d.mounted.events.notify(event)).status,"offline");
+        });
+        assert.equal((await d.runtime.localReviewStatus()).queuedCount,4);
+        const mixedQueue=d.checkpoint();
         // Exercise the existing verified Home invalidation owner (no
         // schedule in this optimized fixture; no timing proof fabricated).
         for(const d of [a,b,c])await d.run(()=>{
@@ -3127,6 +3148,20 @@ test("confirmed workbook start publishes from local-only preview to three joined
             const result=await a.mounted.events.notify({kind:"route",action:"complete-stop"});
             assert.equal(result.status,"synced");
         });
+        // A genuine mixed queue remains reviewable; no queued save may
+        // overwrite the newer shared plan. Then exercise the route-only case
+        // from the exact earlier fixture checkpoint.
+        d.online(true);
+        assert.equal((await d.run(()=>d.mounted.refresh())).code,"ROUTE_DEVICE_REMOTE_CHANGED");
+        assert.deepEqual(d.checkpoint(),mixedQueue);
+        assert.equal(d.readGigs().find(g=>g.id===unsentGig.id).notes,"unsent work");
+        d.restoreFixtureCheckpoint(routeOnlyQueue);
+        assert.deepEqual(await d.run(()=>d.mounted.refresh()),{status:"synced",projected:true});
+        assert.deepEqual(await d.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+        assert.equal(d.read().activePlan.planId,remote.history.activePlan.planId);
+        assert.equal(d.readGigs().find(g=>g.id===gig.id).notes,"keep");
+        assert.deepEqual(d.readPlans().find(p=>p.workItemId===plan.workItemId),plan);
+        assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+2,"receiver never republishes old queue");
         assert.deepEqual(await b.run(()=>b.mounted.refresh()),{status:"synced",projected:true});
         assert.equal((await c.run(()=>c.mounted.refresh())).status,"review");
         assert.equal(c.read().pending.orderIdsByStopId[c.localIds[0]][0],"WO-DIFFERENT");
@@ -3149,5 +3184,5 @@ test("confirmed workbook start publishes from local-only preview to three joined
         }
         assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+2);
         f.backupUnchanged();
-    }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();}
+    }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();d.mounted.dispose();}
 });

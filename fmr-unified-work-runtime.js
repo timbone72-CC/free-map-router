@@ -1425,6 +1425,56 @@
                 return commit({gigIntent},{...s.payload,independentGigs:result.gigs});
             },isConnected()===true);
         }
+        // A newer authoritative plan retires route-only intentions for the
+        // previous plan. Verify the whole queue, not just its final payload:
+        // an intermediate independent edit must never be lost by projection.
+        async function adoptSupersededQueue(s,r,m,p){
+            const oldPlan=s.payload.history.activePlan?.planId;
+            const target=r.target.history;
+            if(!s.pending||boundary()||!oldPlan||!target.activePlan||
+                target.activePlan.planId===oldPlan||target.pending!==null||
+                r.base.revision<=s.base.revision||
+                s.pending.proof!==null&&s.pending.receipt===null)return false;
+            const entries=[s.pending,...(s.tail??[])],last=entries.at(-1);
+            const current=snapshot();
+            if(current.history.activePlan?.planId!==oldPlan||
+                await digest(current)!==last.localDigest)return false;
+            const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
+            if(await digest({...current,history:prior.history})!==s.localDigest)return false;
+            const evidence=await localEvidence(current);
+            const workRows=payload=>orderedWork(payload.work?.gigs??[],payload.work?.planning??[]);
+            const finalPreview=(await queueTip(s)).payload.history.pending;
+            let tip=s,previewChanged=false;
+            for(const entry of entries){
+                if(!evidenceValid(entry.localEvidence)||
+                    entry.localEvidence.workDigest!==evidence.workDigest||
+                    !Object.hasOwn(entry.operation,"payload")||
+                    Object.hasOwn(entry.operation,"gigIntent")||
+                    (entry.operation.transfers??[]).length)return false;
+                const next=await expectedPayload(tip,entry);
+                requireMappedPayload(next,m);
+                if(next.history.activePlan?.planId!==oldPlan||
+                    !semantic(workRows(next),workRows(tip.payload))||
+                    !semantic(next.independentGigs??[],tip.payload.independentGigs??[]))return false;
+                // A distinct queued inbox preview is not disposable merely
+                // because a plan changed. It must be the exact consumed preview.
+                if(next.history.pending&&!semantic(next.history.pending,s.payload.history.pending)){
+                    if(!semantic(next.history.pending,finalPreview))return false;
+                    previewChanged=true;
+                }
+                tip={...tip,payload:next};
+            }
+            if(previewChanged&&!await verifiedReceivedPreview({...tip,localDigest:last.localDigest},r,m,current))
+                return false;
+            const basis=await conflictBase(s,r,m);
+            if(r.base.revision<=basis.base.revision)return false;
+            // The existing projection journals all owners and atomically
+            // acknowledges the new route with the old queue retired. Do not
+            // clear or rewrite any queue entry before this commit.
+            const review=await automaticReview(p,basis,r,m,current);
+            await p.apply(review);
+            return true;
+        }
         function resumeOutbound(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
@@ -1435,9 +1485,22 @@
                     const pending=s.pending;
                     requireMappedPayload(s.payload,m);
                     requireMappedPayload(await expectedPayload(s,pending),m);
+                    // Reuse the authoritative read that normally precedes
+                    // an unsent intent or acknowledges a confirmed receipt.
+                    // Never replay an obsolete route merely to find a conflict.
+                    const received=!!pending.receipt;
+                    let observed=null;
+                    if(!pending.proof||received){
+                        observed=await remote(m);progress(s,observed,m);
+                        if(await adoptSupersededQueue(s,observed,m,p))
+                            return {pending:false,localChanged:false,projected:true};
+                    }
                     await device.dispatchPending(pending,s.base,{transport,online,receiptValid,
-                        readBase:async()=>{const r=await remote(m);progress(s,r,m);return r.base;},persist:()=>persist(s)});
-                    const r=await remote(m);progress(s,r,m);
+                        readBase:async()=>{
+                            if(observed)return observed.base;
+                            const r=await remote(m);progress(s,r,m);return r.base;
+                        },persist:()=>persist(s)});
+                    const r=received?observed:await remote(m);progress(s,r,m);
                     check(r.base.revision===pending.receipt.receipt.revision&&r.base.digest===pending.receipt.digest&&
                         await digest(r.payload)===pending.expectedDigest,"ROUTE_DEVICE_REMOTE_CHANGED");
                     const next=await acknowledgment(r,m,pending.localDigest);
