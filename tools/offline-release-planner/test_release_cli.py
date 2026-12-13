@@ -1,5 +1,5 @@
 """Exercise the command line boundary with authenticating I/O simulated."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
 from pathlib import Path
@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from candidate_release_plan import config_hash
 from collect_cloud_evidence import normalized_service
-from release_cli import fresh_identity, run, verify_protection
+from release_cli import failure_notice, fresh_identity, main, run, verify_protection
 from release_lock import _locked_home
 from test_cloud_release_backend import FakeCloud, identity
 from test_candidate_release_plan import PROD, OLD, NEW, COMMIT
@@ -155,6 +155,28 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result['scope'], cloud.scope)
         self.assertEqual(result['phase'], 'activated')
         self.assertEqual(cloud.writes, ['create', NEW])
+
+    def test_safe_failure_notices_do_not_expose_provider_values(self):
+        from release_execution import ExecutionStopped
+        self.assertIn('Live service configuration differs', failure_notice('transaction', ValueError('Configuration drift')))
+        self.assertIn('Operation interrupted', failure_notice('approval', KeyboardInterrupt()))
+        self.assertIn('protected state changed', failure_notice('transaction', ExecutionStopped('State changed before mutation')))
+        for error in (ValueError('SECRET_PAYLOAD'), RuntimeError('SECRET_PAYLOAD'),
+                      KeyError('SECRET_PAYLOAD'), OSError('SECRET_PAYLOAD')):
+            message = failure_notice('SECRET_STAGE', error)
+            self.assertNotIn('SECRET', message)
+            self.assertIn('Do not rerun a mutation', message)
+
+    def test_cli_failure_reports_fixed_stage_and_safe_reason(self):
+        def fail(args, report):
+            report('identity')
+            raise ValueError('Missing unambiguous preservation success')
+        argv = ['release_cli.py','--pr','299','--production',PROD,'--account','owner@example.com']
+        with patch('release_cli.sys.argv', argv), patch('release_cli.run', side_effect=fail), redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(main(), 1)
+        self.assertIn('GitHub and exact Cloud Build evidence', stderr.getvalue())
+        self.assertIn('Independent preservation has not been proven successful', stderr.getvalue())
+        self.assertIn('Do not rerun a mutation', stderr.getvalue())
 
     def test_default_preflight_never_mutates(self):
         cloud = Inputs()
