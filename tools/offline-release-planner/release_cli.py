@@ -7,10 +7,10 @@ import re
 import subprocess
 import sys
 
-from candidate_release_plan import PROJECT, REGION, SERVICE, REPOSITORY, require, revision_name
+from candidate_release_plan import PROJECT, REGION, SERVICE, REPOSITORY, config_hash, require, revision_name
 from cloud_release_backend import CloudBackend
 from cloud_release_transport import CloudTransport
-from collect_cloud_evidence import gcloud_read, named_traffic, registry_digest, strict_json
+from collect_cloud_evidence import gcloud_read, named_traffic, normalized_service, registry_digest, strict_json
 from release_execution import ExecutionStopped, execute_release
 from release_identity_adapter import REPO, WORKFLOW_ID, normalize_identity
 from release_lock import ReleaseLockError, release_lock
@@ -170,6 +170,7 @@ DIAGNOSTIC_REASONS = {
     'Build does not match successful merged commit': 'Build does not match the successful protected merge.',
     'Production pin or observed routing differs; inspect before release': 'Production pin or observed routing differs.',
     'Configuration drift': 'Live service configuration differs from the approved reference.',
+    'Installed SDK version differs from live metadata': 'The installed SDK would change the live version annotation; inspect before release.',
     'Candidate revision configuration drift': 'Candidate configuration differs from the approved baseline.',
     'Registry digest changed': 'The exact commit image digest changed.',
     'Previous candidate not healthy': 'Previous candidate health was not confirmed.',
@@ -200,6 +201,43 @@ def failure_notice(stage, error):
             ' Do not rerun a mutation without inspecting current state.')
 
 
+# PR314 original approved service template; independently reconstructed
+# against the unchanged pinned receipt on 2026-12-13. This is not a new
+# configuration baseline and never authorizes ignoring other annotations.
+SDK_ANNOTATION = 'run.googleapis.com/client-version'
+SDK_REFERENCE_VERSION = '594.0.1'
+
+
+def installed_sdk_version():
+    result = subprocess.run(['gcloud', 'version', '--format=json'],
+                            capture_output=True, text=True, check=True, timeout=30)
+    return strict_json(result.stdout).get('Google Cloud SDK')
+
+
+def release_fingerprint(approved, read):
+    from copy import deepcopy
+    cfg = normalized_service(read(['run', 'services', 'describe', SERVICE, '--region='+REGION]))
+    exact = config_hash(cfg)
+    if exact == approved:
+        return exact, None
+    annotations = cfg['template']['metadata'].get('annotations')
+    require(isinstance(annotations, dict) and
+            annotations.get('run.googleapis.com/client-name') == 'gcloud',
+            'Configuration drift')
+    current = annotations.get(SDK_ANNOTATION)
+    require(isinstance(current, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', current),
+            'Configuration drift')
+    rebuilt = deepcopy(cfg)
+    rebuilt['template']['metadata']['annotations'][SDK_ANNOTATION] = SDK_REFERENCE_VERSION
+    require(config_hash(rebuilt) == approved, 'Configuration drift')
+    require(installed_sdk_version() == current, 'Installed SDK version differs from live metadata')
+    # The backend and planner receive this exact hash, not a normalized-away
+    # SDK field. No later capture or mutation may adopt a different hash.
+    return exact, dict(approvedFingerprint=approved, exactLiveFingerprint=exact,
+                       annotation=SDK_ANNOTATION, approvedVersion=SDK_REFERENCE_VERSION,
+                       liveVersion=current)
+
+
 def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release_lock,
         report=lambda stage: None):
     report('inputs')
@@ -219,7 +257,10 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
         args.previous = discover_previous(revision_name(args.production), read)
     scope, bundle = scope_and_bundle(args, identity, read)
     report('configuration')
-    fingerprint = approved_hash()
+    approved = approved_hash()
+    fingerprint, equivalence = approved, None
+    if not getattr(args, 'restoration_receipt', None):
+        fingerprint, equivalence = release_fingerprint(approved, read)
     if getattr(args, 'restoration_receipt', None):
         from isolated_cloud import load_restoration
         scope['restoration'] = load_restoration(args.restoration_receipt,scope['production'],scope['previous'],fingerprint)
@@ -231,7 +272,12 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
         if args.execute:
             report('approval')
             require(sys.stdin.isatty(), 'Interactive owner terminal required')
+            if equivalence is not None:
+                print(json.dumps({'metadataEquivalence': equivalence}, indent=2))
             confirm(scope, ask)
+        if equivalence is not None:
+            require(installed_sdk_version() == equivalence['liveVersion'],
+                    'Installed SDK version differs from live metadata')
         report('transaction')
         return dict(scope=scope, identity=current)
     backend = CloudBackend(scope=scope, expected_hash=fingerprint, authorize=authorize,
@@ -239,13 +285,19 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
     report('lock')
     if args.execute:
         result = execute_release(bundle, fingerprint, backend, lock=lock)
-        return dict(mode='candidate-transaction', phase=result['phase'], scope=scope,
-                    productionPercent=result['productionPercent'])
+        output = dict(mode='candidate-transaction', phase=result['phase'], scope=scope,
+                      productionPercent=result['productionPercent'])
+        if equivalence is not None:
+            output['metadataEquivalence'] = equivalence
+        return output
     with lock():
         backend.verify_authority(bundle)
         bundle['plannerEvidence']['before'] = backend.capture()['snapshot']
         plan = prepare(bundle, fingerprint)['plan']
-    return dict(mode='read-only-preflight', scope=scope, plan=plan, liveExecutionAuthorized=False)
+    output = dict(mode='read-only-preflight', scope=scope, plan=plan, liveExecutionAuthorized=False)
+    if equivalence is not None:
+        output['metadataEquivalence'] = equivalence
+    return output
 
 
 def main():
