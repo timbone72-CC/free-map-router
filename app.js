@@ -3306,7 +3306,7 @@ function clearEntireLocalRoutePlan(publish=false) {
 }
 els.clearEntireLocalPlan?.addEventListener("click",()=>{
     try {
-        if(clearEntireLocalRoutePlan(true) && sharedAddressController)
+        if(clearEntireLocalRoutePlan(true) && sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
             void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
     } catch(e) { alert(e.message); }
 });
@@ -4222,8 +4222,10 @@ async function syncWorkbookInboxFrom(
         let publicationUnconfirmed=false;
         if((stagedResult==="newer"||stagedResult==="pending")&&allowDeletedReaddConfirmation&&globalThis.FMRLocalWorkWriterGate){
             try{
+                const preview=JSON.stringify(routeHistory.pending);
                 const result=await globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"});
-                publicationUnconfirmed=!["synced","unchanged"].includes(result?.status);
+                publicationUnconfirmed=!["synced","unchanged"].includes(result?.status)||
+                    JSON.stringify(routeHistory.pending)!==preview;
             }catch{publicationUnconfirmed=true;}
         }
         if (applied && sharedAddressController) {
@@ -4267,7 +4269,7 @@ async function checkWorkbookRouteFromDrive() {
                 checkStatus.textContent =
                     "New Route Available — tap Start New Route.";
             } else if (result === "local-pending") {
-                checkStatus.textContent = "New Route Available on this device. Shared publication not confirmed; check Shared data.";
+                checkStatus.textContent = "Workbook route checked. Shared publication not confirmed; check Shared data.";
             } else if (result === "older") {
                 checkStatus.textContent = "Older workbook route ignored.";
             } else if (result === "empty") {
