@@ -64,7 +64,12 @@ test("owner routing mode serves existing app without legacy connection or offlin
     assert.equal(route.status, 200);
     assert.match(route.body, /<main hidden inert/);
     assert.match(route.body, /id="settingsForm"/);
-    assert.match(route.body, /fmr-workspace-routing\.js\?v=1\.3\.5/);
+    const routeRef = /src="(fmr-workspace-routing\.js\?v=[a-f0-9]{64})"/.exec(route.body)?.[1];
+    assert.ok(routeRef);
+    const script=await send(app,"/"+routeRef);
+    assert.equal(script.status,200);
+    assert.equal(require("node:crypto").createHash("sha256").update(script.bytes).digest("hex"),routeRef.split("=")[1]);
+    assert.equal((await send(app,"/"+routeRef.replace(/.$/,routeRef.endsWith("0")?"1":"0"))).status,404);
     assert.match(route.body, /id="fmrWorkspaceAccountPanel"/);
     assert.doesNotMatch(route.body, /id="fmrConnectionPanel"|accounts\.google\.com\/gsi/);
     assert.equal((await send(app, "/index.html")).status, 404);
@@ -84,7 +89,7 @@ test("offline routing shell manifest matches all served assets and excludes acco
     assert.equal(worker.headers["service-worker-allowed"], "/app");
     const manifest = JSON.parse(worker.body.match(/const FMR_OFFLINE_MANIFEST = ([^\n]+);/)[1]);
     assert.equal(manifest.entryPath, "/app");
-    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v=1.1.4"));
+    assert.ok(manifest.entries.some(e => e.path === "/fmr-workspace-offline.js?v="+e.digest));
     assert.ok(!manifest.entries.some(e => e.path === "/" || e.path.startsWith("/workspace-auth/")));
     // send helper decodes to UTF-8, so use only text assets here (all entries
     // are text, including SVG and manifest).
@@ -92,6 +97,7 @@ test("offline routing shell manifest matches all served assets and excludes acco
         const asset = await send(app, entry.path);
         assert.equal(asset.status, 200, entry.path);
         assert.equal(createHash("sha256").update(asset.body).digest("hex"), entry.digest, entry.path);
+        if (/\.(?:js|css)\?/.test(entry.path)) assert.equal(entry.path.split("?")[1],"v="+entry.digest);
     }
     assert.equal((await send(createWorkspaceApplication({ routing: true, auth: async () => {} }), "/fmr-workspace-offline-worker.js")).status, 404);
 });

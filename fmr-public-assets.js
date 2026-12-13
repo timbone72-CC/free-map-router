@@ -71,16 +71,7 @@ let workerPromise = null;
 // allowlisted local asset references, not a second manually maintained list.
 async function renderOfflineWorker() {
     if (!workerPromise) workerPromise = (async () => {
-        const index = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"));
-        const refs = [...index.matchAll(/(?:data-fmr-src|src|href)="([^"]+)"/g)].map(m => m[1])
-            .filter(ref => !/^(?:https?:|mailto:|#)/.test(ref))
-            .filter(ref => /\.(?:js|css|svg|webmanifest)(?:\?|$)/.test(ref));
-        const entries = [{ path: "/", digest: sha256(index) }];
-        for (const ref of new Set(refs)) {
-            const [file, query] = ref.split("?");
-            if (!PUBLIC_FILES.includes(file) || !allowedQuery(file, query === undefined ? "" : "?" + query)) throw Error("Unlisted offline asset.");
-            entries.push({ path: "/" + ref, digest: sha256(await readFile(path.join(__dirname, file))) });
-        }
+        const { html: index, entries } = await renderShell();
         const source = await readFile(path.join(__dirname, "fmr-offline-worker.js"), "utf8");
         const version = sha256(JSON.stringify({ entries, policy: documentPolicy(index), source }));
         return Buffer.from('"use strict";\nconst FMR_OFFLINE_MANIFEST = ' + JSON.stringify({ version, entries }) + ";\n" + source);
@@ -138,19 +129,14 @@ function workspaceManifest(source) {
 function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest=false) {
     if (!html.includes(GIS_TAG) || html.split(SETTINGS_MARKER).length !== 2 || !html.includes("</body>")) throw Error("Candidate index contract changed.");
     const accountPanel = '<section id="fmrWorkspaceAccountPanel"><h3>Workspace connection</h3><p id="fmrWorkspaceRouteStatus" role="status">Checking device…</p><a href="/">Manage workspace / Sign out</a></section><hr />';
-    // Distinct workspace asset URLs prevent an old service worker from
-    // serving a mixed release during a network-only Update App.
-    if (workspace) html = html.replace("app.js?v=3.36.18","app.js?v=3.36.28")
-        .replace("manual-gigs.js?v=2.1.15","manual-gigs.js?v=2.1.16")
-        .replace("manual-work-library.js?v=2.0.0","manual-work-library.js?v=2.0.1")
-        .replace("workday-context.js?v=1.0.1","workday-context.js?v=1.0.2")
-        .replace("fmr-device-recovery.js?v=1.1.0","fmr-device-recovery.js?v=1.2.2")
-        .replace("fmr-rolling-backup-ui.js?v=1.0.0","fmr-rolling-backup-ui.js?v=1.1.2")
+    // The final hosted shell assigns content-derived versions for all
+    // local scripts and styles, including workspace-only additions.
+    if (workspace) html = html
         .replace('<header class="appHeader">','<header class="appHeader"><p id="fmrSharedSyncHeader" class="tiny muted" role="status" hidden></p><button id="fmrSharedSyncResolve" type="button" class="btn btnSmall" hidden>Resolve sync pause</button>')
         .replace(SETTINGS_MARKER,SETTINGS_MARKER+'<section id="fmrSharedSyncPanel" hidden><h3>Shared data</h3><p id="fmrSharedSyncStatus" role="status"></p><button id="fmrSharedSyncNow" class="btn btnSmall" type="button">Sync now</button> <button id="fmrSharedSyncReview" class="btn btnSmall" type="button">Review pending changes</button><div id="fmrSharedSyncDetails"></div></section>')
-        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=1.0.13"></script><script src="fmr-shared-address-sync.js?v=1.0.19"></script><script src="fmr-shared-sync-ui.js?v=1.0.12"></script>'+match);
+        .replace(/<script src="app\.js\?v=[^"]+"><\/script>/,match=>'<script src="fmr-shared-sync-queue.js?v=asset"></script><script src="fmr-shared-address-sync.js?v=asset"></script><script src="fmr-shared-sync-ui.js?v=asset"></script>'+match);
     html = html.replace(GIS_TAG, "").replace(SETTINGS_MARKER, SETTINGS_MARKER + (workspace ? accountPanel : CONNECTION_PANEL))
-        .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=1.4.1"></script>\n    </body>')
+        .replace("</body>", workspace ? "</body>" : '<script src="fmr-connection-ui.js?v=asset"></script>\n    </body>')
         .replace('<header class="appHeader">', '<header class="appHeader" hidden inert style="display:none">')
         .replace("<main>", '<main hidden inert style="display:none">')
         .replace("</main>", "</main>" + (workspace ? STARTUP_PANEL.replace("</section>",'<section id="fmrSharedJoin" hidden><h3>Join shared data</h3><div id="fmrSharedJoinDetails"></div><button type="button" id="fmrSharedJoinExport" class="btn btnSmall">Save private device copy</button> <button type="button" id="fmrSharedJoinApprove" class="btn btnSmall">Join reviewed shared data</button></section></section>') : STARTUP_PANEL))
@@ -160,25 +146,18 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
             return '<script type="application/json" data-fmr-src="' + src + '"></script>';
         })
         .replace("</body>", (workspace ?
-            '<script src="fmr-workspace-browser.js?v=1.2.2"></script>\n' +
-            '<script src="fmr-connection-ui.js?v=1.5.1"></script>\n' +
-            '<script src="fmr-workspace-routing.js?v=1.3.5"></script>\n' : "") +
-            '<script src="fmr-startup.js?v=' + (workspace ? "1.3.0" : "1.1.2") + '"></script>\n    </body>');
+            '<script src="fmr-workspace-browser.js?v=asset"></script>\n' +
+            '<script src="fmr-connection-ui.js?v=asset"></script>\n' +
+            '<script src="fmr-workspace-routing.js?v=asset"></script>\n' : "") +
+            '<script src="fmr-startup.js?v=asset"></script>\n    </body>');
     if(workspace){
         const bundle=ACTIVE_ROUTE_BROWSER_FILES.map(file=>
             '<script type="application/json" data-fmr-src="'+
-            file+'?v='+(file==="fmr-unified-work-runtime.js"?"1.0.8":file==="fmr-local-work-writer-gate.js"?"1.0.6":file==="fmr-active-route-runtime.js"?"1.0.3":file==="fmr-independent-gig-sync.js"?"1.0.1":"1.0.0")+'" data-fmr-active-route="true"></script>'
+            file+'?v=asset" data-fmr-active-route="true"></script>'
         ).join("\n");
-
         html=html.replace(
-            '<script src="fmr-startup.js?v=1.3.0"></script>',
-            bundle+'\n<script src="fmr-startup.js?v=1.3.4"></script>'
-        );
-
-        // Separate these revised workspace assets from older cached copies.
-        html=html.replace(
-            /(data-fmr-src="(?:app|manual-gigs|manual-work-library|gig-contract|route-history|work-item-planning|google-route-browser|work-item-planning-runtime|fmr-shared-sync-ui|route-plan-controls|route-work-controls|workday-context)[.]js[?]v=)([^"]+)"/g,
-            (_,prefix,version)=>prefix+version+(/manual-gigs[.]js[?]v=$/.test(prefix)?'-rs5':/(?:app|route-history)[.]js[?]v=$/.test(prefix)?'-rs4':/(?:manual-work-library|fmr-shared-sync-ui|google-route-browser)[.]js[?]v=$/.test(prefix)?'-rs3':'-rs1')+'"'
+            '<script src="fmr-startup.js?v=asset"></script>',
+            bundle+'\n<script src="fmr-startup.js?v=asset"></script>'
         );
     }
     if(routeTest==="owner"){
@@ -192,30 +171,55 @@ function renderIndex(html, workspace = false, offlinePublicKey = null, routeTest
         if (!/^[A-Za-z0-9_-]{100,180}$/.test(offlinePublicKey)) throw Error("Invalid public lease key.");
         html = html.replace('href="manifest.webmanifest"', 'href="fmr-workspace.webmanifest"')
             .replace("</head>", '<meta name="fmr-offline-public-key" content="' + offlinePublicKey + '">\n</head>')
-            .replace('<script src="fmr-workspace-routing.js?v=1.3.5"></script>',
-                '<script src="fmr-workspace-offline.js?v=1.1.4"></script>\n<script src="fmr-workspace-routing.js?v=1.3.5"></script>');
+            .replace('<script src="fmr-workspace-routing.js?v=asset"></script>',
+                '<script src="fmr-workspace-offline.js?v=asset"></script>\n<script src="fmr-workspace-routing.js?v=asset"></script>');
     }
     return html;
 }
 
-async function renderWorkspaceOfflineWorker(publicKey,routeTest=false) {
-    const html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), true, publicKey,routeTest);
+const WORKSPACE_SHELL_FILES = Object.freeze([
+    "fmr-workspace-browser.js", "fmr-workspace-routing.js", "fmr-workspace-offline.js", "fmr-workspace.webmanifest",
+]);
+
+async function renderShell(workspace=false, publicKey=null, routeTest=false) {
+    let html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), workspace, publicKey, routeTest);
+    const allowed = new Set([...PUBLIC_FILES, ...(workspace ? WORKSPACE_SHELL_FILES : [])]);
     const refs = [...html.matchAll(/(?:data-fmr-src|src|href)="([^"]+)"/g)].map(m => m[1])
-        .filter(ref => !/^(?:https?:|mailto:|#|\/)/.test(ref))
+        .filter(ref => !/^(?:https?:|mailto:|#)/.test(ref))
         .filter(ref => /\.(?:js|css|svg|webmanifest)(?:\?|$)/.test(ref));
-    const entries = [{ path: "/app", digest: sha256(html) }];
+    const digests = new Map(), versions = new Map(), assets = new Map();
     for (const ref of new Set(refs)) {
         const [file, query] = ref.split("?");
-        if (!([...PUBLIC_FILES, "fmr-workspace-browser.js", "fmr-workspace-routing.js", "fmr-workspace-offline.js", "fmr-workspace.webmanifest"].includes(file)) ||
-            !allowedQuery(file, query === undefined ? "" : "?" + query)) throw Error("Unlisted workspace offline asset.");
-        const bytes = file === "fmr-workspace.webmanifest" ?
-            workspaceManifest(await readFile(path.join(__dirname, "manifest.webmanifest"), "utf8")) :
-            await readFile(path.join(__dirname, file));
-        entries.push({ path: "/" + ref, digest: sha256(bytes) });
+        if (!allowed.has(file) || !allowedQuery(file, query === undefined ? "" : "?" + query)) throw Error("Unlisted shell asset.");
+        if (!digests.has(file)) {
+            const bytes = file === "fmr-workspace.webmanifest" ?
+                workspaceManifest(await readFile(path.join(__dirname, "manifest.webmanifest"), "utf8")) :
+                await readFile(path.join(__dirname, file));
+            digests.set(file, sha256(bytes));
+        }
+        const digest = digests.get(file);
+        const versioned = /\.(?:js|css)$/.test(file) ? file + "?v=" + digest : ref;
+        versions.set(ref, versioned);
+        assets.set("/" + versioned, digest);
     }
+    html = html.replace(/((?:data-fmr-src|src|href)=")([^"]+)"/g,
+        (match, prefix, ref) => versions.has(ref) ? prefix + versions.get(ref) + '"' : match);
+    return { html, entries: [{ path: workspace ? "/app" : "/", digest: sha256(html) },
+        ...Array.from(assets, ([path, digest]) => ({ path, digest }))] };
+}
+
+async function renderWorkspaceOfflineWorker(publicKey,routeTest=false) {
+    const {html, entries} = await renderShell(true, publicKey, routeTest);
     const source = await readFile(path.join(__dirname, "fmr-offline-worker.js"), "utf8");
     const version = sha256(JSON.stringify({ entries, policy: documentPolicy(html), source }));
     return Buffer.from('"use strict";\nconst FMR_OFFLINE_MANIFEST = ' + JSON.stringify({ version, entryPath: "/app", entries }) + ";\n" + source);
+}
+
+function contentVersion(query) {
+    return /^\?v=[a-f0-9]{64}$/.test(query);
+}
+function matchesContentVersion(query, content) {
+    return !contentVersion(query) || query === "?v=" + sha256(content);
 }
 
 // Returns false for non-asset paths so the existing candidate auth handler owns them.
@@ -251,12 +255,16 @@ async function serveCandidateAsset(request, response, origin = ORIGINS.candidate
             return true;
         }
         let content = await readFile(path.join(__dirname, file));
+        if (!matchesContentVersion(query, content)) {
+            respond(response, 404, Buffer.from("Application asset version unavailable"), { "content-type": "text/plain; charset=utf-8" }, head);
+            return true;
+        }
         const headers = { "content-type": TYPES[path.extname(file)] };
         if (file.endsWith(".html")) {
             let html = content.toString("utf8");
             // Same-origin account controls are delivered only by unified hosting.
             if (file === "index.html") {
-                html = renderIndex(html);
+                html = (await renderShell()).html;
             }
             headers["content-security-policy"] = documentPolicy(html);
             content = Buffer.from(html);
@@ -301,7 +309,7 @@ async function serveWorkspaceRoutingAsset(request, response, origin, offlinePubl
             respond(response, 400, Buffer.from("Invalid query"), { "content-type": "text/plain" }, head); return true;
         }
         try {
-            const html = renderIndex(await readFile(path.join(__dirname, "index.html"), "utf8"), true, offlinePublicKey,routeTest);
+            const {html} = await renderShell(true, offlinePublicKey, routeTest);
             respond(response, 200, Buffer.from(html), { "content-type": TYPES[".html"], "content-security-policy": documentPolicy(html) }, head);
         } catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }
         return true;
@@ -310,8 +318,17 @@ async function serveWorkspaceRoutingAsset(request, response, origin, offlinePubl
     if (["/fmr-workspace-browser.js","/fmr-workspace-routing.js","/fmr-workspace-offline.js"].includes(raw)) {
         const version = raw.endsWith("browser.js") ? "?v=1.2.2" :
             raw.endsWith("routing.js") ? "?v=1.3.5" : "?v=1.1.4";
-        if (query !== version || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
-        try { respond(response, 200, await readFile(path.join(__dirname, raw.slice(1))), { "content-type": TYPES[".js"] }, head); }
+        // Historical literal URLs remain supported for installed older
+        // clients; new shells request the exact current content digest.
+        if ((query !== version && !contentVersion(query)) || !["GET","HEAD"].includes(request.method) || request.headers.host !== new URL(origin).host) return false;
+        try {
+            const bytes = await readFile(path.join(__dirname, raw.slice(1)));
+            if (!matchesContentVersion(query, bytes)) {
+                respond(response, 404, Buffer.from("Application asset version unavailable"), { "content-type": "text/plain; charset=utf-8" }, head);
+                return true;
+            }
+            respond(response, 200, bytes, { "content-type": TYPES[".js"] }, head);
+        }
         catch { respond(response, 503, Buffer.from("Application asset unavailable"), { "content-type": "text/plain" }, head); }
         return true;
     }

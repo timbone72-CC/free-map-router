@@ -58,13 +58,16 @@ test("new synchronization modules are served and included in the actual offline 
     const html=await get("/app");
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
+    const digestRef=file=>file+"?v="+require("node:crypto").createHash("sha256")
+        .update(require("node:fs").readFileSync(require("node:path").join(__dirname,"..",file))).digest("hex");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.12-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.13":"?v=1.0.19");
+        const ref=digestRef(file);
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.31-rs4","route-history.js?v=7.2.3-rs4","google-route-browser.js?v=1.13.3-rs3","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
+    for(const file of ["app.js","route-history.js","google-route-browser.js","manual-gigs.js","manual-work-library.js"]){
+        const ref=digestRef(file);
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const modules=[
@@ -86,7 +89,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.8":file==="fmr-local-work-writer-gate.js"?"?v=1.0.6":file==="fmr-active-route-runtime.js"?"?v=1.0.3":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=digestRef(file);
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);
@@ -104,7 +107,7 @@ test("new synchronization modules are served and included in the actual offline 
     }
 
     assert.ok(previous<html.indexOf(
-        '<script src="fmr-startup.js?v=1.3.4">'
+        '<script src="'+digestRef("fmr-startup.js")+'">'
     ));
 
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
