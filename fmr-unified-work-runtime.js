@@ -1060,7 +1060,9 @@
                         return {pending:!!root.pending};
                     }
                     check(phase==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
-                    if(!explicitClear&&await digest(current)===acknowledged){
+                    const alreadyStagedClear=explicitClear&&root.pending&&
+                        membership.isClearedPlan((await queueTip(root)).payload);
+                    if((!explicitClear||alreadyStagedClear)&&await digest(current)===acknowledged){
                         // Staging committed before a restart; never duplicate it.
                         writerGate.clearBoundary(b);
                         return {pending:!!root.pending};
