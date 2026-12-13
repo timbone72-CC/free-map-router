@@ -3051,10 +3051,12 @@ test("confirmed workbook start publishes from local-only preview to three joined
             routes.invalidateSharedTiming(d.storage,d===b?{preferenceChanged:true}:{homeChanged:true});
             assert.equal(d.read().google.optimizationStatus,"not_optimized");
             assert.equal(d.read().basic.optimizationStatus,d===b?"basic_optimized":"not_optimized");
-            routes.writeVerifiedPendingWorkbookRoute(d.storage,[d.localIds[0]],
-                "2026-12-10T12:00:00Z",d.ids,{[d.localIds[0]]:["WO-FRESH"]},
-                {[d.localIds[0]]:19},"2026-12-10",{localOnly:true});
-            assert.equal(d.mounted.writerGate.readBoundary().kind,"local-only");
+            if(d!==b){
+                routes.writeVerifiedPendingWorkbookRoute(d.storage,[d.localIds[0]],
+                    "2026-12-10T12:00:00Z",d.ids,{[d.localIds[0]]:["WO-FRESH"]},
+                    {[d.localIds[0]]:19},"2026-12-10",{localOnly:true});
+                assert.equal(d.mounted.writerGate.readBoundary().kind,"local-only");
+            }else assert.equal(d.mounted.writerGate.readBoundary(),null);
         });
         const cancelled=a.checkpoint();
         await a.run(()=>startThroughActualHandler(a,false));
@@ -3076,13 +3078,20 @@ test("confirmed workbook start publishes from local-only preview to three joined
         // Divergent, acknowledged old-work planning is kept locally, not
         // carried into the fresh route or silently overwritten.
         const isolated=new Map();
-        for(const d of [a,b]){
+        for(const d of [a]){
             const row={...oldPlan,serviceMinutes:d===a?10:15,revision:oldPlan.revision+1,
                 updatedAt:"2026-12-10T13:00:00.000Z"};
             await d.run(()=>planning.writePlanningRecords(d.storage,d.readPlans().map(p=>
                 p.workItemId===oldPlan.workItemId?row:p)));
             isolated.set(d,row);
         }
+        await b.run(()=>{
+            const interrupted=routes.setRouteOptimizationStatus(b.read(),"google","google_optimized",b.ids);
+            globalThis.FMRLocalWorkWriterGate=b.mounted.writerGate;
+            try{routes.writeRouteHistory(b.storage,interrupted,b.ids,{recordRouteSlot:true});}
+            finally{delete globalThis.FMRLocalWorkWriterGate;}
+            assert.equal(b.mounted.writerGate.readBoundary().kind,"route-slot");
+        });
         // The third device has a different pending export and must not be
         // overwritten until the exact shared work is reviewed.
         // The third receiver has additional old-plan bookkeeping only.

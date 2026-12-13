@@ -191,6 +191,17 @@
                     if(["route-slot","work-row","compound-gig","compound-plan","compound-scheduled"].includes(s.boundary)){
                         let release=()=>{};
                         try{
+                            // Let the unified receiver evaluate a newer
+                            // verified replacement before replaying an
+                            // obsolete route-slot write. If no replacement is
+                            // available it returns the existing boundary
+                            // review and normal recovery continues below.
+                            if(s.boundary==="route-slot"){
+                                const incoming=await runtime.receiveNewer();
+                                if(!(incoming.status==="review"&&
+                                    incoming.code==="ROUTE_DEVICE_LOCAL_BOUNDARY"))
+                                    return emit(incoming);
+                            }
                             if(writerGate)release=writerGate.beginCapture();
                             if(s.boundary!=="route-slot")await runtime.recoverWorkWrite();
                             else await runtime.recoverRouteWrite();

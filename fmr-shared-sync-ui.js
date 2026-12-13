@@ -462,10 +462,12 @@
                     try{
                         if(activeRoute?.writerGate.canWrite()===false){
                             if(connection.isConnected()){
-                                // The exact confirmed address receipt may be
-                                // preventing recovery of this route-slot write.
-                                // Do not drain unconfirmed saves or project data.
-                                if(activeRoute.writerGate.readBoundary?.()?.kind==="route-slot"){
+                                // A confirmed address receipt may be preventing
+                                // recovery of any local writer boundary. The
+                                // controller reconciles only that exact receipt;
+                                // it never drains unconfirmed saves or projects
+                                // unrelated data here.
+                                if(activeRoute.writerGate.readBoundary?.()){
                                     const receipt=await controller.reconcileConfirmedAddressReceipt();
                                     state=receipt;
                                     if(rememberCooldown())return cooldownState();
