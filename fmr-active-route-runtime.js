@@ -24,6 +24,7 @@
         }
         return Object.freeze({
             read:()=>request("activeRouteRead"),
+            readCombined:()=>request("activeRouteCombinedRead"),
             prepareIntent:(operation,base)=>request("activeRouteIntent",clone({operation,base})),
             save:(operation,proof)=>request("activeRouteSave",clone({operation,proof})),
             retireDeletedReferences:()=>request("activeRouteRetire",{})

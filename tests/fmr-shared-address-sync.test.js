@@ -2750,3 +2750,23 @@ test("quiet unchanged record retains new proof bytes without rewriting local add
     assert.equal(f.counts().baselineWrites,counts.baselineWrites+1);
     assert.equal(f.projections.length,0);
 });
+
+test("paired mapping uses fresh read only for empty online queue; pending and offline retain original paths",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),server=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{"local-a":server});
+    let paired=0;
+    const options={online:true,allowUnrelated:true,allowDisplayPending:true,readFresh:async()=>{paired++;return f.snapshot();}};
+    const before=f.counts().snapshotReads;
+    const m=await c.withVerifiedRouteMapping(options,m=>m);
+    assert.deepEqual(m.references,[{localId:"local-a",serverId:server,generation:1}]);
+    assert.equal(paired,1);assert.equal(f.counts().snapshotReads,before);
+    await c.saveStop(stop(a.id,a.address,{notes:"pending local note"}),a);
+    const previous=f.counts().snapshotReads;
+    await c.withVerifiedRouteMapping(options,m=>m);
+    assert.equal(paired,1);assert.equal(f.counts().snapshotReads,previous+1);
+    await c.resume();
+    const reads=f.counts().snapshotReads;
+    f.online(false);
+    await c.withVerifiedRouteMapping({...options,online:false},m=>m);
+    assert.equal(paired,1);assert.equal(f.counts().snapshotReads,reads);
+});

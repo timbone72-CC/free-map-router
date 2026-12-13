@@ -70,10 +70,10 @@
                 planning:b.before.planning===null?[]:JSON.parse(b.before.planning)
             };
         }
-        async function remote(mapping,{retire=false}={}){
+        async function remote(mapping,{retire=false,observed=null}={}){
             online();
             let r;
-            try{r=await transport.read();}
+            try{r=observed??await transport.read();}
             catch(error){
                 if(retire!==true||error?.code!=="ROUTE_SYNC_REFERENCE_CONFLICT"||
                     typeof transport.retireDeletedReferences!=="function")throw error;
@@ -373,11 +373,32 @@
                 ...(deletedRouted.length?{deletedRoutedGigs:deletedRouted}:{})};
         }
 
-        function withProjection(fn,connected=true){
+        function withProjection(fn,connected=true,combined=false){
             return serial(async()=>{
                 if(connected)online();
+                // Single use under the address owner's lock. Later target
+                // confirmation and recovery always read fresh.
+                let observed=null;
+                const readFresh=combined&&connected&&outbound&&!boundary()&&
+                    typeof transport.readCombined==="function"?async()=>{
+                    let pair;
+                    try{pair=await transport.readCombined();}
+                    catch(error){
+                        // Old server or canonical retirement: retain the
+                        // original independently authorized read path.
+                        if(error?.statusCode===404||error?.code==="ROUTE_SYNC_REFERENCE_CONFLICT")return null;
+                        throw error;
+                    }
+                    online();
+                    check(exact(pair,["route","shared"])&&rev(pair.shared?.record?.revision)&&
+                        pair.route?.addressRevision===pair.shared.record.revision&&
+                        pair.route?.record?.addressEpoch===pair.shared.record.epoch,"UNIFIED_WORK_TARGET");
+                    observed=pair.route;
+                    return pair.shared;
+                }:null;
                 return addressController.withVerifiedRouteMapping({
-                    online:connected,...(outbound&&connected?{allowDisplayPending:true,allowUnrelated:true}:{})
+                    online:connected,...(outbound&&connected?{allowDisplayPending:true,allowUnrelated:true}:{}),
+                    ...(readFresh?{readFresh}:{})
                 },async (mapping,evidence)=>{
                 if(evidence)mappingEvidence.set(mapping,evidence);
                 check(canProject()===true,"LOCAL_WORK_BUSY");
@@ -395,7 +416,7 @@
                     commitProjection:outbound
                         ?journal=>commitProjection(journal,mapping)
                         :null});
-                    return fn(projection,mapping);
+                    return fn(projection,mapping,observed);
                 });
             });
         }
@@ -612,14 +633,14 @@
         }
         function receiveNewer(){
             check(outbound,"UNIFIED_WORK_CONFIG");
-            return withProjection(async(p,m)=>{
+            return withProjection(async(p,m,observed)=>{
                 const s=await noPending(p);
                 if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
                 const b=boundary();
                 if(b&&b.kind!=="local-only"&&b.kind!=="route-slot")
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const current=snapshot();
-                const r=await remote(m,{retire:!b});
+                const r=await remote(m,{retire:!b,observed:b?null:observed});
                 progress(s,r,m);
                 // An intentionally cleared route is not a competing edit.
                 // Do not restore an unchanged old shared plan.
@@ -656,7 +677,7 @@
                     writerGate.clearBoundary(b);
                 await p.apply(review);
                 return {status:"synced",projected:true};
-            });
+            },true,true);
         }
 
         // Explicit first-device seed only while the verified remote plan

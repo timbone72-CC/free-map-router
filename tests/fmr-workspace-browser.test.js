@@ -155,6 +155,7 @@ test("active route transport uses existing credential, session and CSRF without 
     await f.api.status();
     for(const [name,path,method,body] of [
         ["readActiveRoute","active-route","GET",undefined],
+        ["readActiveRouteCombined","active-route/combined","GET",undefined],
         ["prepareActiveRoute","active-route/intent","POST",{operation:{id:"fixture"},base:{revision:1}}],
         ["saveActiveRoute","active-route","POST",{operation:{id:"fixture"},proof:{}}],
         ["retireActiveRoute","active-route/retire","POST",{}]
@@ -168,7 +169,7 @@ test("active route transport uses existing credential, session and CSRF without 
         assert.equal(c.options.cache,"no-store");
     }
     await assert.rejects(f.api.businessOperation("reconcileActiveRoute",{}),{code:"MANAGEMENT_DENIED"});
-    assert.equal(f.calls.length,5);
+    assert.equal(f.calls.length,6);
 });
 
 test("browser preserves bounded server Retry-After only on authentication rate limit",async()=>{

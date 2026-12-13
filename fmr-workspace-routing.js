@@ -7,14 +7,14 @@
     "use strict";
     const origin = "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app";
     const operation = (kind, payload) => {
-        const names = { activeRouteRead: "readActiveRoute", activeRouteIntent: "prepareActiveRoute",
+        const names = { activeRouteRead: "readActiveRoute", activeRouteCombinedRead: "readActiveRouteCombined", activeRouteIntent: "prepareActiveRoute",
             activeRouteSave: "saveActiveRoute", activeRouteRetire: "retireActiveRoute", sharedSync: payload === undefined ? "readSharedSync" : "saveSharedSync", corrections: payload === undefined ? "readCorrections" : "saveCorrections",
             manualWork: payload === undefined ? "readManualWork" : "saveManualWork",
             optimize: "optimize", workbookInbox: "inbox", routeOrder: "routeOrder", gigHandoff: "gigHandoff",
             backupRead: "readBackup", backupSave: "saveBackup", backupClear: "clearBackup" };
         if (!Object.hasOwn(names, kind) ||
             (["activeRouteIntent","activeRouteSave","activeRouteRetire","optimize","routeOrder","gigHandoff","backupSave","backupClear"].includes(kind) && payload === undefined) ||
-            (["activeRouteRead","workbookInbox","backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown workspace operation.");
+            (["activeRouteRead","activeRouteCombinedRead","workbookInbox","backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown workspace operation.");
         return names[kind];
     };
     const messages = {
@@ -76,7 +76,7 @@
         let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null, testUntil=null;
         // These are the existing server syncRead/syncWrite operations. A
         // read/write sequence must not hammer either lane during a 429.
-        const syncOperations = new Set(["readSharedSync","saveSharedSync","readActiveRoute",
+        const syncOperations = new Set(["readSharedSync","saveSharedSync","readActiveRoute","readActiveRouteCombined",
             "prepareActiveRoute","saveActiveRoute","retireActiveRoute","readCorrections",
             "saveCorrections","readManualWork","saveManualWork","inbox"]);
         let syncBlockedUntil = 0;

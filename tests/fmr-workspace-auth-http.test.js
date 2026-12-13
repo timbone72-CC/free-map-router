@@ -282,7 +282,7 @@ test("active route HTTP reuses exact device session and CSRF, bounded bodies and
     assert.equal((await f.send(path+"/retire",{headers:h,body:JSON.stringify({extra:"x".repeat(1024)})})).status,413);
     assert.equal((await f.send(path+"?scope=foreign",{method:"GET",headers:h})).status,400);
     assert.equal(dispatched.length,0);
-    for(const [suffix,method,lane] of [["","GET","syncRead"],["/intent","POST","syncWrite"],["","POST","syncWrite"],["/retire","POST","syncWrite"]]){
+    for(const [suffix,method,lane] of [["","GET","syncRead"],["/combined","GET","syncRead"],["/intent","POST","syncWrite"],["","POST","syncWrite"],["/retire","POST","syncWrite"]]){
         f.calls.length=0;
         const response=await f.send(path+suffix,{method,headers:h});
         assert.equal(response.status,200);assert.deepEqual(response.body,{confirmed:true});
@@ -294,5 +294,5 @@ test("active route HTTP reuses exact device session and CSRF, bounded bodies and
     valid=false;
     assert.equal(await dispatched[0].context.revalidateSession(),false);
     assert.equal((await f.send(path,{headers:h})).status,401);
-    assert.equal(dispatched.length,4);
+    assert.equal(dispatched.length,5);
 });
