@@ -2932,14 +2932,16 @@ test("confirmed workbook start publishes from local-only preview to three joined
         const mapping={workspaceEpoch:f.addresses.epoch,references:[
             {localId:localIds[0],serverId:f.stopId,generation:1},
             {localId:localIds[1],serverId:second,generation:1}]};
-        let evidence=null,online=true;
+        let evidence=null,online=true,interruptCommit=false;
         const records=new Map(),values=new Map();
         const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
         const read=()=>routes.readRouteHistory(storage);
         const readGigs=()=>gigs.readGigs(storage),readPlans=()=>planning.readPlanningRecords(storage);
         const store={read:async k=>structuredClone(records.get(k)??null),
             replace:async(k,v)=>records.set(k,structuredClone(v)),
-            replacePair:async(k1,v1,k2,v2)=>{records.set(k1,structuredClone(v1));records.set(k2,structuredClone(v2));}};
+            replacePair:async(k1,v1,k2,v2)=>{
+                if(interruptCommit)throw Error("fixture interrupted projection commit");
+                records.set(k1,structuredClone(v1));records.set(k2,structuredClone(v2));}};
         const ctx={actor:{environment:"candidate",...scope},credential:{deviceId:ownScope.deviceId,secret:"fixture"},
             sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>online};
         const call=async(kind,input)=>{
@@ -2965,7 +2967,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
         }
         const write=h=>routes.writeRouteHistory(storage,h,ids);
         return {mounted,runtime:mounted.runtime,run,write,read,readGigs,readPlans,storage,localIds,ids,call,
-            online:v=>{online=v;},
+            online:v=>{online=v;},interruptCommit:v=>{interruptCommit=v;},
             checkpoint:()=>structuredClone({records:[...records],values:[...values]}),
             restoreFixtureCheckpoint:checkpoint=>{
                 // Test-only rewind for the negative pending-edit branch;
@@ -3073,6 +3075,14 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.equal(d.read().google.optimizationStatus,"not_optimized");
             assert.equal(d.read().basic.optimizationStatus,d===b?"basic_optimized":"not_optimized");
             if(d!==b){
+                if(d===c){
+                    d.mounted.writerGate.markLocalOnly();
+                    d.write(clear.clearEntireLocalPlan(d.read(),d.ids));
+                    const orphan=planning.createPlanningRecord({kind:"gig",workItemId:"orphan-september",
+                        serviceMinutes:5},{now:"2026-09-11T03:00:30Z"});
+                    planning.writePlanningRecords(d.storage,[...d.readPlans(),orphan]);
+                    assert.notEqual(d.read().activePlan?.planId,oldPlanId);
+                }
                 routes.writeVerifiedPendingWorkbookRoute(d.storage,[d.localIds[0]],
                     "2026-12-10T12:00:00Z",d.ids,{[d.localIds[0]]:["WO-FRESH"]},
                     {[d.localIds[0]]:19},"2026-12-10",{localOnly:true});
@@ -3167,6 +3177,11 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal(c.read().pending.orderIdsByStopId[c.localIds[0]][0],"WO-DIFFERENT");
         c.restoreFixtureCheckpoint(samePreview);
         assert.equal((await c.run(()=>c.mounted.refresh())).status,"synced");
+        assert.equal(c.readPlans().find(p=>p.workItemId==="orphan-september").serviceMinutes,5);
+        // A fence with no changed local bytes cannot block future reception.
+        await c.run(()=>c.mounted.writerGate.markLocalOnly());
+        assert.deepEqual(await c.run(()=>c.mounted.refresh()),{status:"unchanged"});
+        assert.equal(c.mounted.writerGate.readBoundary(),null);
         for(const d of [a,b,c]){
             assert.equal(d.mounted.writerGate.readBoundary(),null);
             assert.equal(d.read().pending,null);
@@ -3243,6 +3258,30 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.deepEqual(receiver.readPlans().find(p=>p.workItemId===plan.workItemId),plan);
         }
         assert.equal(f.writes().filter(x=>x===fileId).length,beforeClearWrites+2,"obsolete queue was not uploaded");
+        // Actual incoming projection interruption: local history is written
+        // but atomic journal/acknowledgment commit fails. The laptop moves
+        // on before the phone recovers, as in the field revision-39 review.
+        const startFeedback=await a.run(()=>startThroughActualHandler(a));
+        assert.match(startFeedback.final,/Shared route confirmed/);
+        c.interruptCommit(true);
+        assert.equal((await c.run(()=>c.mounted.refresh())).status,"paused");
+        assert.deepEqual(await c.runtime.localReviewStatus(),{recovery:true});
+        c.interruptCommit(false);
+        const independentBefore={gigs:c.readGigs(),planning:c.readPlans()};
+        await a.run(async()=>{
+            routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),a.localIds[0],a.ids,
+                "2026-12-12T17:00:00Z"),a.ids,{ownerAction:"complete-stop"});
+            assert.equal((await a.mounted.events.notify({kind:"route",action:"complete-stop"})).status,"synced");
+        });
+        const beforeReceive=f.writes().filter(x=>x===fileId).length;
+        assert.deepEqual(await c.run(()=>c.mounted.refresh()),{status:"synced",projected:true});
+        assert.deepEqual(await c.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+        assert.equal(c.read().activePlan.planId,a.read().activePlan.planId);
+        assert.equal(c.read().pending,null);
+        assert.deepEqual(c.read().activePlan.days[0].completedWorkItems.map(w=>w.workItemId),["WO-NEXT"]);
+        assert.deepEqual(c.readGigs(),independentBefore.gigs);
+        assert.deepEqual(c.readPlans(),independentBefore.planning);
+        assert.equal(f.writes().filter(x=>x===fileId).length,beforeReceive,"receiver did not publish retired journal");
         f.backupUnchanged();
     }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();d.mounted.dispose();}
 });
