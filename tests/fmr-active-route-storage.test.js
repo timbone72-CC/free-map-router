@@ -3183,6 +3183,66 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.deepEqual(await d.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
         }
         assert.equal(f.writes().filter(x=>x===fileId).length,oldWriteCount+2);
+        // Reported field sequence: clear every device, including a phone
+        // with three obsolete queued saves, then search the workbook once.
+        d.online(false);
+        for(let i=0;i<3;i++)await d.run(async()=>{
+            const status=d.read().google.optimizationStatus==="google_optimized"?"not_optimized":"google_optimized";
+            routes.writeRouteHistory(d.storage,routes.setRouteOptimizationStatus(d.read(),"google",status,d.ids),
+                d.ids,{ownerAction:"google-optimize"});
+            assert.equal((await d.mounted.events.notify({kind:"route",action:"google-optimize"})).status,"offline");
+        });
+        assert.equal((await d.runtime.localReviewStatus()).queuedCount,3);
+        for(const receiver of [a,b,c,d])await receiver.run(()=>{
+            receiver.mounted.writerGate.markLocalOnly();
+            receiver.write(clear.clearEntireLocalPlan(receiver.read(),receiver.ids));
+            assert.equal(receiver.read().pending,null);
+            assert.equal(receiver.mounted.writerGate.readBoundary().kind,"local-only");
+        });
+        const beforeClearWrites=f.writes().filter(x=>x===fileId).length;
+        await a.run(async()=>{
+            const source=require("node:fs").readFileSync(require("node:path").join(__dirname,"../app.js"),"utf8");
+            const from=source.indexOf("function clearEntireLocalRoutePlan(");
+            const to=source.indexOf("globalThis.FMRSharedAddressControls",from);
+            const refsFrom=source.indexOf("function currentProtectedRouteIds(");
+            const refsTo=source.indexOf("function incomingDeletionGigEntries(",refsFrom);
+            let click;
+            const ctx={els:{routeStatus:{textContent:""},clearEntireLocalPlan:{addEventListener:(_name,fn)=>{click=fn;}}},
+                routeProjectionBusy:()=>false,readRouteHistory:routes.readRouteHistory,savedJobIds:()=>a.ids,
+                localStorage:a.storage,confirm:message=>{assert.match(message,/all approved devices/);return true;},
+                FMRRouteWorkClear:clear,FMRLocalWorkWriterGate:a.mounted.writerGate,FMRActiveRouteOwnerEvents:a.mounted.events,
+                writeRouteHistory:routes.writeRouteHistory,routeHistory:a.read(),routeIds:[],activeRouteSlot:"google",
+                sharedAddressController:null,renderAll(){},alert:message=>assert.fail(message)};
+            require("node:vm").runInNewContext(source.slice(refsFrom,refsTo)+source.slice(from,to),ctx);
+            click();
+            await a.mounted.events.flush();
+            await new Promise(resolve=>setImmediate(resolve));
+            assert.match(ctx.els.routeStatus.textContent,/Shared route retired/);
+        });
+        const cleared=(await a.call("activeRouteRead")).record.payload;
+        assert.equal(cleared.history.pending,null);
+        assert.equal(Object.keys(cleared.generations).length,0);
+        assert.equal(cleared.independentGigs.find(row=>row.gig.id===gig.id).gig.notes,"keep");
+        assert.equal(f.writes().filter(x=>x===fileId).length,beforeClearWrites+1);
+        for(const receiver of [b,c])assert.equal((await receiver.run(()=>receiver.mounted.refresh())).status,"synced");
+        await a.run(async()=>{
+            const stamp="2026-12-12T16:00:00Z",id=a.localIds[0];
+            routes.writeVerifiedPendingWorkbookRoute(a.storage,[id],stamp,a.ids,{[id]:["WO-NEXT"]},null,"2026-12-12",{localOnly:true});
+            routes.writeRouteHistory(a.storage,a.read(),a.ids,{ownerAction:"workbook-pending"});
+            const sent=await a.mounted.events.notify({kind:"route",action:"workbook-pending"});
+            assert.equal(sent.status,"synced");
+        });
+        d.online(true); // this receiver missed the shared clear
+        for(const receiver of [b,c,d]){
+            assert.equal((await receiver.run(()=>receiver.mounted.refresh())).status,"synced");
+            assert.deepEqual(receiver.read().pending.orderIdsByStopId[receiver.localIds[0]],["WO-NEXT"]);
+            assert.equal(receiver.read().google?.routeIds.length??0,0);
+            assert.equal(receiver.read().basic?.routeIds.length??0,0);
+            assert.deepEqual(await receiver.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+            assert.equal(receiver.readGigs().find(g=>g.id===gig.id).notes,"keep");
+            assert.deepEqual(receiver.readPlans().find(p=>p.workItemId===plan.workItemId),plan);
+        }
+        assert.equal(f.writes().filter(x=>x===fileId).length,beforeClearWrites+2,"obsolete queue was not uploaded");
         f.backupUnchanged();
     }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();d.mounted.dispose();}
 });
