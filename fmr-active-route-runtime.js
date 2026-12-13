@@ -155,7 +155,7 @@
                         retainSelection:e.kind==="route"&&e.action==="clear-plan",
                         ...(e.kind==="route"&&(e.action==="route-slot"||writerGate&&
                             ["complete-stop","map-complete","remaining-replan","day-context","workbook-pending",
-                                "workbook-start","clear-workbook","google-optimize","google-insert","day-assignment","scheduled-gig"].includes(e.action))
+                                "workbook-start","clear-plan","clear-workbook","google-optimize","google-insert","day-assignment","scheduled-gig"].includes(e.action))
                             ?{routeWrite:true,...(e.action==="route-slot"?{}:{ownerAction:e.action})}:{}),
                         ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{}),
                         ...(e.kind==="route"&&["route-slot","complete-stop","map-complete","remaining-replan","day-context"].includes(e.action)

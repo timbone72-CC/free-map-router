@@ -3266,18 +3266,21 @@ function applyIncomingDeletionReferences(stops) {
     }
     return !readGigs(localStorage).some(gig=>removed.has(gig.stopId));
 }
-function clearEntireLocalRoutePlan() {
+function clearEntireLocalRoutePlan(publish=false) {
     if (routeProjectionBusy()) throw Error("Finish the current edit or route operation first.");
+    const shared=publish===true&&Boolean(globalThis.FMRLocalWorkWriterGate);
+    if(shared&&!globalThis.FMRActiveRouteOwnerEvents)throw Error("Shared route synchronization is not ready.");
     const before=readRouteHistory(localStorage,savedJobIds());
     const count=currentProtectedRouteIds(before).size;
-    if (!count) return false;
-    if (!confirm("Clear the entire route plan on this device? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route ("+count+" referenced addresses). Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
+    if (!count&&!shared) return false;
+    const scope=shared?"on all approved devices":"on this device";
+    if (!confirm("Clear the entire route plan "+scope+"? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route. Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
     if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
         throw Error("The route changed during review. Review it again before clearing.");
     const validIds=savedJobIds();
     const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
-    globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
-    const saved=writeRouteHistory(localStorage,cleared,validIds);
+    if(!shared)globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
+    const saved=writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
     const persisted=readRouteHistory(localStorage,validIds);
     if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
         JSON.stringify(saved)!==JSON.stringify(persisted) ||
@@ -3287,12 +3290,23 @@ function clearEntireLocalRoutePlan() {
     activeRouteSlot="google";
     routeIds=[];
     renderAll();
-    if (els.routeStatus) els.routeStatus.textContent="Entire local route plan cleared. Saved addresses and work records kept.";
+    if (els.routeStatus) els.routeStatus.textContent=shared
+        ?"Route cleared on this device; shared retirement pending."
+        :"Entire local route plan cleared. Saved addresses and work records kept.";
+    if(shared){
+        const message="Route cleared on this device; shared retirement pending.";
+        Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify({kind:"route",action:"clear-plan"})).then(result=>{
+            if(els.routeStatus?.textContent!==message)return;
+            els.routeStatus.textContent=result?.status==="synced"||result?.status==="unchanged"
+                ?"Shared route retired. Saved addresses and work records kept."
+                :"Local route cleared; shared retirement not confirmed. Check Shared data.";
+        }).catch(()=>{if(els.routeStatus?.textContent===message)els.routeStatus.textContent="Local route cleared; shared retirement not confirmed. Check Shared data.";});
+    }
     return true;
 }
 els.clearEntireLocalPlan?.addEventListener("click",()=>{
     try {
-        if(clearEntireLocalRoutePlan() && sharedAddressController)
+        if(clearEntireLocalRoutePlan(true) && sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
             void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
     } catch(e) { alert(e.message); }
 });
@@ -4205,8 +4219,14 @@ async function syncWorkbookInboxFrom(
         const applied = workbookInboxApplying;
         workbookInboxApplying = false;
         driveInboxSyncPromise = null;
-        if(stagedResult==="newer"&&allowDeletedReaddConfirmation){
-            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"}); } catch { /* keep committed local work */ }
+        let publicationUnconfirmed=false;
+        if((stagedResult==="newer"||stagedResult==="pending")&&allowDeletedReaddConfirmation&&globalThis.FMRLocalWorkWriterGate){
+            try{
+                const preview=JSON.stringify(routeHistory.pending);
+                const result=await globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"});
+                publicationUnconfirmed=!["synced","unchanged"].includes(result?.status)||
+                    JSON.stringify(routeHistory.pending)!==preview;
+            }catch{publicationUnconfirmed=true;}
         }
         if (applied && sharedAddressController) {
             const controller = sharedAddressController;
@@ -4214,6 +4234,7 @@ async function syncWorkbookInboxFrom(
                 if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
             });
         }
+        if(publicationUnconfirmed)return "local-pending";
     }
 }
 
@@ -4247,6 +4268,8 @@ async function checkWorkbookRouteFromDrive() {
             if (result === "newer" || result === "pending") {
                 checkStatus.textContent =
                     "New Route Available — tap Start New Route.";
+            } else if (result === "local-pending") {
+                checkStatus.textContent = "Workbook route checked. Shared publication not confirmed; check Shared data.";
             } else if (result === "older") {
                 checkStatus.textContent = "Older workbook route ignored.";
             } else if (result === "empty") {

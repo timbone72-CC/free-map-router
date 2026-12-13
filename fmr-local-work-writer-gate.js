@@ -145,7 +145,7 @@
         }
         const routeActions=new Set(["route-slot","complete-stop","map-complete",
             "remaining-replan","day-context","day-assignment","workbook-pending",
-            "workbook-start","clear-workbook","google-optimize","google-insert"]);
+            "workbook-start","clear-plan","clear-workbook","google-optimize","google-insert"]);
         const rawWork=()=>Object.fromEntries(Object.entries(keys).map(([field,key])=>
             [field,storage.getItem(key)]));
         function readBoundary(){
@@ -163,7 +163,7 @@
                     ...(Object.hasOwn(b,"action")?["action"]:[]),
                     ...(Object.hasOwn(b,"localOnlyBefore")?["localOnlyBefore"]:[])])&&
                     (!Object.hasOwn(b,"action")||routeActions.has(b.action))&&
-                    (!Object.hasOwn(b,"localOnlyBefore")||b.localOnlyBefore===true&&b.action==="workbook-start")&&
+                    (!Object.hasOwn(b,"localOnlyBefore")||b.localOnlyBefore===true&&["workbook-start","workbook-pending","clear-plan"].includes(b.action))&&
                     exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
                     typeof b.afterHistory==="string"||
                 b.kind==="work-row"&&exact(b,["version","kind","before","field","after","event"])&&
@@ -226,10 +226,13 @@
             check(canWrite()&&target===storage&&key===keys.history&&routeActions.has(action),"LOCAL_WRITER_NOT_OWNER");
             const b=readBoundary();
             const localOnlyBefore=b?.kind==="local-only";
-            if(localOnlyBefore&&action!=="workbook-start")return; // never implicitly publish
+            if(localOnlyBefore&&!["workbook-start","workbook-pending","clear-plan"].includes(action))return;
             check(!b||localOnlyBefore,"LOCAL_WRITER_BOUNDARY_PENDING");
             const before=rawWork();
-            if(before.history===afterHistory)return;
+            // Explicit clear can retire an already locally cleared plan.
+            // Explicit search can publish an already staged local preview.
+            if(before.history===afterHistory&&action!=="clear-plan"&&
+                !(localOnlyBefore&&action==="workbook-pending"))return;
             writeBoundary({version:1,kind:"route-slot",before,afterHistory,
                 ...(action==="route-slot"?{}:{action}),
                 ...(localOnlyBefore?{localOnlyBefore:true}:{})});
