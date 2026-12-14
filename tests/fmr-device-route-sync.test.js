@@ -2,7 +2,7 @@
 const test=require("node:test"),assert=require("node:assert/strict");
 const {webcrypto,randomUUID,createHash}=require("node:crypto");
 const routes=require("../route-history.js"),engine=require("../fmr-active-route-sync.js"),shared=require("../fmr-shared-sync.js");
-const {toLocal,toCanonical,createDeviceRouteController}=require("../fmr-device-route-sync.js");
+const {toLocal,toCanonical,toCanonicalWork,toLocalWork,createDeviceRouteController}=require("../fmr-device-route-sync.js");
 const clone=v=>JSON.parse(JSON.stringify(v));
 const hash=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const scope={workspaceId:"fixture",subject:"owner"};
@@ -53,6 +53,21 @@ test("mapping is reversible without changing work IDs, plan revisions, or comple
     assert.deepEqual(toCanonical(h,a.mapping),f.payload);
     assert.throws(()=>toLocal(f.payload,{...a.mapping,references:[{...a.mapping.references[0],generation:2}]}),{code:"ROUTE_DEVICE_GENERATION"});
     assert.throws(()=>toCanonical(h,{...a.mapping,references:[]}),{code:"ROUTE_DEVICE_MAPPING"});
+});
+test("field-start routes use the existing work-capable mapping path without weakening legacy route-only refusal",()=>{
+    const f=fixture(),a=f.device("local-a"),ids=new Set(["local-a"]),values=new Map();
+    const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+    const local=toLocal(f.payload,a.mapping);
+    routes.writeRouteHistory(storage,local,ids);
+    const fieldStart=routes.commitRemainingReplan(
+        storage,routes.prepareRemainingReplan(storage,"basic"),["local-a"],ids,
+    );
+    assert.equal(fieldStart.basic.fieldStart,true);
+    assert.throws(()=>toCanonical(fieldStart,a.mapping),{code:"ROUTE_DEVICE_FEATURE_REVIEW"});
+    const payload=toCanonicalWork(fieldStart,{gigs:[],planning:[]},a.mapping);
+    assert.equal(payload.history.activePlan.days[0].basic.fieldStart,true);
+    assert.deepEqual(toLocalWork(payload,a.mapping).history.activePlan.days[0].basic,
+        fieldStart.activePlan.days[0].basic);
 });
 test("two ID spaces, offline completion, exact retry and interrupted inbound projection",async()=>{
     const f=fixture(),a=f.device("local-a"),b=f.device("local-b");
