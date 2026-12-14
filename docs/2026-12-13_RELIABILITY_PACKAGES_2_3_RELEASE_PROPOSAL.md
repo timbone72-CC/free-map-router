@@ -2,10 +2,11 @@
 
 ## Candidate and scope
 
-This proposal contains the existing synchronization correction `7df1bbd`,
+This proposal contains the existing synchronization correction represented by
+current `main` (the original `7df1bbd` change is superseded there),
 the accepted fault-isolation correction `416f73a`, and the bounded field-start
-mapping correction in the current working head. The local `main` baseline is
-`e115675`. Browser Package 1 remains partially completed and is preserved but
+mapping correction in the current working head. The protected `main` baseline
+is `502080c`. Browser Package 1 remains partially completed and is preserved but
 is not a prerequisite for this package.
 
 No browser harness work, production access, workbook handoff change, new
@@ -14,8 +15,10 @@ merge, or deployment is included.
 
 ## Package 2 result
 
-`app.js` now allows an unrelated new saved property to use the existing shared
-address controller while a Replan Remaining preview is pending. It still
+`app.js` now allows one previously unknown Manual Job property to use the
+existing shared address controller while a Replan Remaining preview is pending.
+The authorization is scoped to that exact new stop and only for the duration of
+its save. It still
 blocks protected route addresses, Home/preferences, destructive route actions,
 and every other active busy condition. The existing shared-address fixture
 proved the former Manual Job save failure and the corrected independent save.
@@ -54,7 +57,7 @@ checks must pass once on the exact proposed head before review.
 
 ## Acceptance and rollback
 
-Rollback is the prior local candidate `416f73a`. Field acceptance should use
+Rollback is protected `main` at `502080c`. Field acceptance should use
 fictional data in the approved candidate environment: apply a field-start
 replan, allow the route write to be interrupted and resumed, confirm the route
 converges without a feature-review error, save an unrelated Manual Job during

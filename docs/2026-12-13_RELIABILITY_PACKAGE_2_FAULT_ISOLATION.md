@@ -2,8 +2,8 @@
 
 ## Scope and baseline
 
-This package continues the isolated candidate at `7df1bbd` and compares it
-with the local `main` baseline `e115675`. Browser Package 1 remains partially
+This package continues the isolated candidate at `7df1bbd` and is reconciled
+with protected `main` baseline `502080c`. Browser Package 1 remains partially
 completed; its harness and collected evidence are unchanged. No workbook
 router handoff impact, production access, infrastructure change, deployment,
 merge, or push is included.
@@ -30,11 +30,12 @@ address set. This was an application coupling defect, not a fixture failure.
 
 ## Correction
 
-`ensureLibraryStop` may now pass a new property through the existing shared
-address controller while a replan preview is pending. `canProject` computes
-the existing protected route IDs first and permits only a nonempty address
-change whose IDs are all outside that set, with no Home or workday-preference
-change. The existing busy fence remains for all other operations.
+`ensureLibraryStop` may now pass one previously unknown property through the
+existing shared address controller while a replan preview is pending. The
+owner grants a short-lived exact-stop authorization only around that new save;
+existing address edits and deleted-address re-adds remain behind the normal
+busy fence. `canProject` also requires the exact authorized ID to be outside
+the protected route set, with no Home or workday-preference change.
 
 Therefore:
 
@@ -63,7 +64,7 @@ Passing focused runs on this candidate:
 
 ## Rollback and acceptance
 
-Rollback is the prior candidate `7df1bbd`. Before merge, run the complete
+Rollback is protected `main` at `502080c`. Before merge, run the complete
 repository suite and syntax checks on the exact final head, then perform the
 existing operator smoke check for: pending field-start replan, independent
 Manual Job save, protected route-address conflict, and resume/cancel of the

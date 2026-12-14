@@ -620,6 +620,12 @@ test("actual workbook refresh and projection guard recover shared changes before
     assert.equal(context.pendingRemainingReplan.context.slot,"google");
     context.pendingRemainingReplan=null;
     assert.equal(controls.canAutoRefresh(),true);
+    context.pendingRemainingReplan={context:{slot:"google"}};
+    await assert.rejects(
+        controls.ensureLibraryStop({...a,notes:"unrelated existing edit"}),
+        /Finish the current edit and connect before adding work\./,
+    );
+    context.pendingRemainingReplan=null;
     let checks=0;
     f.local.canProject=args=>{
         checks++;
