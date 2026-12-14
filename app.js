@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 63749)
-Total output lines: 6036
-
 // Free Map Router — V2 (Vanilla)
 // Address-first localStorage + stop CRUD + route selection rendering
 // Optimize Route: nearest-neighbor from verified Home IF all points have coords
@@ -1487,7 +1484,3062 @@ async function resolveStreetConflict(address) {
 
 function renderStreetCorrectionChoices() {
     const choice = els.streetCorrectionRuleChoice;
- …33749 tokens truncated…ress.addEventListener("input", () => {
+    const panel = els.streetCorrectionManagePanel;
+    if (!choice || !panel) return;
+    const selectedId = choice.value;
+    const rules = effectiveStreetRules(streetCorrectionRecord);
+    choice.replaceChildren();
+    for (const rule of rules) {
+        const option = document.createElement("option");
+        option.value = rule.id;
+        option.textContent =
+            rule.town + ", " + rule.state + ": " +
+            rule.originalStreet + " → " + rule.correctedStreet;
+        choice.appendChild(option);
+    }
+    choice.value = rules.some((rule) => rule.id === selectedId) ? selectedId : "";
+    panel.hidden = false;
+    if (els.removeSelectedStreetCorrection) {
+        els.removeSelectedStreetCorrection.disabled = !choice.value;
+    }
+}
+
+async function removeSelectedStreetCorrection() {
+    const choice = els.streetCorrectionRuleChoice;
+    const button = els.removeSelectedStreetCorrection;
+    if (!choice || !button || button.disabled) return;
+    const rule = effectiveStreetRules(streetCorrectionRecord).find(
+        (entry) => entry.id === choice.value,
+    );
+    if (!rule) return;
+    if (!confirm(
+        "Stop automatically correcting " + rule.originalStreet + " to " +
+        rule.correctedStreet + " in " + rule.town + ", " +
+        rule.state + "? Existing jobs will not be changed.",
+    )) return;
+    button.disabled = true;
+    if (els.streetCorrectionManageStatus) {
+        els.streetCorrectionManageStatus.textContent = "Saving correction removal…";
+    }
+    const saved = await commitCorrectionDelta(
+        removeStreetCorrectionRules(streetCorrectionRecord, [rule.id]),
+    );
+    if (saved) renderStreetCorrectionChoices();
+    if (els.streetCorrectionManageStatus) {
+        els.streetCorrectionManageStatus.textContent = saved
+            ? "Street correction removed and synced. " +
+                effectiveStreetRules(streetCorrectionRecord).length + " remaining."
+            : globalThis.FMRStartup
+                ? "Removal not confirmed. Reload shared corrections and review before retrying."
+                : "Could not sync the removal. The shared rule was not changed.";
+    }
+    if (!saved) button.disabled = false;
+}
+
+async function manageStreetCorrections() {
+    const button = els.manageStreetCorrections;
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    if (els.streetCorrectionManageStatus) {
+        els.streetCorrectionManageStatus.textContent = "Connecting to Google Drive…";
+    }
+    try {
+        // Only the user-clicked manager may request interactive Drive consent.
+        // Automatic workbook import still requires an existing token.
+        if (!globalThis.FMRStartup) await requestDriveToken();
+        streetCorrectionRecord = await loadPermanentAddressCorrections();
+        renderJobsList();
+        renderRouteList();
+    } catch (error) {
+        if (els.streetCorrectionManageStatus) {
+            els.streetCorrectionManageStatus.textContent =
+                error?.message || "Could not load street corrections from Google Drive.";
+        }
+        return;
+    } finally {
+        button.disabled = false;
+    }
+    renderStreetCorrectionChoices();
+    if (els.streetCorrectionManageStatus) {
+        els.streetCorrectionManageStatus.textContent =
+            "Loaded " + effectiveStreetRules(streetCorrectionRecord).length +
+            " street corrections from Google Drive.";
+    }
+}
+
+function renderJobsList() {
+    const list = els.jobList;
+    if (!list) return;
+    if (addressCleanupMode) {
+        const ids = new Set(jobs.map(job => job.id));
+        for (const id of addressCleanupSelected) if (!ids.has(id)) addressCleanupSelected.delete(id);
+    }
+    updateCleanupControls();
+    list.innerHTML = "";
+
+    const filtered = getFilteredAddressRows();
+    if (els.addressFilterCount) {
+        els.addressFilterCount.textContent =
+            `Showing ${filtered.length} of ${jobs.length} saved addresses.`;
+    }
+
+    if (filtered.length === 0) {
+        const li = document.createElement("li");
+        li.textContent = jobs.length
+            ? "No matching addresses. Change the search or filters."
+            : "No addresses yet.";
+        list.appendChild(li);
+        return;
+    }
+
+    for (const row of filtered) {
+        const job = row.stop;
+        const li = document.createElement("li");
+
+        const checked = addressCleanupMode ? addressCleanupSelected.has(job.id) : routeIds.includes(job.id);
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = checked;
+        checkbox.addEventListener("change", () => {
+            if (addressCleanupMode) {
+                if (checkbox.checked && addressCleanupSelected.size < ADDRESS_DELETE_LIMIT) addressCleanupSelected.add(job.id);
+                else addressCleanupSelected.delete(job.id);
+                checkbox.checked = addressCleanupSelected.has(job.id);
+                updateCleanupControls();
+                return;
+            }
+            if (checkbox.checked) {
+                if (!routeIds.includes(job.id)) routeIds.push(job.id);
+            } else {
+                routeIds = routeIds.filter((id) => id !== job.id);
+            }
+            persistActiveRoute(markRouteManuallyChanged(),{publish:true});
+            renderRouteList();
+        });
+
+        const label = document.createElement("span");
+        label.textContent = formatJobLine(job);
+
+        const sourceLabel = document.createElement("span");
+        sourceLabel.className = "addressSourceLabel";
+        sourceLabel.textContent = `${row.sources.join(" · ")} — `;
+
+        const editBtn = document.createElement("button");
+        editBtn.textContent = "Edit";
+        editBtn.style.width = "auto";
+        editBtn.addEventListener("click", () => startEditJob(job.id));
+
+        const delBtn = document.createElement("button");
+        delBtn.textContent = "Delete";
+        delBtn.style.width = "auto";
+        delBtn.addEventListener("click", async () => {
+            if (!sharedAddressController && globalThis.FMRDeviceRecovery?.sharedManaged(localStorage)) {
+                alert("Shared synchronization is not ready. Connect before deleting.");return;
+            }
+            if (sharedAddressController) {
+                openAddressDeletion([job.id]);
+                return;
+            }
+            const removedFromRoute = routeIds.includes(job.id);
+            jobs = jobs.filter((j) => j.id !== job.id);
+            routeIds = routeIds.filter((id) => id !== job.id);
+
+            if (editingJobId === job.id) {
+                editingJobId = null;
+                if (els.jobForm) els.jobForm.reset();
+            }
+
+            writeJobs(jobs);
+            persistActiveRoute(
+                removedFromRoute ? markRouteManuallyChanged() : null,
+            );
+            filterRoutesForSavedJobs();
+            renderAll();
+        });
+
+        const pinIndicator = document.createElement("div");
+        pinIndicator.className = "tiny";
+        const hasPin = globalThis.FMRAddressFilters.hasMapPin(job);
+        pinIndicator.textContent = hasPin ? "📍 Map pin saved" :
+            row.needsPinReview ? "Location Needs Review" : "⚠ Needs map pin";
+        li.appendChild(pinIndicator);
+        if (row.needsPinReview) {
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.textContent = "Find Again";
+            retry.style.width = "auto";
+            retry.addEventListener("click", () => openBulkPinLookup(job.id));
+            li.appendChild(retry);
+        }
+        li.appendChild(checkbox);
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(sourceLabel);
+        li.appendChild(label);
+        appendStreetConflictWarning(li, job.address, job.addressAliases || []);
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(editBtn);
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(delBtn);
+
+        list.appendChild(li);
+    }
+}
+
+function renderRouteList() {
+    const list = els.routeList;
+    if (!list) return;
+    renderRouteChoice();
+    const paused = navigationRoutePaused();
+    renderNavigationPauseStatus();
+    renderGoogleInsertionChoices();
+    renderRouteOptimizationStatus();
+    renderRoutePaySummary();
+    list.innerHTML = "";
+    renderGoogleMapsActions();
+    renderRemainingReplanControl();
+
+    if (els.completeAndNavigateNext) {
+        els.completeAndNavigateNext.disabled = paused || !home || routeIds.length === 0;
+    }
+    if (els.startRouteNavigation) {
+        els.startRouteNavigation.disabled = paused || !home || routeIds.length === 0;
+    }
+    if (els.pauseRoute) els.pauseRoute.disabled = paused || !home || routeIds.length === 0;
+    if (els.resumeRoute) els.resumeRoute.disabled = !paused;
+    if (els.sendRouteOrder) {
+        els.sendRouteOrder.disabled =
+            routeIds.length === 0 || Boolean(routeOrderSendPromise);
+    }
+    if (els.reverseRoute) {
+        els.reverseRoute.disabled =
+            routeIds.length < 2 || Boolean(routeOrderSendPromise);
+    }
+
+    if (!home) {
+        const li = document.createElement("li");
+        li.textContent = "Save your Home Address first.";
+        list.appendChild(li);
+        return;
+    }
+
+    const start = document.createElement("li");
+    start.textContent = `Starting from — ${(currentReplanMapOrigin()?.label || home.address).replace(/^(Heading Here|Assumed start) — /, "")}`;
+    list.appendChild(start);
+
+    if (routeIds.length === 0) {
+        const li = document.createElement("li");
+        li.textContent = "No addresses selected for route.";
+        list.appendChild(li);
+    } else {
+        for (let i = 0; i < routeIds.length; i++) {
+            const jobId = routeIds[i];
+            const job = jobs.find((j) => j.id === jobId);
+            if (!job) continue;
+
+            const li = document.createElement("li");
+            li.dataset.stopId = job.id;
+
+            const label = document.createElement("span");
+            label.textContent = formatRouteStopLine(job, i);
+
+            const upBtn = document.createElement("button");
+            upBtn.textContent = "Up";
+            upBtn.style.width = "auto";
+            upBtn.disabled = i === 0;
+            upBtn.addEventListener("click", () => {
+                if (i === 0) return;
+                const tmp = routeIds[i - 1];
+                routeIds[i - 1] = routeIds[i];
+                routeIds[i] = tmp;
+                persistActiveRoute("manually_changed",{publish:true});
+                renderRouteList();
+            });
+
+            const downBtn = document.createElement("button");
+            downBtn.textContent = "Down";
+            downBtn.style.width = "auto";
+            downBtn.disabled = i === routeIds.length - 1;
+            downBtn.addEventListener("click", () => {
+                if (i === routeIds.length - 1) return;
+                const tmp = routeIds[i + 1];
+                routeIds[i + 1] = routeIds[i];
+                routeIds[i] = tmp;
+                persistActiveRoute("manually_changed",{publish:true});
+                renderRouteList();
+            });
+
+            const removeBtn = document.createElement("button");
+            removeBtn.textContent = "Remove";
+            removeBtn.style.width = "auto";
+            removeBtn.addEventListener("click", () => {
+                routeIds = routeIds.filter((id) => id !== jobId);
+                persistActiveRoute(markRouteManuallyChanged(),{publish:true});
+                renderRouteList();
+                renderJobsList();
+            });
+
+            li.appendChild(label);
+            li.appendChild(document.createTextNode(" "));
+            li.appendChild(upBtn);
+            li.appendChild(document.createTextNode(" "));
+            li.appendChild(downBtn);
+            li.appendChild(document.createTextNode(" "));
+            li.appendChild(removeBtn);
+
+            list.appendChild(li);
+        }
+    }
+
+    const finish = document.createElement("li");
+    finish.textContent = `Finish — ${home.address}`;
+    list.appendChild(finish);
+}
+
+function renderRouteOptimizationStatus() {
+    if (!els.routeOptimizationStatus) return;
+    const status = routeHistory[activeRouteSlot]?.optimizationStatus;
+    const labels = {
+        basic_optimized: "Basic Optimized",
+        google_optimized: "Google Optimized",
+        manually_changed: "Manually Changed",
+        not_optimized: "Not Optimized",
+    };
+    const routeName =
+        activeRouteSlot === "basic" ? "Basic Route" : "Google Route";
+    els.routeOptimizationStatus.textContent = `${routeName}: ${
+        labels[status] || labels.not_optimized
+    }`;
+}
+
+function routeChoiceStatusLabel(slot) {
+    const status = routeHistory[slot]?.optimizationStatus;
+    return (
+        {
+            basic_optimized: "Optimized",
+            google_optimized: "Optimized",
+            manually_changed: "Manually Changed",
+            not_optimized: "Not Optimized",
+        }[status] || "Not Optimized"
+    );
+}
+
+function routeChoiceName(slot) {
+    return slot === "basic" ? "Basic Route" : "Google Route";
+}
+
+function routeSwitchNeedsConfirmation(requested) {
+    if (requested === activeRouteSlot) return false;
+    const currentStatus = routeHistory[activeRouteSlot]?.optimizationStatus;
+    const requestedStatus = routeHistory[requested]?.optimizationStatus;
+    const currentIsPrepared =
+        currentStatus === "basic_optimized" ||
+        currentStatus === "google_optimized" ||
+        currentStatus === "manually_changed";
+    return currentIsPrepared && requestedStatus === "not_optimized";
+}
+
+function confirmRouteSwitchIfNeeded(requested) {
+    if (!routeSwitchNeedsConfirmation(requested)) return true;
+    return confirm(
+        `${routeChoiceName(requested)} is Not Optimized. ` +
+            `${routeChoiceName(activeRouteSlot)} is ${routeChoiceStatusLabel(activeRouteSlot)} and will stay saved.\n\n` +
+            `Switch to ${routeChoiceName(requested)} anyway?`,
+    );
+}
+
+function googleInsertionCandidates(current = readRouteHistory(localStorage, savedJobIds())) {
+    if (!current.google?.routeIds?.length) return [];
+    const routeApi = globalThis.FMRRouteHistory;
+    return jobs
+        .filter((job) => routeApi.canInsertSavedStop(current, job.id))
+        .map((job) => ({
+            id: job.id,
+            address: job.address,
+            label: job.label,
+            notes: job.notes,
+            county: job.county,
+        }));
+}
+
+function renderGoogleInsertionChoices() {
+    if (!els.googleInsertStopChoice || !els.googleInsertStop) return;
+    const select = els.googleInsertStopChoice;
+    const selected = select.value;
+    const query = String(els.googleInsertStopSearch?.value || "").trim();
+    // A leading house number must match the start of the saved street address,
+    // never a digit in its street, town, ZIP code, label, or notes.
+    const houseNumberPrefix = /^\d+(?=\s|$)/.exec(query)?.[0] || "";
+    const textQuery = houseNumberPrefix
+        ? query.slice(houseNumberPrefix.length).trim()
+        : query;
+    const words = textQuery.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const filters = globalThis.FMRAddressFilters;
+    const current = readRouteHistory(localStorage, savedJobIds());
+    const eligible = googleInsertionCandidates(current);
+    // Use the same conservative city/county extraction as Saved Addresses.
+    const rows = filters.describeStops(eligible);
+    const options = filters.availableFilters(rows);
+    updateAddressFilterOptions(
+        els.googleInsertStopCounty,
+        ["All", ...options.counties],
+        "All counties",
+    );
+    const county = els.googleInsertStopCounty?.value || "All";
+    // A county narrows the City dropdown to towns present in eligible
+    // saved stops in that county; never list unrelated towns.
+    const countyRows = county === "All"
+        ? rows
+        : rows.filter((row) => row.county === county);
+    updateAddressFilterOptions(
+        els.googleInsertStopCity,
+        ["All", ...filters.availableFilters(countyRows).towns],
+        "All cities",
+    );
+    const city = els.googleInsertStopCity?.value || "All";
+    const candidates = eligible.filter((candidate) => {
+        if (city !== "All" && filters.townForStop(candidate) !== city) return false;
+        if (county !== "All" && filters.countyForStop(candidate) !== county) return false;
+        if (houseNumberPrefix &&
+            !String(candidate.address || "").trimStart().startsWith(houseNumberPrefix)) {
+            return false;
+        }
+        const searchable = [
+            candidate.address, candidate.label, candidate.notes,
+            filters.townForStop(candidate), filters.countyForStop(candidate),
+        ].map((value) => String(value || "")).join(" ").toLocaleLowerCase();
+        return words.every((word) => searchable.includes(word));
+    });
+    select.textContent = "";
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = candidates.length
+        ? (query
+            ? `${candidates.length} matching address${candidates.length === 1 ? "" : "es"} — choose one`
+            : "Choose a saved address")
+        : (query ? "No matching saved addresses" : "No available saved addresses");
+    select.appendChild(placeholder);
+    for (const candidate of candidates) {
+        const option = document.createElement("option");
+        option.value = candidate.id;
+        option.textContent = candidate.address;
+        select.appendChild(option);
+    }
+    select.value = candidates.some((entry) => entry.id === selected)
+        ? selected
+        : "";
+    select.disabled =
+        googleInsertionBusy ||
+        !candidates.length ||
+        activeRouteSlot !== "google";
+    els.googleInsertStop.disabled =
+        googleInsertionBusy ||
+        Boolean(routeOrderSendPromise) ||
+        activeRouteSlot !== "google" ||
+        !select.value ||
+        !home;
+}
+
+function googleInsertionContext(newStopId, fieldOrigin = null) {
+    const history = readRouteHistory(localStorage, savedJobIds());
+    const routeApi = globalThis.FMRRouteHistory;
+    if (activeRouteSlot !== "google" || routeOrderSendPromise || pendingRemainingReplan ||
+        workbookInboxApplying || sharedAddressSaveBusy || editingJobId || pendingAssumedRouteLocation) {
+        throw new Error("Finish the current route or address operation before inserting a stop.");
+    }
+    const fieldStart = history.google?.fieldStart === true;
+    if (!fieldStart && fieldOrigin) throw new Error("The route starting mode changed. Nothing was inserted.");
+    if (!routeApi.canInsertSavedStop(history, newStopId)) {
+        throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
+    }
+    const currentHome = readHome(localStorage);
+    const saved = readStops(localStorage).stops;
+    const originalIds = history.google.routeIds.slice();
+    const ids = [...originalIds, newStopId];
+    const savedStops = ids.map((id) => saved.find((item) => item.id === id));
+    const displayedStops = ids.map((id) => jobs.find((item) => item.id === id));
+    if (!currentHome || !savedStops.every(Boolean) ||
+        JSON.stringify(currentHome) !== JSON.stringify(home) ||
+        JSON.stringify(savedStops) !== JSON.stringify(displayedStops)) {
+        throw new Error("Saved addresses or Home changed. Refresh FMR and try again.");
+    }
+    const assumed = fieldStart
+        ? globalThis.FMRAssumedRouteLocation.read(localStorage, history, "google", saved) : null;
+    const assumedStop = assumed && saved.find(item => item.id === assumed.stopId);
+    const heading = assumedStop
+        ? globalThis.FMRRemainingReplan.savedAddressOrigins([assumedStop])[0] || null : null;
+    if (fieldOrigin) {
+        globalThis.FMRRemainingReplan.point(fieldOrigin.origin, "Starting location");
+        if (fieldOrigin.source === "heading") {
+            if (!heading || JSON.stringify(heading) !== JSON.stringify(fieldOrigin.origin)) {
+                throw new Error("Saved location changed. Nothing was inserted.");
+            }
+        } else if (fieldOrigin.source !== "gps") {
+            throw new Error("Choose a valid field starting location.");
+        }
+    }
+    return {
+        planId: history.activePlan.planId,
+        planRevision: history.activePlan.revision,
+        dayId: history.activePlan.activeDayId,
+        originalIds,
+        newStopId,
+        fieldStart, fieldOrigin, heading,
+        guard: JSON.stringify({
+            activePlan: history.activePlan,
+            pending: history.pending,
+            home: currentHome,
+            stops: savedStops,
+            activeRouteSlot,
+            assumed, heading, fieldOrigin,
+        }),
+    };
+}
+
+// Only an explicit operator choice can supply a field insertion origin.
+// Never fall back to Home or reuse a stale GPS fix after completion/reload.
+async function chooseGoogleInsertionOrigin(newStopId) {
+    const initial = googleInsertionContext(newStopId);
+    if (!initial.fieldStart) return null;
+    const dialog = document.getElementById("googleInsertionOriginDialog");
+    const heading = document.getElementById("googleInsertionUseHeading");
+    const gps = document.getElementById("googleInsertionUseGps");
+    const cancel = document.getElementById("googleInsertionOriginCancel");
+    const summary = document.getElementById("googleInsertionHeadingSummary");
+    if (!dialog || !heading || !gps || !cancel || !summary || typeof dialog.showModal !== "function") {
+        throw new Error("Field starting location chooser unavailable. Update App and retry.");
+    }
+    heading.disabled = !initial.heading;
+    summary.textContent = initial.heading
+        ? initial.heading.label.replace(/^Heading Here — /, "") + " (not GPS)"
+        : "No saved starting location with a map pin. Choose GPS, or cancel and use Set My Location.";
+    const source = await new Promise(resolve => {
+        const finish = value => {
+            heading.removeEventListener("click", useHeading);
+            gps.removeEventListener("click", useGps);
+            cancel.removeEventListener("click", abort);
+            dialog.removeEventListener("cancel", abort);
+            dialog.removeEventListener("close", abort);
+            if (dialog.open) dialog.close();
+            resolve(value);
+        };
+        const useHeading = () => finish("heading");
+        const useGps = () => finish("gps");
+        const abort = () => finish(null);
+        heading.addEventListener("click", useHeading);
+        gps.addEventListener("click", useGps);
+        cancel.addEventListener("click", abort);
+        dialog.addEventListener("cancel", abort);
+        dialog.addEventListener("close", abort);
+        dialog.showModal();
+    });
+    if (!source) throw new Error("New stop cancelled. Existing route unchanged.");
+    if (googleInsertionContext(newStopId).guard !== initial.guard) {
+        throw new Error("The route or starting address changed. Nothing was inserted.");
+    }
+    const origin = source === "heading" ? initial.heading
+        : await globalThis.FMRRemainingReplan.requestGps(globalThis.navigator?.geolocation);
+    if (!origin || googleInsertionContext(newStopId).guard !== initial.guard) {
+        throw new Error("The route or starting address changed. Nothing was inserted.");
+    }
+    return { source, origin };
+}
+
+function prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
+    const context = googleInsertionContext(newStopId, fieldOrigin);
+    if (context.fieldStart && !fieldOrigin) {
+        throw new Error("Choose a field starting location before inserting a stop.");
+    }
+    if (home?.latitude == null || home?.longitude == null) {
+        throw new Error("Verify the Home location before inserting a stop.");
+    }
+    const ids = [...context.originalIds, newStopId];
+    return {
+        home: { ...home },
+        ...(fieldOrigin ? { origin: { ...fieldOrigin.origin } } : {}),
+        stops: ids.map((id) => ({ ...jobs.find((job) => job.id === id) })),
+        insertion: { newStopId },
+    };
+}
+
+function renderRouteChoice() {
+    if (!els.routeChoice) return;
+    els.routeChoice.value = activeRouteSlot;
+    if (els.routePage) {
+        els.routePage.dataset.activeRoute = activeRouteSlot;
+    }
+    if (els.routeOptimizeFeedback) {
+        els.routeOptimizeFeedback.textContent =
+            optimizerFeedbackByRoute[activeRouteSlot] ||
+            "Optimization progress and results appear here.";
+    }
+    const googleOption = els.routeChoice.querySelector(
+        'option[value="google"]',
+    );
+    const basicOption = els.routeChoice.querySelector(
+        'option[value="basic"]',
+    );
+    const hasGoogle = Boolean(routeHistory.google?.routeIds.length);
+    const hasBasic = Boolean(routeHistory.basic?.routeIds.length);
+    if (googleOption) {
+        googleOption.textContent = !hasGoogle && hasBasic
+            ? "Google Route — Create from Basic"
+            : `Google Route — ${routeChoiceStatusLabel("google")}`;
+        googleOption.disabled = !hasGoogle && !hasBasic;
+    }
+    if (basicOption) {
+        basicOption.textContent = !hasBasic && hasGoogle
+            ? "Basic Route — Create from Google"
+            : `Basic Route — ${routeChoiceStatusLabel("basic")}`;
+        basicOption.disabled = !hasBasic && !hasGoogle;
+    }
+}
+
+function renderNewRouteAvailable() {
+    if (!els.newRouteAvailable) return;
+    const pending = routeHistory.pending;
+    const hasPending = Boolean(pending?.routeIds.length);
+    els.newRouteAvailable.hidden = !hasPending;
+    if (els.startNewRoute) els.startNewRoute.disabled = !hasPending;
+    if (els.newRouteAvailableStatus) {
+        els.newRouteAvailableStatus.textContent = hasPending
+            ? `New Route Available — ${pending.routeIds.length} job${pending.routeIds.length === 1 ? "" : "s"}.`
+            : "";
+    }
+}
+
+function renderHome() {
+    if (els.homeAddress) {
+        els.homeAddress.value = home?.address || "";
+    }
+
+    if (els.homeStatus) {
+        els.homeStatus.textContent = home
+            ? `Saved on this device: ${home.address}`
+            : "Required before building a round trip.";
+    }
+
+    homeDraftLatitude = home?.latitude ?? null;
+    homeDraftLongitude = home?.longitude ?? null;
+    homeDraftPinStatus = home?.pinStatus || "unverified";
+    const editor = els.homeAddressEditor;
+    if (editor) {
+        const configured = Boolean(home?.address && homeDraftLatitude != null && homeDraftLongitude != null);
+        if (!editor.dataset.initialized || !configured) editor.open = !configured;
+        editor.dataset.initialized = "true";
+    }
+
+    if (els.homeLocationStatus) {
+        const hasSavedPin = homeDraftLatitude != null && homeDraftLongitude != null;
+        els.homeLocationStatus.textContent = hasSavedPin
+            ? (homeDraftPinStatus === "manual"
+                ? "Manual Home pin saved on this device. Move the pin and save again only if you need to correct it."
+                : "Home location saved on this device. Check the exact property and correct the pin if needed.")
+            : "No saved Home pin. Find Home Location, then save the address.";
+    }
+
+    if (homeDraftLatitude != null && homeDraftLongitude != null) {
+        showHomeLocationMap(homeDraftLatitude, homeDraftLongitude);
+    }
+}
+
+function renderAll() {
+    ensureSelectionControls();
+    renderHome();
+    renderJobsList();
+    renderRouteChoice();
+    renderNewRouteAvailable();
+    renderRouteList();
+    renderSettings();
+}
+
+function renderSettings() {
+    const savedKey = readGeoapifyKey(localStorage);
+    if (els.geoapifyKey) els.geoapifyKey.value = savedKey;
+    if (els.geoapifyKeyStatus) {
+        els.geoapifyKeyStatus.textContent = maskedKey(savedKey);
+    }
+}
+
+function selectRequestedRouteVersion(requested) {
+    if (!["google", "basic"].includes(requested)) return false;
+    const fail = message => {
+        renderRouteChoice();
+        if (message && els.routeStatus) els.routeStatus.textContent = message;
+        if (message) alert(message);
+        return false;
+    };
+    const busy = routeProjectionBusyReason();
+    if (busy || pendingAddressDeletion) {
+        return fail(busy || "Finish or cancel the address deletion review first.");
+    }
+    if (routeHistory[requested]?.routeIds.length) {
+        if (!confirmRouteSwitchIfNeeded(requested)) return fail();
+        activateRouteSlot(requested);
+        if (els.workbookRouteOrderStatus) els.workbookRouteOrderStatus.textContent = "";
+        if (els.routeStatus) els.routeStatus.textContent = routeChoiceName(requested) + " selected.";
+        return true;
+    }
+    const sourceSlot = requested === "google" ? "basic" : "google";
+    try {
+        const validIds = new Set(readStops(localStorage).stops.map(stop => stop.id));
+        const latest = readRouteHistory(localStorage, validIds);
+        if (JSON.stringify(latest.activePlan) !== JSON.stringify(routeHistory.activePlan)) {
+            return fail("The saved route changed. Refresh the route and try again.");
+        }
+        if (!latest[sourceSlot]?.routeIds.length) return fail("No remaining route stops to copy.");
+        const api = globalThis.FMRRemainingReplan;
+        const sourceStops = latest[sourceSlot].routeIds.map(id => jobs.find(job => job.id === id));
+        const preserveOrigin = appliedReplanOrigin?.basis === api.mapBasis(latest, sourceSlot, home, sourceStops) &&
+            api.savedOriginIsCurrent(appliedReplanOrigin.origin, jobs);
+        routeHistory = globalThis.FMRRouteHistory.initializeEmptyRouteVersion(
+            localStorage, sourceSlot, requested, JSON.stringify(latest.activePlan), validIds,
+        );
+        if (preserveOrigin) {
+            appliedReplanOrigin = {
+                ...appliedReplanOrigin,
+                basis: api.mapBasis(routeHistory, sourceSlot, home, sourceStops),
+            };
+        }
+    } catch (error) {
+        return fail(error?.message || "Could not create the other route version.");
+    }
+    activateRouteSlot(requested);
+    if (els.workbookRouteOrderStatus) els.workbookRouteOrderStatus.textContent = "";
+    if (els.routeStatus) els.routeStatus.textContent =
+        routeChoiceName(requested) + " created from " + routeChoiceName(sourceSlot) +
+        " — " + routeIds.length + " remaining stops, Not Optimized. " +
+        routeChoiceName(sourceSlot) + " kept. Optimize or Replan Remaining Stops.";
+    return true;
+}
+
+if (els.routeChoice) {
+    els.routeChoice.addEventListener("change", () => {
+        selectRequestedRouteVersion(els.routeChoice.value === "basic" ? "basic" : "google");
+    });
+}
+
+els.reverseRoute?.addEventListener("click", reverseSelectedRoute);
+
+if (els.startNewRoute) {
+    els.startNewRoute.addEventListener("click", () => {
+        const pendingCount = routeHistory.pending?.routeIds.length || 0;
+        if (pendingCount === 0) return;
+        if (
+            !confirm(
+                `Start the new ${pendingCount}-job route? This replaces the active Route Plan, both saved route versions, and any temporary completion progress for that plan. When route synchronization is enabled, this also authorizes the same replacement on your approved devices, subject to the existing conflict checks. Saved addresses, pins, manual gigs, and the pending route jobs being started will be kept.`,
+            )
+        ) {
+            return;
+        }
+
+        const started = startPendingRoute(
+            routeHistory,
+            savedJobIds(),
+            globalThis.FMRWorkdayContext.defaultDayContext(),
+            globalThis.FMRLocalWorkWriterGate
+                ? globalThis.FMRManualGigs.readSyncGigs()
+                : [],
+        );
+        routeHistory = writeRouteHistory(
+            localStorage,
+            started.history,
+            savedJobIds(),
+            {ownerAction:"workbook-start"},
+        );
+        clearNavigationPauseState();
+        let sharedStart=null;
+        if(globalThis.FMRLocalWorkWriterGate)
+            try { sharedStart=globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
+        activeRouteSlot = "google";
+        routeIds = routeHistory.google?.routeIds.slice() || [];
+        renderAll();
+        if (els.workbookRouteOrderStatus) {
+            els.workbookRouteOrderStatus.textContent = "";
+        }
+        if (els.routeStatus) {
+            const message=`New route started with ${routeIds.length} job${routeIds.length === 1 ? "" : "s"}. Google Route selected; both versions are Not Optimized.`;
+            const shared=Boolean(globalThis.FMRLocalWorkWriterGate);
+            const pendingMessage=message+" Started on this device; shared confirmation pending.";
+            els.routeStatus.textContent=shared?pendingMessage:message;
+            if(shared&&sharedStart){
+                const planId=routeHistory.activePlan?.planId;
+                Promise.resolve(sharedStart).then(result=>{
+                    if(routeHistory.activePlan?.planId!==planId||els.routeStatus.textContent!==pendingMessage)return;
+                    if(result?.status==="synced"&&result.pending===false)
+                        els.routeStatus.textContent=message+" Shared route confirmed.";
+                    else if(result?.status==="review"||result?.status==="paused")
+                        els.routeStatus.textContent=message+" Shared route not confirmed; check Shared data.";
+                }).catch(()=>{ /* the existing sync owner retains pending work */ });
+            }
+        }
+    });
+}
+
+function openGoogleInsertionCityPicker(event) {
+    const citySelect = els.googleInsertStopCity;
+    // On desktop, open the native dropdown from anywhere on its field,
+    // not only from the small arrow. Leave touch and keyboard native.
+    if (event.pointerType !== "mouse" ||
+        citySelect?.disabled ||
+        typeof citySelect?.showPicker !== "function") return;
+    try {
+        citySelect.showPicker();
+        event.preventDefault();
+    } catch {
+        // Browsers that disallow showPicker retain their native interaction.
+    }
+}
+
+els.googleInsertStopCity?.addEventListener(
+    "pointerdown",
+    openGoogleInsertionCityPicker,
+);
+
+for (const filter of [
+    els.googleInsertStopSearch,
+    els.googleInsertStopCity,
+    els.googleInsertStopCounty,
+]) {
+    filter?.addEventListener(
+        filter === els.googleInsertStopSearch ? "input" : "change",
+        () => {
+            renderGoogleInsertionChoices();
+            // Refresh the signed-in button if filtering removes the selected stop.
+            if (typeof Event === "function") {
+                els.googleInsertStopChoice?.dispatchEvent?.(new Event("change"));
+            }
+        },
+    );
+}
+
+for (const filter of [
+    els.addressSearch,
+    els.addressSourceFilter,
+    els.addressTownFilter,
+    els.addressCountyFilter,
+    els.addressPinFilter,
+]) {
+    filter?.addEventListener(
+        filter === els.addressSearch ? "input" : "change",
+        renderJobsList,
+    );
+}
+
+// Bulk map-pin lookup. Independent of the address list's route checkboxes.
+const BULK_PIN_LIMIT = 100;
+function bulkPinElement(id) { return document.getElementById(id); }
+
+function needsBulkPin(stop) {
+    // Even a malformed manual pin must be reviewed by the operator.
+    return Boolean(stop?.id && stop.address && stop.pinStatus !== "manual" &&
+        !globalThis.FMRAddressFilters.hasMapPin(stop));
+}
+
+function renderBulkPinControls(state) {
+    const active = pendingBulkPins === state;
+    const count = active ? state.selected.size : 0;
+    bulkPinElement("bulkPinCount").textContent = count + " selected (up to " + BULK_PIN_LIMIT + " per batch)";
+    for (const id of ["bulkPinSelectAll", "bulkPinClear", "bulkPinFind"]) {
+        bulkPinElement(id).disabled = !active || state.running || state.finished ||
+            (id === "bulkPinFind" && !count) || (id === "bulkPinSelectAll" && !state.candidates.length);
+    }
+    bulkPinElement("bulkPinCancel").disabled = active && state.saving;
+    bulkPinElement("bulkPinCancel").textContent = active && state.finished ? "Close" : "Cancel";
+    for (const input of bulkPinElement("bulkPinList").querySelectorAll("input")) {
+        input.checked = active && state.selected.has(input.value);
+        input.disabled = !active || state.running || state.finished;
+    }
+}
+
+function openBulkPinLookup(retryId = null) {
+    if (pendingBulkPins || (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion)) return;
+    const reason = routeProjectionBusyReason();
+    if (reason) { bulkPinElement("bulkPinStatus").textContent = reason; return; }
+    const retry = typeof retryId === "string";
+    const candidates = getFilteredAddressRows().filter(row => retry
+        ? row.stop.id === retryId && row.needsPinReview
+        : !row.needsPinReview).map(row => row.stop).filter(needsBulkPin)
+        .map(stop => ({...stop}));
+    const state = {candidates, retry, selected:new Set(retry ? candidates.map(stop => stop.id) : []),
+        running:false, saving:false, finished:false};
+    pendingBulkPins = state;
+    const list = bulkPinElement("bulkPinList");
+    list.textContent = "";
+    for (const stop of candidates) {
+        const label = document.createElement("label");
+        label.style.cssText = "display:flex;align-items:flex-start;gap:8px;overflow-wrap:anywhere;";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.value = stop.id;
+        input.style.cssText = "width:auto;flex:none;";
+        input.addEventListener("change", () => {
+            if (pendingBulkPins !== state || state.running || state.finished) return;
+            if (input.checked && state.selected.size < BULK_PIN_LIMIT) state.selected.add(stop.id);
+            else state.selected.delete(stop.id);
+            renderBulkPinControls(state);
+        });
+        const address = document.createElement("span");
+        address.textContent = stop.address;
+        label.appendChild(input);
+        label.appendChild(address);
+        list.appendChild(label);
+    }
+    bulkPinElement("bulkPinProgress").textContent = candidates.length
+        ? (retry ? "Explicit retry of this review address." : candidates.length + " unattempted addresses in the current filters.")
+        : "No unattempted missing pins in the current filters. Use Needs review to edit or retry previously attempted addresses.";
+    renderBulkPinControls(state);
+    bulkPinElement("bulkPinDialog").showModal();
+}
+
+function closeBulkPinLookup() {
+    if (pendingBulkPins?.saving) return;
+    pendingBulkPins = null;
+    if (bulkPinElement("bulkPinDialog").open) bulkPinElement("bulkPinDialog").close();
+}
+
+async function findBulkMissingPins() {
+    const state = pendingBulkPins;
+    if (!state || state.running || state.finished || !state.selected.size ||
+        state.selected.size > BULK_PIN_LIMIT) return;
+    const reason = routeProjectionBusyReason();
+    if (reason) { bulkPinElement("bulkPinProgress").textContent = reason; return; }
+    const key = readGeoapifyKey(localStorage);
+    if (!key) { bulkPinElement("bulkPinProgress").textContent = "Save the Geoapify key in Settings first."; return; }
+    if (globalThis.navigator?.onLine === false) {
+        bulkPinElement("bulkPinProgress").textContent = "Connect to the internet for address lookup."; return;
+    }
+    const selected = state.candidates.filter(stop => state.selected.has(stop.id));
+    const matches = new Map(), reviewed = new Map();
+    let attempted = 0, review = 0, skipped = 0, saved = 0, unavailable = false, saveFailed = false, historyFailed = false;
+    state.running = true;
+    renderBulkPinControls(state);
+    const currentMatches = (current, original) => needsBulkPin(current) &&
+        JSON.stringify(current) === JSON.stringify(original);
+    try {
+        for (const stop of selected) {
+            if (pendingBulkPins !== state) return;
+            if (!currentMatches(jobs.find(job => job.id === stop.id), stop) ||
+                (!state.retry && globalThis.FMRAddressFilters.readPinReviewHistory(localStorage, jobs).has(stop.id))) {
+                skipped++; continue;
+            }
+            attempted++;
+            bulkPinElement("bulkPinProgress").textContent = "Finding " + attempted + " of " + selected.length + ": " + stop.address;
+            try {
+                const found = await findAddressWithGeoapify(stop.address, key, {
+                    storage:localStorage, requirePropertyMatch:true,
+                });
+                if (pendingBulkPins !== state) return;
+                matches.set(stop.id, {original:stop, found});
+            } catch (error) {
+                if (pendingBulkPins !== state) return;
+                if (error?.code === "PIN_REVIEW") { reviewed.set(stop.id, stop); continue; }
+                unavailable = true;
+                break;
+            }
+        }
+        if (pendingBulkPins !== state) return;
+        const before = jobs;
+        if (JSON.stringify(readStops(localStorage).stops) !== JSON.stringify(before)) {
+            throw Error("Saved addresses changed. Reopen the lookup.");
+        }
+        const next = before.map(job => {
+            const match = matches.get(job.id);
+            if (!match || !currentMatches(job, match.original)) return job;
+            return normalizeStop({...job,latitude:match.found.latitude,longitude:match.found.longitude,pinStatus:"geocoded"});
+        });
+        const changed = next.filter((job,i) => job !== before[i]).length;
+        skipped += matches.size - changed;
+        if (changed) {
+            state.saving = true;
+            renderBulkPinControls(state);
+            bulkPinElement("bulkPinProgress").textContent = "Saving " + changed + " matched pins…";
+            await saveSharedStopList(next, before, {resumeAfter:false});
+            saved = changed;
+        }
+        // Store only completed uncertain matches for unchanged eligible rows.
+        // An outage, cancellation or stale response is not a review result.
+        const unchangedReviews = [...reviewed.values()].filter(stop =>
+            currentMatches(jobs.find(job => job.id === stop.id), stop));
+        skipped += reviewed.size - unchangedReviews.length;
+        const filters = globalThis.FMRAddressFilters;
+        if (unchangedReviews.length || saved) {
+            if (filters.savePinReviewHistory(localStorage, jobs, unchangedReviews))
+                review = unchangedReviews.length;
+            else historyFailed = true;
+        }
+    } catch {
+        saveFailed = true;
+    } finally {
+        if (pendingBulkPins === state) {
+            state.running = false;
+            state.saving = false;
+            state.finished = true;
+            const remaining = selected.length - saved;
+            const summary = (saveFailed ? "Pin save was not confirmed." :
+                saved + " pins saved. " + remaining + " not updated in this batch.") +
+                (review ? " " + review + " need manual review (remembered on this device)." : "") +
+                (historyFailed ? " Review history could not be saved; those addresses may be retried." : "") +
+                (skipped ? " " + skipped + " changed or were skipped." : "") +
+                (unavailable ? " Lookup service unavailable; remaining requests stopped." : "") +
+                (saveFailed ? " Save needs review. Check shared sync before retrying." : "") +
+                (saved && sharedAddressController ? " Shared synchronization uses the existing sync queue." : "");
+            bulkPinElement("bulkPinProgress").textContent = summary;
+            bulkPinElement("bulkPinStatus").textContent = summary;
+            renderBulkPinControls(state);
+            renderJobsList();
+            refreshAddressSuggestions();
+            renderRouteList();
+            if ((saved || saveFailed) && sharedAddressController) {
+                void sharedAddressController.resume().catch(() => {
+                    if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+                });
+            }
+        }
+    }
+}
+
+bulkPinElement("bulkPinOpen")?.addEventListener("click", () => openBulkPinLookup());
+bulkPinElement("bulkPinSelectAll")?.addEventListener("click", () => {
+    const state = pendingBulkPins;
+    if (!state || state.running || state.finished) return;
+    state.selected = new Set(state.candidates.slice(0, BULK_PIN_LIMIT).map(stop => stop.id));
+    renderBulkPinControls(state);
+});
+bulkPinElement("bulkPinClear")?.addEventListener("click", () => {
+    const state = pendingBulkPins;
+    if (!state || state.running || state.finished) return;
+    state.selected.clear();
+    renderBulkPinControls(state);
+});
+bulkPinElement("bulkPinFind")?.addEventListener("click", () => void findBulkMissingPins());
+bulkPinElement("bulkPinCancel")?.addEventListener("click", closeBulkPinLookup);
+bulkPinElement("bulkPinDialog")?.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeBulkPinLookup();
+});
+
+// ============================================================================
+// SECTION 9 — Address Suggestions (Saved-only, Offline)
+// ============================================================================
+function refreshAddressSuggestions() {
+    const dl = els.addressSuggestions;
+    if (!dl) return;
+
+    const suggestions = savedAddressSuggestions(
+        jobs,
+        els.address?.value || "",
+    );
+    dl.replaceChildren();
+    for (const address of suggestions) {
+        const opt = document.createElement("option");
+        opt.value = address;
+        dl.appendChild(opt);
+    }
+}
+
+// ============================================================================
+// SECTION 11 — Job CRUD (Add/Edit)
+// ============================================================================
+function resetForm() {
+    editingJobId = null;
+    routeEditReturnStopId = null;
+    formPinStatus = "unverified";
+    if (els.jobForm) els.jobForm.reset();
+    if (els.locationPreview) {
+        els.locationPreview.hidden = true;
+        els.locationPreview.removeAttribute("href");
+    }
+    if (els.locationStatus) {
+        els.locationStatus.textContent =
+            "Find the location, then click the exact property on the map.";
+    }
+    if (els.locationMap) els.locationMap.hidden = true;
+    if (els.address) els.address.focus();
+    refreshAddressSuggestions();
+}
+
+function startEditJob(jobId, returnToRoute = false) {
+    const job = jobs.find((j) => j.id === jobId);
+    if (!job) return;
+
+    editingJobId = jobId;
+    routeEditReturnStopId = returnToRoute ? jobId : null;
+
+    if (els.address) els.address.value = job.address || "";
+    if (els.label) els.label.value = job.label || "";
+    if (els.latitude)
+        els.latitude.value = job.latitude != null ? String(job.latitude) : "";
+    if (els.longitude)
+        els.longitude.value =
+            job.longitude != null ? String(job.longitude) : "";
+    if (els.notes) els.notes.value = job.notes || "";
+    formPinStatus = job.pinStatus || "unverified";
+
+    if (job.latitude != null && job.longitude != null) {
+        showLocationMap(job.latitude, job.longitude);
+    } else if (els.locationMap) {
+        els.locationMap.hidden = true;
+    }
+
+    if (els.address) els.address.focus();
+    refreshAddressSuggestions();
+}
+
+// The route dialog temporarily hosts the existing address editor; it does not
+// own another address form, address writer, or route writer.
+let manualRouteAddressHome = null;
+
+function restoreManualRouteAddressForm() {
+    if (manualRouteAddressHome && els.jobForm) {
+        manualRouteAddressHome.appendChild(els.jobForm);
+        manualRouteAddressHome = null;
+    }
+}
+
+function openManualRouteAddress() {
+    const dialog = els.manualRouteAddressDialog;
+    const form = els.jobForm;
+    if (!dialog || !form || !els.manualRouteAddressFormHost || dialog.open) return;
+    if (activeRouteSlot !== "google" ||
+        !readRouteHistory(localStorage, savedJobIds()).google?.routeIds?.length) {
+        alert("Select an existing Google Route before adding a new stop.");
+        return;
+    }
+    const busy = routeProjectionBusyReason();
+    if (busy || pendingAddressDeletion || els.findLocation?.disabled) {
+        alert(busy || "Finish the current address operation first.");
+        return;
+    }
+    if (editingJobId || [els.address, els.label, els.latitude, els.longitude, els.notes]
+        .some(field => String(field?.value || "").trim())) {
+        alert("An address draft is open. Finish it in Addresses before entering a new route address.");
+        return;
+    }
+    const formHome = form.parentElement;
+    if (!formHome || typeof dialog.showModal !== "function") {
+        alert("The address dialog is unavailable. Use Addresses → Add / Edit instead.");
+        return;
+    }
+    dialog.showModal();
+    manualRouteAddressHome = formHome;
+    els.manualRouteAddressFormHost.appendChild(form);
+    if (els.manualRouteInsertionStatus) els.manualRouteInsertionStatus.textContent = "";
+    els.address?.focus();
+}
+
+function cancelManualRouteAddress() {
+    if (!els.manualRouteAddressDialog?.open) return;
+    if (sharedAddressSaveBusy || els.findLocation?.disabled) {
+        alert("Finish the current address save or location lookup first.");
+        return;
+    }
+    resetForm();
+    restoreManualRouteAddressForm();
+    els.manualRouteAddressDialog.close();
+    els.manualRouteNewAddress?.focus();
+}
+
+function finishManualRouteAddress(stopId) {
+    restoreManualRouteAddressForm();
+    els.manualRouteAddressDialog.close();
+    const status = els.manualRouteInsertionStatus;
+    const select = els.googleInsertStopChoice;
+    // Select only the exact newly saved ID through the existing eligibility
+    // renderer. A stale or remapped ID never becomes an inferred route target.
+    if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = "";
+    if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
+    if (els.googleInsertStopCounty) els.googleInsertStopCounty.value = "All";
+    if (select) select.value = "";
+    renderGoogleInsertionChoices();
+    if (!select || select.disabled || !Array.from(select.options).some(option => option.value === stopId)) {
+        if (status) status.textContent = "Address saved. It is not available for insertion into the current route. Review the saved address and route.";
+        els.manualRouteNewAddress?.focus();
+        return;
+    }
+    select.value = stopId;
+    renderGoogleInsertionChoices();
+    select.dispatchEvent(new Event("change"));
+    if (status) status.textContent = select.value === stopId
+        ? "Address saved and selected. Tap Find Best Position to review its placement. Nothing has been added to the route yet."
+        : "Address saved. Select an eligible address to continue.";
+    select.focus();
+}
+
+els.manualRouteNewAddress?.addEventListener("click", openManualRouteAddress);
+els.manualRouteAddressCancel?.addEventListener("click", cancelManualRouteAddress);
+els.manualRouteAddressDialog?.addEventListener("cancel", event => {
+    event.preventDefault();
+    cancelManualRouteAddress();
+});
+els.manualRouteAddressDialog?.addEventListener("close", restoreManualRouteAddressForm);
+
+function updateLocationPreview(latitude, longitude) {
+    if (!els.locationPreview) return;
+    els.locationPreview.href = mapUrl(latitude, longitude);
+    els.locationPreview.hidden = false;
+}
+
+function setHomeManualPin(latitude, longitude) {
+    homeLocationMarker.setLatLng([latitude, longitude]);
+    homeDraftLatitude = Number(latitude);
+    homeDraftLongitude = Number(longitude);
+    homeDraftPinStatus = "manual";
+    if (els.homeLocationStatus) {
+        els.homeLocationStatus.textContent =
+            "Manual home pin ready. Save Home Address to remember it.";
+    }
+}
+
+function addFreeMapLayers(map) {
+    const aerial = globalThis.L.tileLayer(
+        "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}",
+        {
+            maxNativeZoom: 16,
+            maxZoom: 19,
+            attribution: "USDA, USGS The National Map",
+        },
+    );
+    const roads = globalThis.L.tileLayer(
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        {
+            // OSM requires a referrer; disclose only our HTTPS origin.
+            referrerPolicy: "strict-origin",
+            maxZoom: 19,
+            attribution:
+                '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+        },
+    );
+
+    aerial.addTo(map);
+    globalThis.L.control
+        .layers(
+            {
+                Aerial: aerial,
+                Roads: roads,
+            },
+            null,
+            { collapsed: false },
+        )
+        .addTo(map);
+}
+
+function showHomeLocationMap(latitude, longitude) {
+    if (!els.homeLocationMap || !globalThis.L) return;
+
+    els.homeLocationMap.hidden = false;
+
+    if (!homeLocationMap) {
+        homeLocationMap = globalThis.L.map(els.homeLocationMap).setView(
+            [latitude, longitude],
+            19,
+        );
+        addFreeMapLayers(homeLocationMap);
+
+        homeLocationMarker = globalThis.L.marker([latitude, longitude], {
+            draggable: true,
+            autoPan: true,
+            title: "Drag to correct the home location",
+            icon: globalThis.L.divIcon({
+                className: "manualPinIcon",
+                iconSize: [24, 24],
+                iconAnchor: [12, 12],
+            }),
+        }).addTo(homeLocationMap);
+
+        homeLocationMarker.on("dragend", () => {
+            const corrected = homeLocationMarker.getLatLng();
+            setHomeManualPin(corrected.lat, corrected.lng);
+        });
+
+        homeLocationMap.on("click", (event) => {
+            setHomeManualPin(event.latlng.lat, event.latlng.lng);
+        });
+    } else {
+        homeLocationMap.setView([latitude, longitude], 19);
+        homeLocationMarker.setLatLng([latitude, longitude]);
+    }
+
+    setTimeout(() => homeLocationMap.invalidateSize(), 0);
+}
+
+async function findHomeFormLocation() {
+    const address = normalizeAddress(els.homeAddress?.value);
+    if (!address) {
+        alert("Enter the home address first.");
+        return;
+    }
+
+    els.findHomeLocation.disabled = true;
+    if (els.homeLocationStatus) {
+        els.homeLocationStatus.textContent = "Finding home…";
+    }
+
+    try {
+        const result = await findAddress(address, {
+            storage: localStorage,
+        });
+        homeDraftLatitude = result.latitude;
+        homeDraftLongitude = result.longitude;
+        homeDraftPinStatus = "geocoded";
+        showHomeLocationMap(result.latitude, result.longitude);
+        if (els.homeLocationStatus) {
+            els.homeLocationStatus.textContent =
+                "Home found. Click the exact property to move the pin.";
+        }
+    } catch (error) {
+        if (els.homeLocationStatus) {
+            els.homeLocationStatus.textContent =
+                error?.message || "The home location could not be found.";
+        }
+    } finally {
+        els.findHomeLocation.disabled = false;
+    }
+}
+
+function setManualPin(latitude, longitude) {
+    locationMarker.setLatLng([latitude, longitude]);
+    els.latitude.value = Number(latitude).toFixed(7);
+    els.longitude.value = Number(longitude).toFixed(7);
+    formPinStatus = "manual";
+    updateLocationPreview(latitude, longitude);
+    if (els.locationStatus) {
+        els.locationStatus.textContent =
+            "Manual pin ready. Save Address to remember it.";
+    }
+}
+
+function showLocationMap(latitude, longitude) {
+    if (!els.locationMap || !globalThis.L) return;
+
+    els.locationMap.hidden = false;
+
+    if (!locationMap) {
+        locationMap = globalThis.L.map(els.locationMap).setView(
+            [latitude, longitude],
+            19,
+        );
+        addFreeMapLayers(locationMap);
+
+        locationMarker = globalThis.L.marker([latitude, longitude], {
+            draggable: true,
+            autoPan: true,
+            title: "Drag to correct this location",
+            icon: globalThis.L.divIcon({
+                className: "manualPinIcon",
+                iconSize: [24, 24],
+                iconAnchor: [12, 12],
+            }),
+        }).addTo(locationMap);
+
+        locationMarker.on("dragend", () => {
+            const corrected = locationMarker.getLatLng();
+            setManualPin(corrected.lat, corrected.lng);
+        });
+
+        locationMap.on("click", (event) => {
+            setManualPin(event.latlng.lat, event.latlng.lng);
+        });
+    } else {
+        locationMap.setView([latitude, longitude], 19);
+        locationMarker.setLatLng([latitude, longitude]);
+    }
+
+    setTimeout(() => locationMap.invalidateSize(), 0);
+}
+
+async function findFormLocation() {
+    const address = normalizeAddress(els.address?.value);
+    if (!address) {
+        alert("Enter an address first.");
+        return;
+    }
+
+    const currentLatitude = toNumberOrNull(els.latitude?.value);
+    const currentLongitude = toNumberOrNull(els.longitude?.value);
+    const hasValidManualCoordinates = isValidCoordinatePair(
+        currentLatitude,
+        currentLongitude,
+    );
+    if (
+        formPinStatus === "manual" &&
+        hasValidManualCoordinates
+    ) {
+        showLocationMap(currentLatitude, currentLongitude);
+        updateLocationPreview(currentLatitude, currentLongitude);
+        if (els.locationStatus) {
+            els.locationStatus.textContent =
+                "Manual pin protected. Move the pin on the map to change it, or change the address for a new lookup.";
+        }
+        return;
+    }
+
+    els.findLocation.disabled = true;
+    if (els.locationStatus) {
+        els.locationStatus.textContent = "Finding the location…";
+    }
+
+    try {
+        const result = await findAddress(address, {
+            storage: localStorage,
+        });
+
+        if (normalizeAddress(els.address?.value) !== address) {
+            if (els.locationStatus) {
+                els.locationStatus.textContent =
+                    "Address changed during lookup. Find the new location when ready.";
+            }
+            return;
+        }
+
+        const latestLatitude = toNumberOrNull(els.latitude?.value);
+        const latestLongitude = toNumberOrNull(els.longitude?.value);
+        if (
+            formPinStatus === "manual" &&
+            isValidCoordinatePair(latestLatitude, latestLongitude)
+        ) {
+            showLocationMap(latestLatitude, latestLongitude);
+            updateLocationPreview(latestLatitude, latestLongitude);
+            if (els.locationStatus) {
+                els.locationStatus.textContent =
+                    "Manual pin kept. The automatic lookup was not applied.";
+            }
+            return;
+        }
+
+        els.latitude.value = String(result.latitude);
+        els.longitude.value = String(result.longitude);
+        formPinStatus = "geocoded";
+        showLocationMap(result.latitude, result.longitude);
+
+        updateLocationPreview(result.latitude, result.longitude);
+        if (els.locationStatus) {
+            els.locationStatus.textContent = result.cached
+                ? "Saved lookup found. Click the exact property to move the pin."
+                : "Location found. Click the exact property to move the pin.";
+        }
+    } catch (error) {
+        if (els.locationPreview) {
+            els.locationPreview.hidden = true;
+            els.locationPreview.removeAttribute("href");
+        }
+        if (els.locationStatus) {
+            els.locationStatus.textContent =
+                error?.message || "The location could not be found.";
+        }
+    } finally {
+        els.findLocation.disabled = false;
+    }
+}
+
+// ============================================================================
+// SECTION 12 — Optimize Route + Export
+// ============================================================================
+async function prepareMissingRouteCoordinates(
+    selected,
+    apiKey,
+    selectedRouteIds = routeIds,
+) {
+    const missingCoords = selected.filter(
+        (job) => job.latitude == null || job.longitude == null,
+    );
+
+    for (let index = 0; index < missingCoords.length; index++) {
+        const job = missingCoords[index];
+        if (els.routeStatus) {
+            els.routeStatus.textContent =
+                `Finding location ${index + 1} of ${missingCoords.length}: ${job.address}`;
+        }
+
+        const found = await findAddressWithGeoapify(job.address, apiKey, {
+            storage: localStorage,
+        });
+        const before = jobs;
+        // A lookup in flight cannot overwrite a changed address or manual pin.
+        const current = before.find(savedJob => savedJob.id === job.id);
+        if (!current || current.addressKey !== job.addressKey ||
+            current.pinStatus === "manual" || current.latitude != null || current.longitude != null) continue;
+        const next = before.map(savedJob =>
+            savedJob.id === job.id
+                ? normalizeStop({
+                      ...savedJob,
+                      latitude: found.latitude,
+                      longitude: found.longitude,
+                      pinStatus: "geocoded",
+                  })
+                : savedJob,
+        );
+        await saveSharedStopList(next, before);
+    }
+    return selectedRouteIds
+        .map((id) => jobs.find((job) => job.id === id))
+        .filter(Boolean);
+}
+
+function writeOptimizationFeedback(message, slot = activeRouteSlot) {
+    const targetSlot = slot === "basic" ? "basic" : "google";
+    const value = String(message || "");
+    optimizerFeedbackByRoute[targetSlot] = value;
+    if (targetSlot !== activeRouteSlot) return;
+    if (els.routeOptimizeFeedback) {
+        els.routeOptimizeFeedback.textContent = value;
+    }
+    if (els.routeStatus) {
+        els.routeStatus.textContent = value;
+    }
+}
+
+async function optimizeSelectedRoute() {
+    writeOptimizationFeedback("Preparing Basic Route…");
+    const basicRouteIds = routeHistory.basic?.routeIds.slice() || [];
+    if (basicRouteIds.length < 2) {
+        writeOptimizationFeedback("Select at least 2 addresses to optimize.");
+        alert("Select at least 2 addresses to optimize.");
+        return;
+    }
+
+    let selected = basicRouteIds
+        .map((id) => jobs.find((j) => j.id === id))
+        .filter(Boolean);
+
+    if (home?.latitude == null || home?.longitude == null) {
+        writeOptimizationFeedback("Verify the Home location before optimizing the route.");
+        alert("Verify the Home location before optimizing the route.");
+        showPage("home");
+        return;
+    }
+
+    const missingCoords = selected.filter(
+        (j) => j.latitude == null || j.longitude == null,
+    );
+
+    if (missingCoords.length > 0) {
+        writeOptimizationFeedback("Finding missing stop locations for Basic Route…");
+        const apiKey = readGeoapifyKey(localStorage);
+        if (!apiKey) {
+            writeOptimizationFeedback("Save the Geoapify key in Settings first.");
+            alert("Save the Geoapify key in Settings first.");
+            showPage("settings");
+            return;
+        }
+
+        els.optimizeRoute.disabled = true;
+        try {
+            selected = await prepareMissingRouteCoordinates(
+                selected,
+                apiKey,
+                basicRouteIds,
+            );
+        } catch (error) {
+            renderAll();
+            writeOptimizationFeedback(
+                error?.message || "A location could not be prepared.",
+            );
+            return;
+        } finally {
+            els.optimizeRoute.disabled = false;
+        }
+    }
+
+    writeOptimizationFeedback("Optimizing Basic Route…");
+    const ordered = optimizeRoundTripOrder(home, selected);
+    const optimizedBasicRouteIds = ordered.map((j) => j.id);
+    persistRouteSlot(
+        "basic",
+        optimizedBasicRouteIds,
+        "basic_optimized",
+        {publish:true},
+    );
+    activeRouteSlot = "basic";
+    routeIds = routeHistory.basic?.routeIds.slice() || [];
+    renderRouteList();
+    renderJobsList();
+    renderRouteChoice();
+    const sections = buildGoogleMapsRouteSections(home, ordered, 9, home, tollOptions());
+    const mapsReady =
+        sections.length > 1
+            ? ` ${sections.length} numbered Google Maps sections are ready below.`
+            : "";
+    writeOptimizationFeedback(
+        `Basic Route optimized with ${selected.length} address${selected.length === 1 ? "" : "es"} and selected. Google Route was kept.${mapsReady}`,
+    );
+}
+
+function exportToGoogleMaps() {
+    if (navigationRoutePaused()) {
+        alert("Route is paused. Resume Route before opening Google Maps. FRN cannot pause external Google Maps navigation itself.");
+        return;
+    }
+    if (!home) {
+        alert("Save your Home Address first.");
+        return;
+    }
+
+    if (routeIds.length === 0) {
+        alert("No addresses selected for route.");
+        return;
+    }
+
+    const selected = selectedRouteJobs();
+    const origin = currentReplanMapOrigin();
+    const sections = buildGoogleMapsRouteSections(home, selected, 9, origin, tollOptions());
+
+    if (sections.length > 1) {
+        renderGoogleMapsActions();
+        alert("Open the numbered Google Maps sections in order.");
+        return;
+    }
+
+    const url = buildGoogleMapsDirectionsUrl(home, selected, origin, tollOptions());
+    if (!url) {
+        alert(
+            "Every route item needs a readable address or a valid corrected pin.",
+        );
+        return;
+    }
+
+    window.open(url, "_blank");
+}
+
+function completeCurrentStopAndNavigate() {
+    if (navigationRoutePaused()) {
+        alert("Route is paused. Resume Route before using Done & Navigate Next. Mark Map Complete remains available for deliberate completion-only actions.");
+        return;
+    }
+    if (!home) {
+        alert("Save your Home Address first.");
+        return;
+    }
+
+    if (routeIds.length === 0) {
+        alert("No current stop remains in this route.");
+        return;
+    }
+
+    const currentStopId = routeIds[0];
+    const currentStop = jobs.find((job) => job.id === currentStopId);
+    if (!currentStop) {
+        alert("The current route stop could not be found.");
+        return;
+    }
+
+    const nextRouteIds = routeIds.slice(1);
+    const nextStop = nextRouteIds
+        .map((id) => jobs.find((job) => job.id === id))
+        .find(Boolean);
+    const destination = nextStop || home;
+    const url = buildGoogleMapsNavigationUrl(destination, tollOptions());
+
+    if (!url) {
+        alert("The next destination needs a readable address or corrected pin.");
+        return;
+    }
+
+    routeHistory = completeActivePlanStop(
+        routeHistory,
+        currentStopId,
+        savedJobIds(),
+    );
+    routeHistory = writeRouteHistory(
+        localStorage,
+        routeHistory,
+        savedJobIds(),
+        {ownerAction:"complete-stop"},
+    );
+    try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"complete-stop"}); } catch { /* keep committed local work */ }
+    routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+    renderRouteList();
+    renderJobsList();
+
+    if (els.routeStatus) {
+        els.routeStatus.textContent = nextStop
+            ? `Completed ${currentStop.address}. Navigating to ${nextStop.address}. ${nextRouteIds.length} stop${nextRouteIds.length === 1 ? "" : "s"} remain.`
+            : `Completed ${currentStop.address}. Route complete — navigating Home.`;
+    }
+
+    window.open(url, "_blank");
+}
+
+function startCurrentStopNavigation() {
+    if (navigationRoutePaused()) {
+        alert("Route is paused. Resume Route before starting navigation. FRN cannot pause external Google Maps navigation itself.");
+        return;
+    }
+    if (!home) {
+        alert("Save your Home Address first.");
+        return;
+    }
+
+    if (routeIds.length === 0) {
+        alert("No current stop remains in this route.");
+        return;
+    }
+
+    const currentStop = jobs.find((job) => job.id === routeIds[0]);
+    if (!currentStop) {
+        alert("The current route stop could not be found.");
+        return;
+    }
+
+    const url = buildGoogleMapsNavigationUrl(currentStop, tollOptions());
+    if (!url) {
+        alert(
+            "The first destination needs a readable address or corrected pin.",
+        );
+        return;
+    }
+
+    if (els.routeStatus) {
+        els.routeStatus.textContent =
+            `Navigating to ${currentStop.address}. ` +
+            "This stop remains first until you tap Done & Navigate Next.";
+    }
+
+    window.open(url, "_blank");
+}
+
+// ============================================================================
+// SECTION 13 — Event Wiring
+// ============================================================================
+function tollOptions() {
+    const avoidTolls = globalThis.FMRSettings?.readAvoidTolls?.(localStorage);
+    return avoidTolls === undefined ? {} : { avoidTolls };
+}
+
+globalThis.FMRSettings?.bindAvoidTollsControl?.({
+    document, storage: localStorage,
+    onChange: avoidTolls => {
+        if (routeIds.length) renderRouteList();
+        else renderGoogleMapsActions();
+        writeOptimizationFeedback("Avoid tolls " + (avoidTolls ? "ON" : "OFF") +
+            " saved. Optimize Route (Google) again to apply the choice to your route.");
+    },
+});
+// The authorized startup composition owns installation of this controller.
+// The form callbacks use the existing storage owners; receipt mapping never
+// rewrites the local route or gig IDs. No controller means existing behavior.
+let sharedAddressController = null;
+let sharedCorrectionQueue = null;
+let sharedAddressSaveBusy = false;
+let sharedProjectionBlock = null;
+function routeProjectionBusyReason() {
+    if (sharedAddressSaveBusy) return "An address or Home save is finishing.";
+    if (typeof pendingBulkPins !== "undefined" && pendingBulkPins?.running) return "A missing-pin lookup is finishing.";
+    if (editingJobId) return "An address edit is open. Save or cancel that edit.";
+    if (routeOrderSendPromise) return "The route order is being sent to the workbook.";
+    if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
+    if (googleInsertionBusy) return "Google route insertion is in progress.";
+    if (pendingAssumedRouteLocation) return "Confirm or cancel Set My Location.";
+    if (pendingRemainingReplan) return "Apply or cancel the remaining-route preview.";
+    return null;
+}
+function routeProjectionBusy() { return Boolean(routeProjectionBusyReason()); }
+function homeDraftChanged() {
+    return Boolean(els.homeAddress &&
+        (els.homeAddress.value !== (home?.address || "") ||
+        homeDraftLatitude !== (home?.latitude ?? null) ||
+        homeDraftLongitude !== (home?.longitude ?? null) ||
+        homeDraftPinStatus !== (home?.pinStatus || "unverified")));
+}
+function currentProtectedRouteIds(history, activeIds=routeIds) {
+    const protectedIds = new Set(activeIds);
+    for (const snapshot of [history.google, history.basic, history.pending]) {
+        for (const id of snapshot?.routeIds || []) protectedIds.add(id);
+    }
+    for (const item of [...(history.activePlan?.workItems || []),
+        ...(history.activePlan?.standaloneStops || [])]) protectedIds.add(item.stopId);
+    for (const day of history.activePlan?.days || []) {
+        for (const id of [...(day.google?.routeIds || []), ...(day.basic?.routeIds || [])])
+            protectedIds.add(id);
+    }
+    return protectedIds;
+}
+function incomingDeletionGigEntries(ids) {
+    const gigs=readGigs(localStorage);
+    return ids.map(stopId=>({stopId,gigs:gigs.filter(gig=>gig.stopId===stopId)}));
+}
+function verifyIncomingDeletionGigs(ids) {
+    const work=globalThis.FMRManualGigs;
+    if(!work||typeof work.verifyIncomingAddressDeletionGigs!=="function"||
+        typeof work.removeReviewedAddressGigs!=="function")
+        throw Error("Manual gig records are not ready for shared deletion sync.");
+    const entries=incomingDeletionGigEntries(ids);
+    work.verifyIncomingAddressDeletionGigs(entries);
+    return entries;
+}
+function applyIncomingDeletionReferences(stops) {
+    const ids=stops.map(stop=>stop.id),removed=new Set(ids);
+    const entries=verifyIncomingDeletionGigs(ids);
+    const before=readRouteHistory(localStorage);
+    const protectedIds=currentProtectedRouteIds(before);
+    if(ids.some(id=>protectedIds.has(id))){
+        const next=globalThis.FMRRouteWorkClear.removeSelectedStops(before,ids);
+        if(JSON.stringify(next)!==JSON.stringify(before))routeHistory=writeRouteHistory(localStorage,next);
+        else routeHistory=before;
+        routeIds=routeIds.filter(id=>!removed.has(id));
+        const remaining=currentProtectedRouteIds(readRouteHistory(localStorage));
+        if(ids.some(id=>remaining.has(id)))
+            throw Error("Shared deletion route references could not be removed.");
+    }
+    if(entries.some(entry=>entry.gigs.length)){
+        const expected=entries.reduce((sum,entry)=>sum+entry.gigs.length,0);
+        if(globalThis.FMRManualGigs.removeReviewedAddressGigs(entries)!==expected)
+            throw Error("Shared deletion gig removal could not be verified.");
+    }
+    return !readGigs(localStorage).some(gig=>removed.has(gig.stopId));
+}
+function clearEntireLocalRoutePlan(publish=false) {
+    if (routeProjectionBusy()) throw Error("Finish the current edit or route operation first.");
+    const shared=publish===true&&Boolean(globalThis.FMRLocalWorkWriterGate);
+    if(shared&&!globalThis.FMRActiveRouteOwnerEvents)throw Error("Shared route synchronization is not ready.");
+    const before=readRouteHistory(localStorage,savedJobIds());
+    const count=currentProtectedRouteIds(before).size;
+    if (!count&&!shared) return false;
+    const scope=shared?"on all approved devices":"on this device";
+    if (!confirm("Clear the entire route plan "+scope+"? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route. Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
+    if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
+        throw Error("The route changed during review. Review it again before clearing.");
+    const validIds=savedJobIds();
+    const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
+    if(!shared)globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
+    const saved=writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
+    const persisted=readRouteHistory(localStorage,validIds);
+    if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
+        JSON.stringify(saved)!==JSON.stringify(persisted) ||
+        currentProtectedRouteIds(persisted,[]).size)
+        throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
+    routeHistory=persisted;
+    activeRouteSlot="google";
+    routeIds=[];
+    renderAll();
+    if (els.routeStatus) els.routeStatus.textContent=shared
+        ?"Route cleared on this device; shared retirement pending."
+        :"Entire local route plan cleared. Saved addresses and work records kept.";
+    if(shared){
+        const message="Route cleared on this device; shared retirement pending.";
+        Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify({kind:"route",action:"clear-plan"})).then(result=>{
+            if(els.routeStatus?.textContent!==message)return;
+            els.routeStatus.textContent=result?.status==="synced"||result?.status==="unchanged"
+                ?"Shared route retired. Saved addresses and work records kept."
+                :"Local route cleared; shared retirement not confirmed. Check Shared data.";
+        }).catch(()=>{if(els.routeStatus?.textContent===message)els.routeStatus.textContent="Local route cleared; shared retirement not confirmed. Check Shared data.";});
+    }
+    return true;
+}
+els.clearEntireLocalPlan?.addEventListener("click",()=>{
+    try {
+        if(clearEntireLocalRoutePlan(true) && sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
+            void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
+    } catch(e) { alert(e.message); }
+});
+
+globalThis.FMRSharedAddressControls = Object.freeze({
+    bind(controller, corrections = null) {
+        if (sharedAddressController || !controller ||
+            ["saveStop", "saveHome", "resume"].some(k => typeof controller[k] !== "function"))
+            throw Error("Shared address controller is not available.");
+        sharedAddressController = controller;
+        sharedCorrectionQueue = corrections;
+        if (els.jobList && typeof updateCleanupControls === "function") updateCleanupControls();
+    },
+    get active() { return sharedAddressController !== null; },
+    getProjectionBlock() { return sharedProjectionBlock; },
+    canAutoRefresh() { return !routeProjectionBusy() &&
+        !(typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion); },
+    clearEntireLocalPlan: clearEntireLocalRoutePlan,
+    openSyncReview() { showPage("settings"); },
+    async saveStops(next, expected) { return saveSharedStopList(next, expected); },
+    async ensureLibraryStop(stop) {
+        // A remaining-route preview is temporary route UI state. The shared
+        // address owner still decides whether this new property is independent
+        // of the protected route; do not make an unrelated Manual Job wait for
+        // Apply or Cancel before it can be saved permanently.
+        const busyReason=routeProjectionBusyReason();
+        if (!sharedAddressController || (busyReason && busyReason !== "Apply or cancel the remaining-route preview.")) throw Error("Finish the current edit and connect before adding work.");
+        const controller=sharedAddressController;
+        const deleted=await controller.wasDeleted(stop);
+        if(deleted)await controller.readdStop(stop);
+        else await controller.saveStop(stop,null);
+        const result=await (controller.resumeAddresses?.()??controller.resume());
+        if(result?.paused||result?.pending)throw Error("Address add needs shared synchronization review.");
+        const matches=jobs.filter(j=>[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>[stop.address,...(stop.addressAliases||[])].map(addressKey).includes(k)));
+        if(matches.length!==1)throw Error("Saved address could not be verified.");
+        return matches[0];
+    },
+    async savePreference(value, expected) {
+        if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
+        await sharedAddressController.savePreference(value, expected);
+        void sharedAddressController.resume().catch(() => {});
+    },
+    async refreshCorrections({quiet=false}={}) {
+        try {
+            // Serialize with existing correction writers, not an independent
+            // read that invalidates the observed digest during a save.
+            const pending = correctionWriteQueue.catch(() => {}).then(async () => {
+                if (sharedCorrectionQueue) {
+                    if (quiet) { if (sharedCorrectionQueue.count()) return false; }
+                    else {
+                        const result = await sharedCorrectionQueue.resume();
+                        if (result.pending) return false;
+                    }
+                }
+                const next = await loadPermanentAddressCorrections();
+                const changed = JSON.stringify(next) !== JSON.stringify(streetCorrectionRecord);
+                streetCorrectionRecord = next;
+                if (!quiet || changed) renderJobsList();
+                return true;
+            });
+            correctionWriteQueue = pending;
+            return await pending;
+        } catch { return false; }
+    },
+    async verifyRestore(stops, base) {
+        if (!sharedAddressController) return true;
+        return sharedAddressController.verifyRestore(stops, base);
+    },
+    local: Object.freeze({
+        readStops: () => readStops(localStorage).stops,
+        readHome: () => readHome(localStorage),
+        writeStops(next) {
+            // Shared local intents and incoming journal projection use this
+            // same owner. Clear stale derived facts before any changed
+            // route location is persisted, including a corrected address.
+            const previous = new Map(readStops(localStorage).stops.map(s => [s.id,s]));
+            const changedLocations = next.filter(s => {
+                const old = previous.get(s.id);
+                return old && ["address","latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
+            }).map(s => s.id);
+            if (changedLocations.length) {
+                routeHistory = globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage, {stopIds:changedLocations});
+            }
+            jobs = writeStops(localStorage, next);
+            return true;
+        },
+        writeHome(next) {
+            const previous=readHome(localStorage);
+            if (["address","latitude","longitude","pinStatus","placeId"].some(k=>previous?.[k]!==next?.[k])) {
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{homeChanged:true});
+            }
+            home = writeHome(localStorage, next);
+            if (JSON.stringify(readHome(localStorage))!==JSON.stringify(home))
+                throw Error("Shared Home could not be verified.");
+            // Keep the accepted draft aligned even if a later journal write
+            // fails and recovery must revisit the remaining fields.
+            renderHome();
+            renderRouteList();
+            return true;
+        },
+        readPreference() {
+            return globalThis.FMRWorkdayContext.readHomeByPreference(localStorage);
+        },
+        writePreference(value) {
+            if (typeof value!=="boolean") throw Error("Invalid Home By preference.");
+            const workday=globalThis.FMRWorkdayContext;
+            if (workday.readHomeByPreference(localStorage)!==value) {
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{preferenceChanged:true});
+            }
+            workday.writeHomeByPreference(localStorage, value);
+            workday.refreshHomeByPreference(document, localStorage);
+            renderRouteList();
+            return true;
+        },
+        canProject({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], metadataOnlyIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[], verifiedHomeChange=false, verifiedPreferenceChange=false }) {
+            // Keep navigation targets and all saved plan-day references
+            // stable; never replace a draft being edited.
+            sharedProjectionBlock=null;
+            const busyReason=routeProjectionBusyReason();
+            const storedHistory=readRouteHistory(localStorage);
+            const protectedIds=currentProtectedRouteIds(storedHistory);
+            const independentAddressDuringReplan=Boolean(
+                busyReason === "Apply or cancel the remaining-route preview." &&
+                !homeChanged && !preferenceChanged &&
+                Array.isArray(changedLocalIds) && changedLocalIds.length > 0 &&
+                changedLocalIds.every(id=>!protectedIds.has(id)),
+            );
+            if (busyReason && !independentAddressDuringReplan) {
+                sharedProjectionBlock={reason:busyReason+" Then Sync now.",addresses:[],canClearPlan:false};
+                return false;
+            }
+            const confirmed=new Set(confirmedRemovedIds);
+            if(confirmed.size){
+                try {verifyIncomingDeletionGigs(confirmedRemovedIds);}
+                catch(error){
+                    sharedProjectionBlock={reason:error?.message||"Finish the current manual gig action.",
+                        addresses:[],canClearPlan:false};
+                    return false;
+                }
+            }
+            // Verified display-only edits do not change route targets or timing.
+            // Missing classification retains the existing conservative guard.
+            const displayOnly=new Set(metadataOnlyIds);
+            const pinOnly=new Set(verifiedPinOnlyIds);
+            const correctionOnly=new Set(verifiedCorrectionIds);
+            const affected=changedLocalIds.filter(id=>protectedIds.has(id)&&!confirmed.has(id)&&!displayOnly.has(id)&&!pinOnly.has(id)&&!correctionOnly.has(id));
+            const routeBlocked=affected.length || (((homeChanged&&!verifiedHomeChange) || (preferenceChanged&&!verifiedPreferenceChange)) && protectedIds.size);
+            if (routeBlocked) {
+                const labels=new Map(readStops(localStorage).stops.map(s=>[s.id,s.address]));
+                sharedProjectionBlock={
+                    reason:affected.length?"Saved route or Day assignments reference addresses that need a shared update.":"The saved route protects a Home or workday preference update.",
+                    addresses:affected.map(id=>labels.get(id)||id),
+                    canClearPlan:true,
+                };
+                return false;
+            }
+            if (homeChanged && homeDraftChanged()) {
+                sharedProjectionBlock={reason:"Finish the Home address edit before synchronizing.",addresses:[],canClearPlan:false};
+                return false;
+            }
+            return true;
+        },
+        applyConfirmedRemovals:applyIncomingDeletionReferences,
+        canRemove(stop) {
+            if (!globalThis.FMRSharedAddressControls.local.canProject({changedLocalIds:[stop.id],homeChanged:false,preferenceChanged:false})) return false;
+            const gigs = readGigs(localStorage);
+            return !gigs.some(gig => gig.stopId === stop.id);
+        },
+        onProjection({ changedLocalIds, homeChanged, preferenceChanged, confirmedRemovedIds=[], verifiedPinOnlyIds=[], verifiedCorrectionIds=[] }) {
+            if (preferenceChanged) globalThis.FMRWorkdayContext.refreshHomeByPreference?.(document, localStorage);
+            // Also refresh in-memory state after recovery of an already
+            // committed local write; no route/history writes here.
+            if (homeChanged) {
+                const draftChanged=homeDraftChanged();
+                home = readHome(localStorage);
+                if (!draftChanged) renderHome();
+            }
+            if (changedLocalIds.length) {
+                jobs = readStops(localStorage).stops;
+                globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
+                renderJobsList();
+                refreshAddressSuggestions();
+            }
+            if(homeChanged||preferenceChanged||confirmedRemovedIds.length||verifiedPinOnlyIds.length||verifiedCorrectionIds.length){
+                renderRouteList();renderRouteChoice();renderNewRouteAvailable();
+            }
+        },
+    }),
+});
+async function saveSharedAddress(form, save) {
+    if (sharedAddressSaveBusy) return false;
+    sharedAddressSaveBusy = true;
+    const enabled = Array.from(form.elements).filter(el => !el.disabled);
+    enabled.forEach(el => { el.disabled = true; });
+    try {
+        await save();
+        const controller = sharedAddressController;
+        void controller.resume().catch(() => {
+            if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+        });
+        return true;
+    } catch (error) {
+        alert(error?.message || "Shared save needs review. Local work is kept.");
+        return false;
+    } finally {
+        enabled.forEach(el => { el.disabled = false; });
+        sharedAddressSaveBusy = false;
+    }
+}
+if (els.homeForm) {
+    els.homeForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const address = normalizeAddress(els.homeAddress?.value);
+
+        if (!address) {
+            alert("Home address is required.");
+            return;
+        }
+
+        const samePhysicalHome =
+            home && addressKey(home.address) === addressKey(address);
+
+        const nextHome = globalThis.FMRContract.normalizeHome({
+            ...(samePhysicalHome ? home : {}),
+            address,
+            latitude: homeDraftLatitude,
+            longitude: homeDraftLongitude,
+            pinStatus: homeDraftPinStatus,
+        });
+        if (sharedAddressController) {
+            const previousHome = home;
+            if (!await saveSharedAddress(els.homeForm, () => sharedAddressController.saveHome(nextHome, previousHome))) return;
+        } else {
+            home = writeHome(localStorage, nextHome);
+        }
+        renderAll();
+        if (els.homeAddressEditor && home?.address === nextHome.address && home?.latitude === nextHome.latitude && home?.longitude === nextHome.longitude && home?.latitude != null && home?.longitude != null) {
+            els.homeAddressEditor.open = false;
+        }
+    });
+}
+
+if (els.homeAddressEditor) {
+    els.homeAddressEditor.addEventListener("toggle", () => {
+        if (els.homeAddressEditor.open) homeLocationMap?.invalidateSize?.();
+    });
+}
+
+if (els.homeAddress) {
+    els.homeAddress.addEventListener("input", () => {
+        homeDraftLatitude = null;
+        homeDraftLongitude = null;
+        homeDraftPinStatus = "unverified";
+        if (els.homeLocationMap) els.homeLocationMap.hidden = true;
+        if (els.homeLocationStatus) {
+            els.homeLocationStatus.textContent =
+                "Find home, then click the exact property on the map.";
+        }
+    });
+}
+
+if (els.findHomeLocation) {
+    els.findHomeLocation.addEventListener("click", findHomeFormLocation);
+}
+
+if (els.settingsForm) {
+    els.settingsForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const savedKey = writeGeoapifyKey(
+            localStorage,
+            els.geoapifyKey?.value,
+        );
+        if (els.geoapifyKeyStatus) {
+            els.geoapifyKeyStatus.textContent = maskedKey(savedKey);
+        }
+    });
+}
+
+if (els.clearGeoapifyKey) {
+    els.clearGeoapifyKey.addEventListener("click", () => {
+        writeGeoapifyKey(localStorage, "");
+        renderSettings();
+    });
+}
+
+if (els.updateApp) {
+    els.updateApp.addEventListener("click", async () => {
+        els.updateApp.disabled = true;
+        if (els.updateAppStatus) {
+            els.updateAppStatus.textContent = "Checking for the newest app…";
+        }
+
+        try {
+            const result = await updateApp({
+                online: navigator.onLine !== false,
+                serviceWorker: navigator.serviceWorker,
+                cacheStorage: globalThis.caches,
+                location: globalThis.location,
+            });
+
+            if (!result.updated) {
+                els.updateApp.disabled = false;
+                if (els.updateAppStatus) {
+                    els.updateAppStatus.textContent =
+                        "Connect to the internet before updating the app.";
+                }
+            }
+        } catch (error) {
+            els.updateApp.disabled = false;
+            if (els.updateAppStatus) {
+                els.updateAppStatus.textContent =
+                    error?.message || "The app could not be updated.";
+            }
+        }
+    });
+}
+
+if (els.downloadBackup) {
+    els.downloadBackup.addEventListener("click", () => {
+        try {
+            let text, filename;
+            const device = document.getElementById("deviceRecoveryFile")?.checked;
+            if (device) {
+                if (!confirm("Finish pending saves and close other Free Map Router tabs before exporting this device's saved work. Continue?")) return;
+                const label = prompt("Name this device (for example Laptop, Primary phone or A16):");
+                if (label === null) return;
+                const api = globalThis.FMRDeviceRecovery;
+                if (!api) throw Error("Device recovery is unavailable. Update App and try again.");
+                text = api.create(localStorage, { deviceLabel: label });
+                filename = api.filename(api.inspect(text));
+            } else {
+                const backup = createBackup({ home, stops: jobs, routeIds, routes: routeHistory });
+                text = JSON.stringify(backup, null, 2);
+                filename = backupFilename();
+            }
+            const blob = new Blob([text], { type: "application/json" });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = filename;
+            link.click();
+            URL.revokeObjectURL(url);
+            if (els.backupStatus) els.backupStatus.textContent = device
+                ? "Device recovery file requested for download. Verify the file saved; keep it private and keep the old site until migration is verified."
+                : "Backup downloaded. Save that file in Google Drive.";
+        } catch (error) {
+            if (els.backupStatus) els.backupStatus.textContent = error?.message || "Backup could not be downloaded.";
+        }
+    });
+}
+
+if (els.restoreBackup) {
+    els.restoreBackup.addEventListener("click", () => {
+        if (document.getElementById("deviceRecoveryFile")?.checked) {
+            if (globalThis.FMRStartup) globalThis.FMRStartup.enterRecovery();
+            else if (els.backupStatus) els.backupStatus.textContent = "Restore this device recovery file only on the new hosting address. The old site remains your recovery copy.";
+            return;
+        }
+        els.backupFile?.click();
+    });
+}
+
+if (els.backupFile) {
+    els.backupFile.addEventListener("change", async () => {
+        const file = els.backupFile.files?.[0];
+        if (!file) return;
+
+        try {
+            const backup = parseBackup(await file.text());
+            if (!backup.home) {
+                throw new Error("The backup does not contain a Home address.");
+            }
+            if (
+                !confirm(
+                    "Replace the saved Home, addresses, pins, Google Route, Basic Route, and pending new route with this backup?",
+                )
+            ) {
+                return;
+            }
+
+            if (sharedAddressController) await sharedAddressController.verifyRestore(backup.stops, backup.home);
+            if (globalThis.FMRStartup) {
+                const api = globalThis.FMRRollingBackupUI;
+                if (!api) throw Error("Shared backup state is unavailable. Refresh and retry.");
+                const state = api.readState(localStorage);
+                if (state.pending) throw Error("Resolve the pending shared route clear before restoring a local file.");
+                // Local file restores must never inherit the old cloud revision.
+                localStorage.removeItem(api.KEY);
+                if (localStorage.getItem(api.KEY) !== null) throw Error("Could not invalidate the prior shared revision.");
+            }
+            if (!sharedAddressController) {
+                jobs = writeStops(localStorage, backup.stops);
+                home = writeHome(localStorage, backup.home);
+            }
+            restoreRoutes(backup.routes);
+            renderAll();
+            if (els.backupStatus) {
+                els.backupStatus.textContent =
+                    `Backup restored: ${jobs.length} saved address${jobs.length === 1 ? "" : "es"}.`;
+            }
+        } catch (error) {
+            if (els.backupStatus) {
+                els.backupStatus.textContent =
+                    error?.message || "The backup could not be restored.";
+            }
+        } finally {
+            els.backupFile.value = "";
+        }
+    });
+}
+
+async function backUpNow() {
+    if (globalThis.FMRStartup) {
+        if (!rollingBackupController) throw Error("Shared backup is not ready. Refresh and retry.");
+        return rollingBackupController.save();
+    }
+    const token = await requestDriveToken();
+    const revision = ++driveSaveRevision;
+    if (els.googleDriveStatus) {
+        els.googleDriveStatus.textContent = "Backing up to Google Drive…";
+    }
+    const backup = createBackup({
+        home,
+        stops: jobs,
+        routeIds,
+        routes: routeHistory,
+    });
+    await driveSaveQueue.enqueue(token, backup);
+    if (els.googleDriveStatus && revision === driveSaveRevision) {
+        els.googleDriveStatus.textContent =
+            "Backup complete: Free Map Router / Free Map Router Backup.json.";
+    }
+}
+
+function setAddressCorrectionStatus(message) {
+    if (els.addressCorrectionStatus) {
+        els.addressCorrectionStatus.textContent = String(message || "");
+    }
+}
+
+if (els.manageStreetCorrections) {
+    els.manageStreetCorrections.addEventListener("click", () => {
+        void manageStreetCorrections();
+    });
+}
+if (els.streetCorrectionRuleChoice) {
+    els.streetCorrectionRuleChoice.addEventListener("change", () => {
+        if (els.removeSelectedStreetCorrection) {
+            els.removeSelectedStreetCorrection.disabled =
+                !els.streetCorrectionRuleChoice.value;
+        }
+    });
+}
+if (els.removeSelectedStreetCorrection) {
+    els.removeSelectedStreetCorrection.addEventListener("click", () => {
+        void removeSelectedStreetCorrection();
+    });
+}
+if (els.closeStreetCorrectionManage) {
+    els.closeStreetCorrectionManage.addEventListener("click", () => {
+        if (els.streetCorrectionManagePanel) {
+            els.streetCorrectionManagePanel.hidden = true;
+        }
+    });
+}
+
+async function loadPermanentAddressCorrections() {
+    if (globalThis.FMRStartup) {
+        const api = globalThis.FMRPermanentRecords;
+        if (!api) throw Error("Google connection is not ready. Retry this action.");
+        const snapshot = await api.read("corrections", parseCorrectionRecord);
+        correctionObservedDigest = snapshot.digest;
+        return snapshot.record;
+    }
+    const token = currentDriveToken();
+    if (!token) {
+        throw new Error(
+            "Tap Check for New Jobs to connect Google Drive and safely load saved address corrections.",
+        );
+    }
+
+    const rawRecord = await loadAddressCorrectionsFromDrive(token);
+    return rawRecord
+        ? parseCorrectionRecord(rawRecord)
+        : createCorrectionRecord([], new Date(0));
+}
+
+function commitCorrectionDelta(localRecord) {
+    if (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue) {
+        try {
+            sharedCorrectionQueue.enqueue(localRecord, correctionObservedDigest ? streetCorrectionRecord : null);
+        } catch(error) {
+            setAddressCorrectionStatus(error?.message || "Correction was not saved. Review and retry.");
+            return Promise.resolve(null);
+        }
+        const action = async () => {
+            try {
+                const result = await sharedCorrectionQueue.resume();
+                if (result.latest) {
+                    correctionObservedDigest = result.latest.digest;
+                    streetCorrectionRecord = result.latest.record;
+                    renderJobsList(); renderRouteList();
+                }
+                setAddressCorrectionStatus(result.pending ? "Correction saved locally; waiting for connection." : "Corrections saved for your devices.");
+                return result.pending ? null : streetCorrectionRecord;
+            } catch(error) {
+                setAddressCorrectionStatus(error?.message || "Correction remains pending. Sync to review.");
+                return null;
+            }
+        };
+        const pending = correctionWriteQueue.catch(() => {}).then(action);
+        correctionWriteQueue = pending;
+        return pending;
+    }
+    // Capture the version the operator actually saw, not a later queue's read.
+    const observedDigest = globalThis.FMRStartup ? correctionObservedDigest : null;
+    const action = async () => {
+        setAddressCorrectionStatus("Saving shared corrections to Google Drive…");
+        let savedRecord;
+        if (globalThis.FMRStartup) {
+            const api = globalThis.FMRPermanentRecords;
+            if (!api) throw Error("Google connection is not ready. Retry this action.");
+            let current, observed;
+            if (observedDigest) {
+                current = api.observed("corrections", observedDigest);
+                observed = current.record;
+            } else {
+                current = await api.read("corrections", parseCorrectionRecord);
+                api.checkNewCorrections(current.record, localRecord);
+                observed = null;
+            }
+            const delta = api.planDelta("corrections", observed, localRecord, current.record);
+            const verified = delta.changed
+                ? await api.save("corrections", delta.record, current.digest, parseCorrectionRecord)
+                : current;
+            correctionObservedDigest = verified.digest;
+            savedRecord = verified.record;
+        } else {
+            const token = await requestDriveToken();
+            const raw = await loadAddressCorrectionsFromDrive(token);
+            const remote = raw
+                ? parseCorrectionRecord(raw)
+                : createCorrectionRecord([], new Date(0));
+            const merged = mergeCorrectionRecords(remote, localRecord);
+            await saveAddressCorrectionsToDrive(token, merged);
+            savedRecord = merged;
+        }
+        streetCorrectionRecord = savedRecord;
+        setAddressCorrectionStatus("Corrections saved in Google Drive for your devices.");
+        const focusedStop = plannerFocusedStopId;
+        renderJobsList();
+        renderRouteList();
+        if (focusedStop && !els.routePage?.hidden && focusPlannerStop(focusedStop)) {
+            const focusedCard = Array.from(
+                document.querySelectorAll("#routeList > li[data-stop-id]"),
+            ).find((card) => card.dataset.stopId === focusedStop);
+            focusedCard?.scrollIntoView?.({ block: "nearest" });
+        }
+        return savedRecord;
+    };
+    // One device never overlaps its own correction writes.
+    const pending = correctionWriteQueue.catch(() => {}).then(action);
+    correctionWriteQueue = pending;
+    return pending.catch((error) => {
+        setAddressCorrectionStatus(
+            error?.message || "Correction was not synced. Existing saved addresses were kept.",
+        );
+        return null;
+    });
+}
+
+function savePermanentAddressCorrections(stops, proposedStreetRule = null) {
+    let localRecord = createCorrectionRecord(stops);
+    if (proposedStreetRule) {
+        localRecord = addStreetCorrectionRule(localRecord, proposedStreetRule);
+    }
+    if (
+        localRecord.corrections.length === 0 &&
+        !localRecord.streetRules?.length
+    ) return Promise.resolve(null);
+    return commitCorrectionDelta(localRecord);
+}
+
+async function sendDisplayedRouteOrderToWorkbook() {
+    // New-origin sends are owned exclusively by the active-Day controller.
+    if (globalThis.FMRStartup) {
+        if (els.workbookRouteOrderStatus) els.workbookRouteOrderStatus.textContent = "Active-Day send is unavailable. Refresh the app and retry.";
+        return null;
+    }
+    if (routeOrderSendPromise) return routeOrderSendPromise;
+
+    let routeOrder;
+    try {
+        routeOrder = buildWorkbookRouteOrder({
+            routeSlot: activeRouteSlot,
+            routeSnapshot: routeHistory[activeRouteSlot],
+            routeStops: selectedRouteJobs(),
+        });
+    } catch (error) {
+        if (els.workbookRouteOrderStatus) {
+            els.workbookRouteOrderStatus.textContent =
+                error?.message || "The route order could not be prepared.";
+        }
+        return null;
+    }
+
+    const routeName =
+        routeOrder.routeSlot === "basic" ? "Basic Route" : "Google Route";
+    const orderIdCount = workbookOrderIdCount(routeOrder);
+    if (els.workbookRouteOrderStatus) {
+        els.workbookRouteOrderStatus.textContent =
+            `Sending ${routeName} order to the workbook…`;
+    }
+
+    routeOrderSendPromise = (async () => {
+        const token = await requestDriveToken();
+        await saveRouteOrderToDrive(token, routeOrder);
+        return routeOrder;
+    })();
+    renderRouteList();
+
+    try {
+        await routeOrderSendPromise;
+        if (els.workbookRouteOrderStatus) {
+            els.workbookRouteOrderStatus.textContent =
+                `${routeName} order sent for ${orderIdCount} workbook job${orderIdCount === 1 ? "" : "s"}.`;
+        }
+        return routeOrder;
+    } catch (error) {
+        if (els.workbookRouteOrderStatus) {
+            els.workbookRouteOrderStatus.textContent =
+                error?.message || "The route order could not be sent.";
+        }
+        return null;
+    } finally {
+        routeOrderSendPromise = null;
+        renderRouteList();
+    }
+}
+
+if (els.sendRouteOrder) {
+    els.sendRouteOrder.addEventListener("click", () => {
+        void sendDisplayedRouteOrderToWorkbook();
+    });
+}
+
+async function syncWorkbookInboxFrom(
+    loadInbox,
+    { allowStaleConfirmation = true, allowDeletedReaddConfirmation = false } = {},
+) {
+    if (driveInboxSyncPromise) return driveInboxSyncPromise;
+
+    driveInboxSyncPromise = (async () => {
+        const rawInbox=await loadInbox();
+        let inbox = parseAddressInbox(rawInbox);
+        // Recover shared operations first. A known unrelated review may
+        // permit a strictly read-only, independently verified route stage.
+        let isolatedReview = false;
+        const review = () => {
+            if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                "Workbook route waiting for shared data review. Saved work kept.";
+            return "sync-review";
+        };
+        if (sharedAddressController && inbox.addresses.length) {
+            const preflight = await sharedAddressController.resume();
+            const offline = globalThis.FMRRouteConnection?.isConnected?.() === false;
+            if (!preflight || preflight.paused || preflight.status === "paused" ||
+                (!offline && (preflight.pending || preflight.count))) {
+                isolatedReview = !offline && ["FIELD_CONFLICT","SYNC_ROUTE_REVIEW"].includes(preflight?.code) &&
+                    typeof sharedAddressController.withVerifiedWorkbookReferences === "function" &&
+                    typeof routeProjectionBusyReason === "function" && !routeProjectionBusyReason() &&
+                    !(typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) &&
+                    !(typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count());
+                if (!isolatedReview) return review();
+            }
+        }
+        const corrections = await loadPermanentAddressCorrections();
+        streetCorrectionRecord = corrections;
+        inbox = applyCorrectionsToInbox(inbox, corrections);
+
+        const inboxRelation = workbookRouteRelation(
+            routeHistory,
+            inbox.updatedAt,
+        );
+
+        const exportedToday = isAddressInboxExportedToday(inbox);
+        const importApproved =
+            inbox.addresses.length === 0 ||
+            inboxRelation === "same" ||
+            inboxRelation === "pending" ||
+            inboxRelation === "older" ||
+            exportedToday ||
+            (allowStaleConfirmation &&
+                confirm(
+                    `This workbook inbox was exported on ${new Date(inbox.updatedAt).toLocaleString()}, not today. ` +
+                    `It contains ${inbox.addresses.length} job${inbox.addresses.length === 1 ? "" : "s"}. ` +
+                    "Loading it will save the jobs as New Route Available without replacing your Google or Basic route. Load it anyway?",
+                ));
+
+        if (inbox.addresses.length > 0 && inboxRelation === "older") {
+            if (els.googleDriveInboxStatus) {
+                els.googleDriveInboxStatus.textContent =
+                    `Older inbox ignored — ${inbox.addresses.length} job${inbox.addresses.length === 1 ? "" : "s"} ` +
+                    `were exported ${new Date(inbox.updatedAt).toLocaleString()}. ` +
+                    "Google Route and Basic Route were kept.";
+            }
+            return "older";
+        }
+        if (inbox.addresses.length > 0 && !importApproved) {
+            if (els.googleDriveInboxStatus) {
+                els.googleDriveInboxStatus.textContent =
+                    `Inbox not imported — ${inbox.addresses.length} job${inbox.addresses.length === 1 ? "" : "s"} ` +
+                    `were exported ${new Date(inbox.updatedAt).toLocaleString()}, not today. ` +
+                    "Google Route and Basic Route were kept.";
+            }
+            return "not-approved";
+        }
+        if (inbox.addresses.length === 0) {
+            if (els.googleDriveInboxStatus) {
+                els.googleDriveInboxStatus.textContent =
+                    formatInboxImportStatus(inbox, 0);
+            }
+            return "empty";
+        }
+
+        let expectedJobs = jobs;
+        let imported = applyAddressInbox(expectedJobs, inbox);
+        if (isolatedReview) {
+            // Existing references can be staged read-only. A verified
+            // independent non-removal import may use the existing queue and
+            // receipt owner without resolving or discarding the rejected head.
+            const exactOrders=imported.routeIds.map(id=>imported.orderIdsByStopId[id]||[]);
+            const orderIds=exactOrders.flat();
+            if (inboxRelation !== "newer" ||
+                imported.routeIds.length === 0 || exactOrders.some(ids=>!ids.length) ||
+                new Set(orderIds).size!==orderIds.length) return review();
+            try {
+                // The ordinary backend refresh can pass an already loaded
+                // artifact. For this exceptional path, independently re-read
+                // the existing governed inbox; a cached/changed export is
+                // not sufficient evidence.
+                const connection=globalThis.FMRRouteConnection;
+                if(typeof connection?.request!=="function" ||
+                    JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                    return review();
+                const controller=sharedAddressController;
+                const rawRows=JSON.parse(rawInbox).addresses;
+                const evidenceIds=new Set();
+                if(allowDeletedReaddConfirmation){
+                    const stamp=v=>typeof v==="string"&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+                    for(const raw of rawRows){
+                        if(!Array.isArray(raw.orderIds)||!Array.isArray(raw.assignmentEvidence)||
+                            raw.assignmentEvidence.length!==raw.orderIds.length)continue;
+                        if(raw.assignmentEvidence.every((e,i)=>e&&e.orderId===raw.orderIds[i]&&
+                            stamp(e.importedAt)&&stamp(e.acceptedAt)&&Date.parse(e.importedAt)<=Date.parse(e.acceptedAt)&&
+                            Date.parse(e.acceptedAt)<=Date.parse(inbox.updatedAt)))
+                            for(const id of raw.orderIds)evidenceIds.add(id);
+                    }
+                }
+                const allowCurrentReadd=evidenceIds.size>0;
+                if(allowCurrentReadd&&typeof controller.readdWorkbookStop==="function"&&
+                    expectedJobs.every(s=>imported.stops.some(n=>n.id===s.id))){
+                    const originalIds=new Set(expectedJobs.map(s=>s.id));
+                    const returning=[];
+                    for(const stop of imported.stops){
+                        if(!originalIds.has(stop.id)&&await controller.wasDeleted(stop))returning.push(stop);
+                    }
+                    for(const stop of returning){
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox))||
+                            jobs!==expectedJobs||routeProjectionBusyReason()||
+                            (typeof pendingAddressDeletion!=="undefined"&&pendingAddressDeletion)||
+                            (typeof sharedCorrectionQueue!=="undefined"&&sharedCorrectionQueue?.count()))return review();
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,
+                            imported.orderIdsByStopId[stop.id],{independent:true}))return review();
+                        expectedJobs=jobs;
+                    }
+                    if(returning.length)imported=applyAddressInbox(expectedJobs,inbox);
+                }
+                const currentReaddIds=allowCurrentReadd?imported.routeIds.filter(id=>{
+                    const ids=imported.orderIdsByStopId[id]||[];
+                    return ids.length>0&&ids.every(orderId=>evidenceIds.has(orderId));
+                }):[];
+                const changed=JSON.stringify(imported.stops)!==JSON.stringify(expectedJobs);
+                const pending=typeof controller.inspect==="function"?await controller.inspect():[];
+                const needsWrite=changed||pending.length>1;
+                const commit=async verifiedStops=>{
+                        if(JSON.stringify(await connection.request("workbookInbox"))!==JSON.stringify(JSON.parse(rawInbox)))
+                            return review();
+                        if ((verifiedStops?JSON.stringify(jobs)!==JSON.stringify(verifiedStops):jobs!==expectedJobs) || routeProjectionBusyReason() ||
+                            (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) ||
+                            (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count()) ||
+                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt)!=="newer")
+                            return review();
+                        // Rebuild exact Order IDs against the acknowledged
+                        // local identities, including interrupted creates.
+                        const accepted=verifiedStops?applyAddressInbox(verifiedStops,inbox):imported;
+                        if(verifiedStops&&JSON.stringify(accepted.stops)!==JSON.stringify(verifiedStops))return review();
+                        const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
+                            localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
+                            accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null,
+                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true});
+                        if(staged.result!=="newer")return review();
+                        routeHistory=staged.history;
+                        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+                        // Pending availability only: do not render over a Home
+                        // draft or unrelated editor awaiting review.
+                        renderNewRouteAvailable();
+                        if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                            formatInboxImportStatus(inbox,accepted.importedCount)+" New Route Available. Existing routes kept; unrelated shared data still needs review.";
+                        return staged.result;
+                    };
+                if(needsWrite){
+                    if(typeof controller.withVerifiedWorkbookWrites!=="function")return review();
+                    return await controller.withVerifiedWorkbookWrites(expectedJobs,imported.stops,imported.routeIds,commit,{currentReaddIds});
+                }
+                return await controller.withVerifiedWorkbookReferences(expectedJobs,imported.routeIds,commit,{currentReaddIds});
+            } catch { return review(); }
+        }
+        if (sharedAddressController) {
+            const existingIds = new Set(expectedJobs.map(stop => stop.id));
+            const proposedIds = new Set(imported.stops.map(stop => stop.id));
+            // Do not restore anything if this import would also remove a saved ID.
+            // The normal shared save guard remains authoritative for deletions.
+            if (expectedJobs.every(stop => proposedIds.has(stop.id))) {
+                const returning = [];
+                for (const stop of imported.stops) {
+                    if (!existingIds.has(stop.id) && await sharedAddressController.wasDeleted(stop))
+                        returning.push(stop);
+                }
+                if (returning.length) {
+                    const review = message => {
+                        if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent = message;
+                        return "sync-review";
+                    };
+                    // Background refresh, retired exports and offline copies must
+                    // not resurrect a deletion. Only a new export and explicit
+                    // Check Workbook Route confirmation may restore these addresses.
+                    if (inboxRelation !== "newer")
+                        return review("Previously deleted addresses require a new workbook export. Saved work kept.");
+                    if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
+                        return review("Returning deleted addresses need review. Connect and tap Check for New Jobs. Saved work kept.");
+                    const controller=sharedAddressController;
+                    const connection=globalThis.FMRRouteConnection;
+                    const sameInbox=async()=>typeof connection?.request==="function"&&
+                        JSON.stringify(await connection.request("workbookInbox"))===JSON.stringify(JSON.parse(rawInbox));
+                    const fallback=[];
+                    const hasEvidence=JSON.parse(rawInbox).addresses.some(row=>Array.isArray(row.assignmentEvidence));
+                    for(const stop of returning){
+                        if(!hasEvidence||typeof controller.readdWorkbookStop!=="function"||
+                            !(imported.orderIdsByStopId[stop.id]||[]).length){
+                            fallback.push(stop);continue;
+                        }
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed. Check for New Jobs again.");
+                        if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,imported.orderIdsByStopId[stop.id])){
+                            fallback.push(stop);continue;
+                        }
+                        const result=await (controller.resumeAddresses?.()??controller.resume());
+                        if(!result||result.paused||result.status==="paused"||result.pending||result.count||
+                            !jobs.some(saved=>saved.addressKey===stop.addressKey))
+                            return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
+                    }
+                    if(fallback.length&&!confirm("This new workbook route includes "+fallback.length+
+                        " previously deleted address(es) without verified new-assignment evidence:\n\n"+
+                        fallback.map(stop=>stop.address).join("\n")+
+                        "\n\nRestore these addresses to shared data and load the workbook route?"))
+                        return review("Returning addresses were not restored. Saved work kept.");
+                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check for New Jobs again.");
+                    for(const stop of fallback){
+                        if(!await sameInbox()||jobs!==expectedJobs)
+                            return review("Workbook export or saved addresses changed during review. Check for New Jobs again.");
+                        await controller.readdStop(stop);
+                        const result=await (controller.resumeAddresses?.()??controller.resume());
+                        if(!result||result.paused||result.status==="paused"||result.pending||result.count||
+                            !jobs.some(saved=>saved.addressKey===stop.addressKey))
+                            return review("Returning address save needs shared data review. Saved work kept.");
+                        expectedJobs=jobs;
+                    }
+                    if(!await sameInbox()||jobs!==expectedJobs)
+                        return review("Workbook export changed during import. Saved addresses kept; check Workbook Route again.");
+                    // The receipt assigns a new local ID. Rebuild all exact
+                    // workbook order/pay mappings against the acknowledged IDs.
+                    expectedJobs = jobs;
+                    imported = applyAddressInbox(expectedJobs, inbox);
+                }
+            }
+        }
+        // Only the actual apply/stage interval protects the import from a
+        // concurrent remote projection. A failed recovery leaves work intact
+        // and releases this flag before the deferred synchronization retry.
+        workbookInboxApplying = true;
+        await saveSharedStopList(imported.stops, expectedJobs, {resumeAfter:false});
+        const stagedRoute = stageWorkbookRoute(
+            routeHistory,
+            imported.routeIds,
+            inbox.updatedAt,
+            savedJobIds(),
+            imported.orderIdsByStopId,
+            imported.workbookPayByStopId,
+            inbox.planningDate || null,
+        );
+        routeHistory = writeRouteHistory(
+            localStorage,
+            stagedRoute.history,
+            savedJobIds(),
+            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},
+        );
+        routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+        renderAll();
+        if (els.googleDriveInboxStatus) {
+            els.googleDriveInboxStatus.textContent =
+                formatInboxImportStatus(
+                    inbox,
+                    imported.importedCount,
+                ) + " " +
+                (stagedRoute.result === "newer" ||
+                stagedRoute.result === "pending"
+                    ? "New Route Available. Google Route and Basic Route were kept until Start New Route. Saved addresses were kept."
+                    : "Workbook route is already loaded. Google Route and Basic Route were kept. Saved addresses were kept.");
+        }
+        return stagedRoute.result;
+    })();
+
+    let stagedResult;
+    try {
+        stagedResult=await driveInboxSyncPromise;
+        return stagedResult;
+    } finally {
+        const applied = workbookInboxApplying;
+        workbookInboxApplying = false;
+        driveInboxSyncPromise = null;
+        let publicationUnconfirmed=false;
+        if((stagedResult==="newer"||stagedResult==="pending")&&allowDeletedReaddConfirmation&&globalThis.FMRLocalWorkWriterGate){
+            try{
+                const preview=JSON.stringify(routeHistory.pending);
+                const result=await globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"});
+                publicationUnconfirmed=!["synced","unchanged"].includes(result?.status)||
+                    JSON.stringify(routeHistory.pending)!==preview;
+            }catch{publicationUnconfirmed=true;}
+        }
+        if (applied && sharedAddressController) {
+            const controller = sharedAddressController;
+            void (controller.resumeAfterImport?.() ?? controller.resume()).catch(() => {
+                if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
+            });
+        }
+        if(publicationUnconfirmed)return "local-pending";
+    }
+}
+
+async function checkWorkbookRouteFromDrive() {
+    if (!els.checkWorkbookRoute || els.checkWorkbookRoute.disabled) return null;
+
+    els.checkWorkbookRoute.disabled = true;
+    const checkStatus = els.workbookRouteCheckStatus || els.routeStatus;
+    if (checkStatus) {
+        checkStatus.textContent = "Checking Google Drive for the workbook route…";
+    }
+
+    try {
+        let result;
+        if (globalThis.FMRStartup) {
+            const connection = globalThis.FMRRouteConnection;
+            if (!connection) throw Error("Google connection is not ready. Check Settings.");
+            result = await syncWorkbookInboxFrom(
+                async () => JSON.stringify(await connection.request("workbookInbox")),
+                { allowStaleConfirmation: true, allowDeletedReaddConfirmation: true },
+            );
+        } else {
+            const token = await requestDriveToken();
+            result = await syncWorkbookInboxFrom(
+                () => loadAddressInboxFromDrive(token),
+                { allowStaleConfirmation: true, allowDeletedReaddConfirmation: true },
+            );
+        }
+
+        if (checkStatus) {
+            if (result === "newer" || result === "pending") {
+                checkStatus.textContent =
+                    "New Route Available — tap Start New Route.";
+            } else if (result === "local-pending") {
+                checkStatus.textContent = "Workbook route checked. Shared publication not confirmed; check Shared data.";
+            } else if (result === "older") {
+                checkStatus.textContent = "Older workbook route ignored.";
+            } else if (result === "empty") {
+                checkStatus.textContent = "Workbook route has no jobs.";
+            } else if (result === "sync-review") {
+                checkStatus.textContent = "Workbook route waiting for shared data review. Saved work kept.";
+            } else if (result === "not-approved") {
+                checkStatus.textContent = "Workbook route was not loaded.";
+            } else {
+                checkStatus.textContent = "Workbook route is up to date.";
+            }
+        }
+        return result;
+    } catch (error) {
+        if (checkStatus) {
+            checkStatus.textContent =
+                error?.message || "The workbook route could not be checked.";
+        }
+        return null;
+    } finally {
+        els.checkWorkbookRoute.disabled = false;
+    }
+}
+
+if (els.checkWorkbookRoute) {
+    els.checkWorkbookRoute.addEventListener("click", () => {
+        void checkWorkbookRouteFromDrive();
+    });
+}
+
+if (els.backupGoogleDrive) {
+    els.backupGoogleDrive.addEventListener("click", async () => {
+        try {
+            await backUpNow();
+        } catch (error) {
+            if (els.googleDriveStatus) {
+                els.googleDriveStatus.textContent =
+                    error?.message || "Google Drive backup failed.";
+            }
+        }
+    });
+}
+
+if (els.restoreGoogleDrive) {
+    els.restoreGoogleDrive.addEventListener("click", async () => {
+        try {
+            if (globalThis.FMRStartup) {
+                if (!rollingBackupController) throw Error("Shared backup is not ready. Refresh and retry.");
+                await rollingBackupController.restore();
+                return;
+            }
+            if (sharedAddressController) throw Error("Use the verified shared backup restore controls.");
+            const token = await requestDriveToken();
+            await driveSaveQueue.whenIdle();
+            const backup = parseBackup(await loadBackupFromDrive(token));
+            if (!backup.home) {
+                throw new Error("The Google Drive backup has no Home address.");
+            }
+            if (
+                !confirm(
+                    "Replace the saved Home, addresses, pins, Google Route, Basic Route, and pending new route with the Google Drive backup?",
+                )
+            ) {
+                return;
+            }
+
+            jobs = writeStops(localStorage, backup.stops);
+            home = writeHome(localStorage, backup.home);
+            restoreRoutes(backup.routes);
+            renderAll();
+            if (els.googleDriveStatus) {
+                els.googleDriveStatus.textContent =
+                    `Restored ${jobs.length} address${jobs.length === 1 ? "" : "es"} from Google Drive.`;
+            }
+        } catch (error) {
+            if (els.googleDriveStatus) {
+                els.googleDriveStatus.textContent =
+                    error?.message || "Google Drive restore failed.";
+            }
+        }
+    });
+}
+
+if (els.jobForm) {
+    els.jobForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const guided = Boolean(els.manualRouteAddressDialog?.open);
+        if (guided && (editingJobId || els.findLocation?.disabled || sharedAddressSaveBusy)) {
+            alert("Finish the current address operation first.");
+            return;
+        }
+        let guidedSavedId = null;
+
+        const address = normalizeAddress(els.address?.value);
+        const label = (els.label?.value ?? "").toString().trim();
+
+        const lat = toNumberOrNull(els.latitude?.value);
+        const lon = toNumberOrNull(els.longitude?.value);
+
+        const notes = (els.notes?.value ?? "").toString();
+
+        if (!address) {
+            alert("Address is required.");
+            return;
+        }
+
+        const latProvided =
+            (els.latitude?.value ?? "").toString().trim() !== "";
+        const lonProvided =
+            (els.longitude?.value ?? "").toString().trim() !== "";
+
+        if (latProvided || lonProvided) {
+            if (lat == null || lon == null) {
+                alert(
+                    "If you enter coordinates, both Latitude and Longitude must be valid numbers.",
+                );
+                return;
+            }
+        }
+
+        const draft = {
+            address,
+            label,
+            latitude: latProvided && lonProvided ? lat : null,
+            longitude: latProvided && lonProvided ? lon : null,
+            notes: notes || "",
+            pinStatus:
+                latProvided && lonProvided
+                    ? formPinStatus
+                    : "unverified",
+        };
+
+        const returnToRouteStopId =
+            editingJobId && routeEditReturnStopId === editingJobId
+                ? editingJobId
+                : null;
+
+        const previousAddress = editingJobId
+            ? jobs.find((job) => job.id === editingJobId)?.address || ""
+            : "";
+        if (guided && jobs.some(job =>
+            [job.address, ...(job.addressAliases || [])].some(value => addressKey(value) === addressKey(address)))) {
+            alert("This address is already saved. Cancel new address entry and choose the saved address instead.");
+            return;
+        }
+        if (editingJobId) {
+            try {
+                const edited = applyStopEdit(jobs, editingJobId, draft);
+                if (sharedAddressController) {
+                    if (Object.keys(edited.idRemap).length) {
+                        alert("Duplicate address merge needs review before a shared save.");
+                        return;
+                    }
+                    const before = jobs.find(job => job.id === editingJobId);
+                    const next = edited.stops.find(job => job.id === editingJobId);
+                    if (!await saveSharedAddress(els.jobForm, () => sharedAddressController.saveStop(next, before))) return;
+                } else {
+                    jobs = writeStops(localStorage, edited.stops);
+                    routeHistory = remapRouteStopIds(
+                        routeHistory,
+                        edited.idRemap,
+                        savedJobIds(),
+                    );
+                    routeHistory = writeRouteHistory(
+                        localStorage,
+                        routeHistory,
+                        savedJobIds(),
+                    );
+                    routeIds =
+                        routeHistory[activeRouteSlot]?.routeIds.slice() || [];
+                }
+                // A changed address or resolved pin invalidates old local review history.
+                globalThis.FMRAddressFilters.savePinReviewHistory(localStorage, jobs);
+                const proposal = proposeStreetCorrection(previousAddress, address);
+                const approvedRule = proposal && confirm(
+                    "Also remember this street-name correction for other house numbers " +
+                    "in " + proposal.town + ", " + proposal.state + "?\n" +
+                    proposal.originalStreet + " → " + proposal.correctedStreet,
+                ) ? proposal : null;
+                if (sharedAddressController) {
+                    void savePermanentAddressCorrections(jobs.filter(job => job.id === editingJobId), approvedRule);
+                } else {
+                    void savePermanentAddressCorrections(jobs, approvedRule);
+                }
+            } catch (error) {
+                alert(error?.message || "The address could not be updated.");
+                return;
+            }
+        } else {
+            const job = normalizeStop({
+                id: uid(),
+                ...draft,
+            });
+            if (sharedAddressController) {
+                if (!await saveSharedAddress(els.jobForm, async () => {
+                    if (typeof sharedAddressController.wasDeleted === "function" && await sharedAddressController.wasDeleted(job)) {
+                        if (!confirm("This address was removed from shared data. Explicitly add it again for all approved devices?"))
+                            throw Error("Address was not re-added.");
+                        await sharedAddressController.readdStop(job);
+                    } else await sharedAddressController.saveStop(job, null);
+                })) return;
+            } else {
+                jobs.push(job);
+                writeJobs(jobs);
+            }
+            if (guided) guidedSavedId = job.id;
+        }
+
+        if (sharedAddressController && typeof globalThis.FMRSharedAddressSaved === "function") {
+            globalThis.FMRSharedAddressSaved();
+        }
+        resetForm();
+        renderAll();
+        if (guidedSavedId) finishManualRouteAddress(guidedSavedId);
+        if (returnToRouteStopId) {
+            showPage("route");
+            if (focusPlannerStop(returnToRouteStopId)) {
+                const editedCard = Array.from(
+                    document.querySelectorAll("#routeList > li[data-stop-id]"),
+                ).find((card) => card.dataset.stopId === returnToRouteStopId);
+                editedCard?.scrollIntoView?.({ block: "nearest" });
+            }
+        }
+    });
+}
+
+if (els.address) {
+    els.address.addEventListener("input", () => {
         refreshAddressSuggestions();
         if (els.latitude) els.latitude.value = "";
         if (els.longitude) els.longitude.value = "";
