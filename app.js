@@ -6034,3 +6034,18 @@ if (globalThis.FMRStartup) {
                 ? record => sharedAddressController.captureRouteIdentity(record.stops, record.routes, record.gigs)
                 : null,
             clearLocal: slot => {
+                if (slot !== activeRouteSlot) return false;
+                clearLocalRouteSelection();
+                return true;
+            },
+            confirm: message => confirm(message), prompt: message => prompt(message),
+            crypto: globalThis.crypto, online: () => navigator.onLine !== false,
+            stageReload: () => globalThis.FMRStartup.enterSharedRestore(),
+            status: show, routeStatus: showRoute,
+        });
+        const resume = () => { void rollingBackupController.resume().catch(error => showRoute(error?.message || "Pending shared clear needs review.")); };
+        globalThis.addEventListener("online", resume);
+        globalThis.FMRRouteConnection?.subscribe(connected => { if (connected) resume(); });
+        resume();
+    });
+}
