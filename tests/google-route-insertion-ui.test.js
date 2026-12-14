@@ -213,16 +213,16 @@ test("the existing Google optimize action is separate and the new saved-stop con
     assert.match(html, /id="googleInsertStopChoice"/);
     assert.match(html, /id="googleInsertStop"/);
     const driving = html.indexOf('<section class="plannerActionSection"');
-    const panelStart = html.indexOf('<details id="manualRouteInsertion">', driving);
+    const panelStart = html.indexOf('<details id="manualRouteInsertion" class="frnDisclosure">', driving);
     const panelEnd = html.indexOf("</details>", panelStart);
     const drivingEnd = html.indexOf("</section>", driving);
     assert.ok(driving >= 0 && driving < panelStart && panelStart < panelEnd && panelEnd < drivingEnd);
     const panel = html.slice(panelStart, panelEnd);
-    assert.match(panel, /Add Job to Current Route/);
-    assert.match(panel, /Select Google Route above/);
-    assert.match(panel, /Continue or Cancel/);
-    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Enter New Address/);
-    assert.match(panel, /Manual Gigs and Include in Route/);
+    assert.match(panel, /Add Stop to Route/);
+    assert.match(panel, /Select Google Route/);
+    assert.match(panel, /or cancel/);
+    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Add New Address/);
+    assert.match(panel, /Manual Jobs and Include in Route/);
     for (const id of ["googleInsertStopSearch", "googleInsertStopCity", "googleInsertStopCounty", "googleInsertStopChoice", "googleInsertStop"]) {
         assert.match(panel, new RegExp('id="' + id + '"'));
         assert.equal(html.split('id="' + id + '"').length - 1, 1);
@@ -498,7 +498,7 @@ test("new stop review requires Continue and Cancel controls before a route write
     ]) {
         assert.match(html, new RegExp('id="' + id + '"'));
     }
-    assert.match(html, /google-route-browser\.js\?v=1\.13\.3/);
+    assert.match(html, /google-route-browser\.js\?v=1\.13\.4/);
 });
 
 
@@ -647,7 +647,7 @@ test("signed-in field insertion uses a chosen origin, previews it and preserves 
     assert.deepEqual(r.request.home, { latitude: 35, longitude: -99 });
     assert.deepEqual(r.request.insertion, { newStopId: "new" });
     assert.deepEqual(r.applied.response.orderedStopIds, ["s1", "new", "s2"]);
-    assert.match(r.preview.position, /Start: Heading Here — 200 Main St/);
+    assert.match(r.preview.position, /Start: 200 Main St/);
     assert.equal(r.applied.schedule, null);
 });
 
@@ -815,7 +815,7 @@ test("actual field insertion bridge refuses a mismatched origin or changed assum
     const changed = f.h.storage.count();
     assert.throws(() => f.sandbox.bridge.applyGoogleInsertionResult({
         expected, request, response: { ...response, origin: request.origin },
-    }), /Heading Here changed/);
+    }), /Saved location changed/);
     assert.equal(f.h.storage.count(), changed);
 });
 

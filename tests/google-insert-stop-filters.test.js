@@ -83,7 +83,7 @@ function setup() {
 }
 
 test("Build Route has compact searchable insert-only address, City, County and exact-stop controls", () => {
-    const panelStart = html.indexOf('<details id="manualRouteInsertion">');
+    const panelStart = html.indexOf('<details id="manualRouteInsertion" class="frnDisclosure">');
     const panelEnd = html.indexOf("</details>", panelStart);
     assert.ok(panelStart >= 0 && panelEnd > panelStart);
     const region = html.slice(panelStart, panelEnd);
@@ -98,7 +98,7 @@ test("Build Route has compact searchable insert-only address, City, County and e
     }
     assert.match(region, /All cities/);
     assert.match(region, /All counties/);
-    assert.match(html, /app\.js\?v=3\.36\.31/);
+    assert.match(html, /app\.js\?v=3\.36\.32/);
     assert.match(app, /els\.googleInsertStopSearch[\s\S]*els\.googleInsertStopCity[\s\S]*els\.googleInsertStopCounty/);
     assert.match(app, /filter === els\.googleInsertStopSearch \? "input" : "change"/);
 });

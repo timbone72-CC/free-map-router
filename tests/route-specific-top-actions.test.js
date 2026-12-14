@@ -20,7 +20,7 @@ function sectionBetween(start, end) {
 
 test("shared driving actions sit immediately above Today's Route, below the summary", () => {
     const header = html.indexOf('class="inlineHeader plannerRouteHeader"');
-    const tools = html.indexOf('<details class="plannerUtilities">');
+    const tools = html.indexOf('<div class="plannerUtilities">');
     const summary = html.indexOf('id="plannerSummaryDetails"');
     const driving = html.indexOf('<section class="plannerActionSection"');
     const surface = html.indexOf('<section class="plannerSurface"');
@@ -48,7 +48,7 @@ test("shared driving actions sit immediately above Today's Route, below the summ
 test("both optimizers retain unique IDs; only selected route is shown", () => {
     assert.match(html, /id="routePage" class="section appPage" data-page="route" hidden/);
     assert.match(app, /els\.routePage\.dataset\.activeRoute = activeRouteSlot;/);
-    const tools = sectionBetween('<details class="plannerUtilities">', "</details>");
+    const tools = sectionBetween('<div class="plannerUtilities">', '<div id="googleRouteSignIn"');
     for (const id of ["optimizeRoute", "googleOptimizeRoute", "routeOptimizeFeedback"]) {
         assert.match(tools, new RegExp('id="' + id + '"'));
         assert.equal(html.split('id="' + id + '"').length - 1, 1);
@@ -57,8 +57,8 @@ test("both optimizers retain unique IDs; only selected route is shown", () => {
     assert.match(css, /#routePage\[data-active-route="basic"\] #googleOptimizeRoute,/);
     assert.match(css, /#routePage\[data-active-route="basic"\] #googleRouteSignIn,/);
     assert.match(css, /#routePage\[data-active-route="basic"\] #googleRouteAuthStatus\s*\{\s*display:\s*none;/);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
-    assert.match(html, /app\.js\?v=3\.36\.31/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
+    assert.match(html, /app\.js\?v=3\.36\.32/);
 });
 
 test("renderRouteChoice updates route-specific controls without touching route state", () => {

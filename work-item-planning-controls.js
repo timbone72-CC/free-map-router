@@ -88,7 +88,7 @@
     function formatStopServiceText(stopProjection) {
         const workItemCount = Number(stopProjection?.workItemCount || 0);
         if (workItemCount === 0) {
-            return "Service: 0 min • no exact work items";
+            return "Service: 0 min • Address-only stop";
         }
 
         if (stopProjection?.complete === true) {
@@ -106,7 +106,7 @@
     function formatRouteServiceText(routeProjection) {
         const workItemCount = Number(routeProjection?.workItemCount || 0);
         if (workItemCount === 0) {
-            return "Route service: 0 min • no exact work items attached.";
+            return "Route service: 0 min • address-only stops.";
         }
 
         if (routeProjection?.complete === true) {
@@ -134,11 +134,12 @@
         panel = document.createElement("details");
         panel.id = "workItemPlanningPanel";
         panel.className = "subSection";
-        // Keep the existing phone editor visible; desktop starts compact.
-        panel.open = !globalThis.matchMedia?.("(min-width: 1101px)")?.matches;
+        // The existing editor is available on expansion on every screen.
+        panel.open = false;
         panel.innerHTML = `
             <summary class="workItemPlanningSummary">
-                <strong>Plan Work Item</strong>
+                <strong>Job Planning</strong>
+                <span class="frnDisclosureDescription">Set service time and assigned day for a job.</span>
                 <span id="workItemPlanningRouteSummary" class="tiny muted"></span>
                 <span id="workItemPlanningServiceSummary" class="tiny muted"></span>
             </summary>
@@ -369,7 +370,7 @@
         const routeName = activeRouteSlot === "basic" ? "Basic Route" : "Google Route";
         summary.textContent = refs.length
             ? `${routeName} • ${refs.length} work item${refs.length === 1 ? "" : "s"}`
-            : `${routeName} • no exact work items`;
+             : `${routeName} • address-only stops`;
 
         if (refs.length === 0) {
             selectedPlanningKey = null;

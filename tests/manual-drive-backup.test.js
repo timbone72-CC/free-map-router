@@ -34,7 +34,7 @@ test("Settings offers one manual whole-app Google Drive backup control", () => {
     assert.doesNotMatch(html, /Save to App Folder/);
     assert.match(
         html,
-        /Back Up Now remains the whole-app recovery snapshot[\s\S]*Manual Work[\s\S]*permanent address corrections/,
+        /Back Up Now remains the whole-app recovery snapshot[\s\S]*Saved\s+Properties[\s\S]*permanent address corrections/,
     );
     assert.match(
         app,
@@ -94,7 +94,7 @@ test("automatic workbook checks fail closed without waiting for hidden Drive con
 
     await assert.rejects(
         context.promise,
-        /Tap Check Workbook Route/,
+        /Tap Check for New Jobs/,
     );
     assert.equal(tokenRequests, 0);
 });
@@ -102,7 +102,7 @@ test("automatic workbook checks fail closed without waiting for hidden Drive con
 test("Build Route offers a manual Drive inbox recovery check", () => {
     assert.match(
         html,
-        /id="checkWorkbookRoute"[\s\S]*Check Workbook Route/,
+        /id="checkWorkbookRoute"[\s\S]*Check for New Jobs/,
     );
     assert.match(
         app,
@@ -177,7 +177,7 @@ test("Back Up Now writes the complete current recovery snapshot", async () => {
 test("Build Route manually sends the displayed Google or Basic order", async () => {
     assert.match(
         html,
-        /id="sendRouteOrder"[\s\S]*Send Route Order to Workbook/,
+        /id="sendRouteOrder"[\s\S]*Send Route Order/,
     );
     assert.match(html, /id="workbookRouteOrderStatus"/);
     assert.match(

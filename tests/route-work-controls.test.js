@@ -18,7 +18,7 @@ test("Build Route exposes separate InspectorADE and manual gig clear controls", 
     );
     assert.match(
         html,
-        /id="clearManualGigWork"[\s\S]*?>\s*Clear Manual Gig Work\s*</,
+        /id="clearManualGigWork"[\s\S]*?>\s*Clear Manual Jobs\s*</,
     );
 });
 

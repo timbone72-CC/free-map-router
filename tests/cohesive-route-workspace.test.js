@@ -16,47 +16,37 @@ function section(text, start, end) {
     return text.slice(a, b + end.length);
 }
 
-test("all original route tools remain unique inside one dropdown, grouped by purpose", () => {
-    const tools = section(html, '<details class="plannerUtilities">', "</details>");
-    assert.match(tools, /class="plannerToolsGrid"/);
-    assert.match(tools, /class="plannerToolGroup plannerToolPrimary"/);
-    assert.match(tools, /class="plannerToolGroup plannerToolSecondary"/);
-    const primary = section(tools, 'class="plannerToolGroup plannerToolPrimary"', 'class="plannerToolGroup plannerToolSecondary"');
-    const secondary = tools.slice(tools.indexOf('class="plannerToolGroup plannerToolSecondary"'));
-
-    const primaryIds = [
-        "optimizeRoute", "googleOptimizeRoute", "routeOptimizeFeedback",
-        "exportRoute", "sendRouteOrder", "checkWorkbookRoute", "clearRoute",
-        "downloadGarminGpx", "workbookRouteCheckStatus", "newRouteAvailable",
-        "newRouteAvailableStatus", "startNewRoute", "routeMapLinks",
-        "workbookRouteOrderStatus",
+test("all original route tools remain unique, grouped by purpose", () => {
+    const tools = section(html, '<div class="plannerUtilities">', '<div id="googleRouteSignIn"');
+    const groups = [
+        ['class="plannerToolGroup plannerToolPrimary"', 'class="plannerToolGroup plannerWorkbookTools"', ["optimizeRoute", "googleOptimizeRoute", "routeOptimizeFeedback", "routeAvoidTolls"]],
+        ['class="plannerToolGroup plannerWorkbookTools"', '<details id="routeMapTools"', ["sendRouteOrder", "checkWorkbookRoute", "workbookRouteCheckStatus", "newRouteAvailable", "newRouteAvailableStatus", "startNewRoute", "workbookRouteOrderStatus"]],
+        ['<details id="routeMapTools"', '</details>', ["exportRoute", "downloadGarminGpx", "routeMapLinks"]],
+        ['<details id="routeClearTools"', '</details>', ["clearRoute", "clearEntireLocalPlan", "clearInspectorAdeJobs", "clearManualGigWork"]],
     ];
-    const secondaryIds = ["clearInspectorAdeJobs", "clearManualGigWork"];
-    for (const id of primaryIds) assert.match(primary, new RegExp('id="' + id + '"'), id);
-    for (const id of secondaryIds) assert.match(secondary, new RegExp('id="' + id + '"'), id);
-    for (const id of [...primaryIds, ...secondaryIds]) {
-        assert.equal(html.split('id="' + id + '"').length - 1, 1, id + " should be unique");
+    for (const [start, end, ids] of groups) {
+        const group = section(tools, start, end);
+        for (const id of ids) {
+            assert.match(group, new RegExp('id="' + id + '"'), id);
+            assert.equal(html.split('id="' + id + '"').length - 1, 1, id + " should be unique");
+        }
     }
     assert.match(tools, /id="sendRouteOrder"[^>]*disabled/s);
     assert.match(tools, /id="newRouteAvailable" class="plannerNotice" hidden/);
     assert.match(tools, /id="routeMapLinks" class="btnRow" hidden/);
-    assert.match(tools, /<summary>Route tools &amp; maintenance<\/summary>/);
 });
 
-test("mobile tool order and breakpoints are unchanged", () => {
-    const tools = section(html, '<details class="plannerUtilities">', "</details>");
-    const ordered = ["optimizeRoute", "googleOptimizeRoute", "exportRoute",
-        "sendRouteOrder", "checkWorkbookRoute", "clearRoute", "downloadGarminGpx",
-        "workbookRouteCheckStatus", "newRouteAvailable", "routeMapLinks",
-        "workbookRouteOrderStatus", "clearInspectorAdeJobs", "clearManualGigWork"];
+test("mobile tool groups keep primary actions before collapsed maintenance", () => {
+    const tools = section(html, '<div class="plannerUtilities">', '<div id="googleRouteSignIn"');
+    const ordered = ["optimizeRoute", "googleOptimizeRoute", "checkWorkbookRoute",
+        "sendRouteOrder", "workbookRouteCheckStatus", "newRouteAvailable", "exportRoute",
+        "downloadGarminGpx", "routeMapLinks", "clearRoute", "clearInspectorAdeJobs", "clearManualGigWork"];
     const positions = ordered.map(id => tools.indexOf('id="' + id + '"'));
     assert.ok(positions.every(x => x >= 0));
-    for (let i = 1; i < positions.length; i++) {
-        assert.ok(positions[i] > positions[i - 1], ordered[i] + " unexpectedly moved on phone");
-    }
-    assert.match(css, /@media \(max-width: 760px\)\s*\{\s*#routePage \.plannerToolsGrid,[\s\S]*?#routePage \.plannerToolGroup\s*\{\s*display:\s*contents/);
-    assert.match(css, /@media \(max-width: 760px\)[\s\S]*?#routePage \.plannerToolSecondary h4\s*\{\s*display:\s*none/);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
+    for (let i = 1; i < positions.length; i++) assert.ok(positions[i] > positions[i - 1], ordered[i]);
+    const presentation = css.slice(css.indexOf("/* Consolidated FRN presentation:"));
+    assert.match(presentation, /@media\s*\(max-width: 760px\)[\s\S]*?grid-template-columns:\s*minmax\(0, 1fr\)/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
 });
 
 test("desktop routes have readable text and full-width grouping rather than nested skinny cards", () => {

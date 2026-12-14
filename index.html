@@ -7,7 +7,7 @@
         <meta name="theme-color" content="#f97316" />
         <link rel="manifest" href="manifest.webmanifest" />
         <link rel="icon" type="image/svg+xml" href="icons/frn-icon.svg" />
-        <link rel="stylesheet" href="styles.css?v=1.2.14" />
+        <link rel="stylesheet" href="styles.css?v=1.2.15" />
         <link
             rel="stylesheet"
             href="vendor/leaflet.css?v=1.9.4"
@@ -22,7 +22,7 @@
                     <option value="home">Home</option>
                     <option value="addresses">Addresses</option>
                     <option value="import">Import Addresses</option>
-                    <option value="route">Build Route</option>
+                    <option value="route">Route Planner</option>
                     <option value="settings">Settings</option>
                 </select>
             </label>
@@ -30,7 +30,12 @@
 
         <main>
         <section class="section appPage" data-page="home">
-            <h2>Home / Route Base</h2>
+            <h2>Home Address</h2>
+                <p id="homeStatus" class="tiny muted">
+                    Required before building a round trip.
+                </p>
+            <details id="homeAddressEditor" class="frnDisclosure" open>
+                <summary>Edit Home Address<span class="frnDisclosureDescription">Set or correct your route starting and finishing point.</span></summary>
             <form id="homeForm">
                 <label>
                     Home address *
@@ -60,10 +65,8 @@
                     hidden
                 ></div>
                 <button type="submit" class="btn">Save Home Address</button>
-                <p id="homeStatus" class="tiny muted">
-                    Required before building a round trip.
-                </p>
             </form>
+            </details>
         </section>
 
         <!-- CSV / Bulk Import -->
@@ -150,9 +153,9 @@
             />
 
             <div class="addressViewTabs" role="tablist" aria-label="Addresses views">
-                <label for="addressViewAddEdit">Add / Edit</label>
-                <label for="addressViewManualGigs">Manual Gigs</label>
-                <label for="addressViewWorkLibrary">Work Library</label>
+                <label for="addressViewAddEdit">Add / Edit Address</label>
+                <label for="addressViewManualGigs">Manual Jobs</label>
+                <label for="addressViewWorkLibrary">Saved Properties</label>
                 <label for="addressViewSaved">Saved Addresses</label>
             </div>
 
@@ -237,7 +240,7 @@
                 </div>
 
                 <div class="addressViewPane" data-address-view="manual-gigs">
-                    <h3>Manual Gig</h3>
+                    <h3>Manual Job</h3>
                     <p class="tiny muted">
                         Add paid work such as HNP without turning it into an InspectorADE job.
                         Multiple gigs may share one physical address and one route stop.
@@ -255,7 +258,7 @@
                         </label>
                         <div class="row2">
                             <label>
-                                Company / source *
+                                Company *
                                 <select id="gigSource" required>
                                     <option value="HNP">HNP</option>
                                     <option value="OTHER">Other</option>
@@ -267,7 +270,7 @@
                             </label>
                         </div>
                         <label>
-                            Expected pay (optional)
+                            Expected Pay (optional)
                             <input
                                 type="number"
                                 id="gigExpectedPay"
@@ -282,7 +285,7 @@
                                 <input type="date" id="gigDueDate" />
                             </label>
                             <label>
-                                Completed Date (optional)
+                                Date Completed (optional)
                                 <input type="date" id="gigCompletedDate" />
                             </label>
                         </div>
@@ -291,7 +294,7 @@
                             <textarea id="gigNotes"></textarea>
                         </label>
                         <div class="btnRow">
-                            <button type="submit" class="btn">Save Gig</button>
+                            <button type="submit" class="btn">Save Job</button>
                             <button
                                 id="cancelGigEdit"
                                 type="button"
@@ -302,13 +305,13 @@
                             </button>
                         </div>
                         <p id="gigStatus" class="tiny muted">
-                            Manual gigs stay separate from InspectorADE prediction history.
+                            Manual jobs stay separate from InspectorADE prediction history.
                         </p>
                     </form>
-                    <h3>Manual Gigs</h3>
+                    <h3>Manual Jobs</h3>
                     <p class="tiny muted">
-                        Check Include in Route beside the gigs you want on today's route.
-                        New manual gigs start unchecked.
+                        Save a job first, then check Include in Route to add it to your route.
+                        New jobs start unchecked.
                     </p>
                     <div class="btnRow">
                         <button
@@ -316,28 +319,27 @@
                             type="button"
                             class="btn btnSmall"
                         >
-                            Sync Gigs to Workbook
+                            Sync Jobs to Workbook
                         </button>
                     </div>
                     <p id="gigHandoffStatus" class="tiny muted">
-                        Sync is manual. It sends the current gig records to the workbook handoff without changing InspectorADE history.
+                        Send manual jobs to the workbook explicitly without changing InspectorADE history.
                     </p>
                     <ul id="gigList"></ul>
                 </div>
 
                 <div class="addressViewPane" data-address-view="work-library">
-                    <h3>Manual Work Library</h3>
+                    <h3>Saved Properties</h3>
                     <p class="tiny muted">
-                        Reusable manual properties are kept separately from today's route
-                        and from InspectorADE address-correction memory.
+                        Save properties for future jobs and schedule repeat visits. These properties are separate from InspectorADE address corrections.
                     </p>
                     <div class="btnRow">
                         <button id="syncManualWork" type="button" class="btn btnSmall">
-                            Sync Library
+                            Sync Properties
                         </button>
                     </div>
                     <p id="manualWorkStatus" class="tiny muted">
-                        Saving a manual gig also attempts to save its property permanently
+                        Saving a manual job also attempts to save its property permanently
                         in Google Drive.
                     </p>
                     <input
@@ -346,14 +348,14 @@
                         class="addressViewChoice"
                     />
                     <label class="showArchivedControl" for="showArchivedManualWork">
-                        Show Archived
+                        Show Archived Properties
                     </label>
                     <ul id="manualWorkList"></ul>
                 </div>
 
                 <div class="addressViewPane" data-address-view="saved-addresses">
                     <h3>Saved Addresses</h3>
-                    <button id="manageStreetCorrections" class="btn btnSmall" type="button">Manage Street Corrections</button>
+                    <button id="manageStreetCorrections" class="btn btnSmall" type="button">Address Corrections</button>
                     <p id="streetCorrectionManageStatus" class="tiny muted" role="status" aria-live="polite"></p>
                     <div id="streetCorrectionManagePanel" class="streetCorrectionManagePanel" hidden>
                         <label for="streetCorrectionRuleChoice">Learned street corrections</label>
@@ -370,15 +372,15 @@
                         </label>
                         <div class="addressFilterRow">
                             <label for="addressSourceFilter">
-                                Company / source
+                                Company
                                 <select id="addressSourceFilter">
                                     <option value="All">All companies / sources</option>
                                 </select>
                             </label>
                             <label for="addressTownFilter">
-                                Town
+                                City
                                 <select id="addressTownFilter">
-                                    <option value="All">All towns</option>
+                                    <option value="All">All cities</option>
                                 </select>
                             </label>
                             <label for="addressCountyFilter">
@@ -389,7 +391,7 @@
                             </label>
                         </div>
                         <label for="addressPinFilter">
-                            Map pin
+                            Map Status
                             <select id="addressPinFilter">
                                 <option value="All">All addresses</option>
                                 <option value="Has pin">Has pin</option>
@@ -399,10 +401,10 @@
                         </label>
                         <p id="addressFilterCount" class="tiny muted" aria-live="polite"></p>
                     </div>
-                    <button id="bulkPinOpen" type="button" class="btn btnSmall">Find Missing Pins</button>
+                    <button id="bulkPinOpen" type="button" class="btn btnSmall">Find Missing Locations</button>
                     <p id="bulkPinStatus" class="tiny" role="status" aria-live="polite"></p>
                     <dialog id="bulkPinDialog" class="panel" aria-labelledby="bulkPinTitle" style="max-width:min(480px,90vw);border-radius:12px;">
-                        <h3 id="bulkPinTitle">Find missing map pins</h3>
+                        <h3 id="bulkPinTitle">Find Missing Locations</h3>
                         <p class="tiny muted">Select unattempted addresses needing pins in your current filters. This does not add them to a route. High-confidence matches are saved; uncertain matches are remembered on this device. Use Needs review to edit or explicitly retry them.</p>
                         <div class="btnRow">
                             <button id="bulkPinSelectAll" type="button" class="btn btnSmall">Select all (up to 100)</button>
@@ -431,12 +433,12 @@
 
         <!-- Route Builder -->
         <section id="routePage" class="section appPage" data-page="route" hidden>
-            <h2>Route Builder</h2>
+            <h2>Route Planner</h2>
 
             <div class="plannerContext panel">
                 <div class="inlineHeader plannerRouteHeader">
                     <label class="plannerRouteChoiceLabel">
-                        Route to use
+                        Select Route
                         <select id="routeChoice">
                             <option value="google">Google Route</option>
                             <option value="basic">Basic Route</option>
@@ -449,8 +451,7 @@
 
 
 
-                <details class="plannerUtilities">
-                    <summary>Route tools &amp; maintenance</summary>
+                <div class="plannerUtilities">
                     <div class="plannerToolsGrid">
                         <div class="plannerToolGroup plannerToolPrimary">
                             <div class="plannerOptimizeControls" aria-label="Route optimization">
@@ -465,7 +466,7 @@
                                 </div>
                                 <div class="btnRow">
                                     <button id="optimizeRoute" type="button" class="btn btnSmall">
-                                        Optimize Basic Route
+                                        Optimize Route (Basic)
                                     </button>
                                     <button
                                         id="googleOptimizeRoute"
@@ -473,48 +474,36 @@
                                         class="btn btnSmall"
                                         disabled
                                     >
-                                        Optimize Google Route
+                                        Optimize Route (Google)
                                     </button>
                                 </div>
                                 <p id="routeOptimizeFeedback" class="tiny muted" role="status" aria-live="polite" aria-atomic="true">
                                     Optimization progress and results appear here.
                                 </p>
                             </div>
+                        </div>
+                        <div class="plannerToolGroup plannerWorkbookTools">
+                            <h4>Workbook</h4>
                             <div class="btnRow">
-                                <button id="exportRoute" type="button" class="btn btnSmall">
-                                    Open in Google Maps
+                            <button
+                                    id="checkWorkbookRoute"
+                                    type="button"
+                                    class="btn btnSmall"
+                                >
+                                    Check for New Jobs
                                 </button>
-                                <button
+                            <button
                                     id="sendRouteOrder"
                                     type="button"
                                     class="btn btnSmall"
                                     disabled
                                 >
-                                    Send Route Order to Workbook
-                                </button>
-                                <button
-                                    id="checkWorkbookRoute"
-                                    type="button"
-                                    class="btn btnSmall"
-                                >
-                                    Check Workbook Route
-                                </button>
-                                <button id="clearRoute" type="button" class="btn btnSmall">
-                                    Clear Route
-                                </button>
-                                <button id="clearEntireLocalPlan" type="button" class="btn btnSmall">
-                                    Clear Entire Route Plan
-                                </button>
-                                <button
-                                    id="downloadGarminGpx"
-                                    type="button"
-                                    class="btn btnSmall"
-                                >
-                                    Download Garmin GPX
+                                    Send Route Order
                                 </button>
                             </div>
+                            <p class="tiny muted">Send the displayed route order to the workbook.</p>
                             <p id="workbookRouteCheckStatus" class="tiny muted" role="status" aria-live="polite">
-                                Check Workbook Route loads new jobs and saved address corrections.
+                                Check for New Jobs loads new jobs and saved address corrections.
                             </p>
                             <div id="newRouteAvailable" class="plannerNotice" hidden>
                                 <p id="newRouteAvailableStatus" class="tiny"></p>
@@ -522,34 +511,58 @@
                                     Start New Route
                                 </button>
                             </div>
-                            <div id="routeMapLinks" class="btnRow" hidden></div>
                             <p id="workbookRouteOrderStatus" class="tiny muted"></p>
                         </div>
-                        <div class="plannerToolGroup plannerToolSecondary">
-                            <h4>Clear work</h4>
+                    </div>
+                    <div class="frnSectionGrid">
+                        <details id="routeMapTools" class="frnDisclosure">
+                    <summary>Maps &amp; Navigation<span class="frnDisclosureDescription">Open Google Maps or export to Garmin.</span></summary>
                             <div class="btnRow">
-                                <button
+                            <button id="exportRoute" type="button" class="btn btnSmall">
+                                    Open in Google Maps
+                                </button>
+                            <button
+                                    id="downloadGarminGpx"
+                                    type="button"
+                                    class="btn btnSmall"
+                                >
+                                    Download Garmin GPX
+                                </button>
+                            </div>
+                            <div id="routeMapLinks" class="btnRow" hidden></div>
+                </details>
+                        <details id="routeClearTools" class="frnDisclosure">
+                    <summary>Clear Route &amp; Jobs<span class="frnDisclosureDescription">Clear a route or remove specific types of work.</span></summary>
+                            <div class="btnRow">
+                            <button id="clearRoute" type="button" class="btn btnSmall">
+                                    Clear Route
+                                </button>
+                            <button id="clearEntireLocalPlan" type="button" class="btn btnSmall">
+                                    Clear Entire Route Plan
+                                </button>
+                            <button
                                     id="clearInspectorAdeJobs"
                                     type="button"
                                     class="btn btnSmall"
                                 >
                                     Clear InspectorADE Jobs
                                 </button>
-                                <button
+                            <button
                                     id="clearManualGigWork"
                                     type="button"
                                     class="btn btnSmall"
                                 >
-                                    Clear Manual Gig Work
+                                    Clear Manual Jobs
                                 </button>
                             </div>
                             <p class="tiny muted">
                                 Clear only that type of work from both saved routes.
                                 Saved addresses are kept.
                             </p>
-                        </div>
-                    </div>
+
                 </details>
+                    </div>
+                </div>
                 <div id="googleRouteSignIn" class="googleRouteSignIn"></div>
                 <p id="googleRouteAuthStatus" class="tiny muted">
                     Google road optimization requires the approved company Google
@@ -557,8 +570,8 @@
                 </p>
 
                 <div class="plannerSettingsGrid">
-                    <details id="routePlanControls" class="panel">
-                        <summary>Plan across multiple days (optional)</summary>
+                    <details id="routePlanControls" class="panel frnDisclosure">
+                        <summary>Multi-Day Planning<span class="frnDisclosureDescription">Organize jobs across several days.</span></summary>
                         <div class="inlineHeader">
                             <h3>Multi-Day Plan</h3>
                             <label>
@@ -599,8 +612,8 @@
                         </details>
                     </details>
 
-                    <div id="workdayControls" class="panel plannerWorkday">
-                        <h3>Workday</h3>
+                    <details id="workdayControls" class="panel plannerWorkday frnDisclosure">
+                        <summary>Workday Schedule<span class="frnDisclosureDescription">Set departure, finish and Home By times.</span></summary>
                         <div class="workdayFields">
                             <label>
                                 Route date
@@ -631,11 +644,11 @@
                             </div>
                         </div>
                         <p id="routeDayContextStatus" class="tiny muted"></p>
-                    </div>
+                    </details>
                 </div>
 
-                <details class="plannerSummaryDetails" id="plannerSummaryDetails">
-                    <summary>Route summary <span class="tiny muted">— stops, work, pay &amp; timing</span></summary>
+                <details class="plannerSummaryDetails frnDisclosure" id="plannerSummaryDetails">
+                    <summary>Route Summary<span class="frnDisclosureDescription">Stops, work, pay &amp; timing.</span></summary>
                     <div id="plannerDaySummary" class="plannerDaySummary" aria-live="polite"></div>
                     <p id="routePaySummary" class="tiny">
                         Google Route expected pay: no InspectorADE or manual gig pay attached.
@@ -657,25 +670,19 @@
                     <button id="completeAndNavigateNext" type="button" class="btn" disabled>
                         Done &amp; Navigate Next
                     </button>
-                    <button id="pauseRoute" type="button" class="btn" disabled>
-                        Pause Route
-                    </button>
-                    <button id="resumeRoute" type="button" class="btn" disabled>
-                        Resume Route
-                    </button>
                 </div>
                 <div class="btnRow">
-                    <button id="replanRemaining" type="button" class="btn" disabled>Replan Remaining From Here</button>
+                    <button id="replanRemaining" type="button" class="btn" disabled>Replan Remaining Stops</button>
                 </div>
-                <details id="manualRouteInsertion">
-                    <summary class="btn" style="box-sizing:border-box;">Add Job to Current Route</summary>
-                    <p class="tiny">1. Select Google Route above. 2. Enter a new address or choose a saved address below. 3. Tap Optimize New Stop Only, review the placement, then Continue or Cancel.</p>
+                <details id="manualRouteInsertion" class="frnDisclosure">
+                    <summary>Add Stop to Route<span class="frnDisclosureDescription">Find a position without reordering existing stops.</span></summary>
+                    <p class="tiny">Select Google Route. Find a saved address or enter a new one. Find Best Position, then review and add it, or cancel. Your existing stops stay in the same order.</p>
                     <div class="btnRow">
-                        <button id="manualRouteNewAddress" type="button" class="btn">Enter New Address</button>
+                        <button id="manualRouteNewAddress" type="button" class="btn">Add New Address</button>
                     </div>
-                    <p class="tiny muted">This inserts an address-only stop. For paid work, use Addresses → Manual Gigs and Include in Route. Already routed or assigned addresses may not be eligible here.</p>
+                    <p class="tiny muted">This adds an address-only stop. For paid work, use Addresses → Manual Jobs and Include in Route. Already routed or assigned addresses may not be eligible.</p>
                 <div class="btnRow" aria-label="Search insertable saved addresses">
-                    <label for="googleInsertStopSearch" class="tiny">Search saved addresses</label>
+                    <label for="googleInsertStopSearch" class="tiny">Find Saved Address</label>
                     <input
                         id="googleInsertStopSearch"
                         type="search"
@@ -699,15 +706,26 @@
                     </label>
                 </div>
                 <div class="btnRow" aria-label="Insert one saved stop">
-                    <label for="googleInsertStopChoice" class="tiny">New stop</label>
+                    <label for="googleInsertStopChoice" class="tiny">Select Address</label>
                     <select id="googleInsertStopChoice" aria-label="Saved address to insert">
                         <option value="">Choose a saved address</option>
                     </select>
                     <button id="googleInsertStop" type="button" class="btn btnSmall" disabled>
-                        Optimize New Stop Only
+                        Find Best Position
                     </button>
                 </div>
                     <p id="manualRouteInsertionStatus" class="tiny" role="status" aria-live="polite" aria-atomic="true"></p>
+                </details>
+                <details id="routePauseControls" class="frnDisclosure">
+                    <summary>Pause / Resume Route<span class="frnDisclosureDescription">Temporarily stop or resume FRN navigation actions.</span></summary>
+                            <div class="btnRow">
+                    <button id="pauseRoute" type="button" class="btn" disabled>
+                        Pause Route
+                    </button>
+                    <button id="resumeRoute" type="button" class="btn" disabled>
+                        Resume Route
+                    </button>
+                            </div>
                 </details>
                 <p id="assumedRouteLocationStatus" class="tiny" role="status" aria-live="polite" hidden></p>
                 <p class="tiny muted routeNavigationHint">
@@ -761,16 +779,16 @@
             </section>
 
             <dialog id="remainingReplanDialog" class="panel" aria-labelledby="remainingReplanTitle" style="max-width: min(480px, 90vw); border-radius: 12px;">
-                <h3 id="remainingReplanTitle">Replan remaining stops</h3>
+                <h3 id="remainingReplanTitle">Where are you starting from?</h3>
                 <p class="tiny muted">Only the selected route for this Day changes. No work is completed. GPS is requested only when you choose a GPS action and is not saved. Google routing sends the selected starting point to Google.</p>
                 <div class="btnRow">
-                    <button id="replanGps" type="button" class="btn btnSmall">Use current GPS</button>
-                    <button id="replanHeading" type="button" class="btn btnSmall">Use Heading Here</button>
+                    <button id="replanGps" type="button" class="btn btnSmall">Use My Current Location</button>
+                    <button id="replanHeading" type="button" class="btn btnSmall">Use Saved Location</button>
                 </div>
                 <details id="replanAddressPicker">
                     <summary id="replanAddressSummary">Choose starting address</summary>
                     <div class="btnRow">
-                        <button id="replanFindNearby" type="button" class="btn btnSmall">Find nearby (GPS)</button>
+                        <button id="replanFindNearby" type="button" class="btn btnSmall">Find Nearby Addresses</button>
                     </div>
                     <div role="group" aria-label="Search radius in miles" class="btnRow">
                         <button id="replanRadius1" type="button" class="btn btnSmall" aria-pressed="false">1 mi</button>
@@ -791,20 +809,20 @@
                 <p id="replanStatus" class="tiny" role="status" aria-live="polite"></p>
                 <p id="replanOriginSummary" class="tiny"></p>
                 <ol id="replanPreview" style="max-height: 35vh; overflow-y: auto;" hidden></ol>
-                <div class="btnRow">
-                    <button id="replanApply" type="button" class="btn" disabled>Apply Route</button>
+                <div class="btnRow frnDialogActions">
+                    <button id="replanApply" type="button" class="btn" disabled>Use This Route</button>
                     <button id="replanCancel" type="button" class="btn">Cancel</button>
                 </div>
             </dialog>
 
             <dialog id="assumedRouteLocationDialog" class="panel" aria-labelledby="assumedRouteLocationTitle" aria-describedby="assumedRouteLocationDescription" style="max-width: min(440px, 90vw); border-radius: 12px;">
-                <h3 id="assumedRouteLocationTitle">Assume I'm at this address?</h3>
+                <h3 id="assumedRouteLocationTitle">Use this address as my location?</h3>
                 <p id="assumedRouteLocationAddress"></p>
                 <p id="assumedRouteLocationDescription" class="tiny">
                     This will be your assumed location, not GPS. No jobs will be marked completed and your route will not change.
                 </p>
                 <div class="btnRow">
-                    <button id="assumedRouteLocationContinue" type="button" class="btn btnSmall">Continue</button>
+                    <button id="assumedRouteLocationContinue" type="button" class="btn btnSmall">Confirm Location</button>
                     <button id="assumedRouteLocationCancel" type="button" class="btn btnSmall">Cancel</button>
                 </div>
             </dialog>
@@ -814,28 +832,28 @@
                 <p>Google will insert only the new stop, keeping the existing stop order and ending at Home.</p>
                 <p id="googleInsertionHeadingSummary" class="tiny"></p>
                 <div class="btnRow">
-                    <button id="googleInsertionUseHeading" type="button" class="btn btnSmall">Use Heading Here</button>
+                    <button id="googleInsertionUseHeading" type="button" class="btn btnSmall">Use Saved Location</button>
                     <button id="googleInsertionUseGps" type="button" class="btn btnSmall">Use GPS</button>
                     <button id="googleInsertionOriginCancel" type="button" class="btn btnSmall">Cancel</button>
                 </div>
             </dialog>
 
             <dialog id="manualRouteAddressDialog" class="panel" aria-labelledby="manualRouteAddressTitle" style="max-width: min(480px, 90vw); max-height: 85vh; overflow: auto; border-radius: 12px;">
-                <h3 id="manualRouteAddressTitle">Enter New Address</h3>
+                <h3 id="manualRouteAddressTitle">Add New Address</h3>
                 <p class="tiny muted">Save the address, then review where to add it. Saving alone does not change your route.</p>
                 <div id="manualRouteAddressFormHost"></div>
                 <button id="manualRouteAddressCancel" type="button" class="btn">Cancel</button>
             </dialog>
 
             <dialog id="googleInsertionPreviewDialog" class="panel" aria-labelledby="googleInsertionPreviewTitle" aria-describedby="googleInsertionPreviewBacktrack" style="max-width: min(480px, 90vw); border-radius: 12px;">
-                <h3 id="googleInsertionPreviewTitle">Review new stop</h3>
+                <h3 id="googleInsertionPreviewTitle">Review Stop Placement</h3>
                 <p id="googleInsertionPreviewAddress"></p>
                 <p id="googleInsertionPreviewPosition" class="tiny" style="white-space: pre-line;"></p>
                 <p id="googleInsertionPreviewMap" class="tiny"></p>
                 <p id="googleInsertionPreviewBacktrack" class="tiny" role="status" aria-live="polite"></p>
-                <p class="tiny muted">This is a proposed route position, not live GPS. Your saved route stays unchanged until Continue.</p>
+                <p class="tiny muted">This is a proposed route position, not live GPS. Your saved route stays unchanged until Add to Route.</p>
                 <div class="btnRow">
-                    <button id="googleInsertionPreviewContinue" type="button" class="btn btnSmall">Continue</button>
+                    <button id="googleInsertionPreviewContinue" type="button" class="btn btnSmall">Add to Route</button>
                     <button id="googleInsertionPreviewCancel" type="button" class="btn btnSmall">Cancel</button>
                 </div>
             </dialog>
@@ -847,6 +865,9 @@
 
         <section class="section appPage" data-page="settings" hidden>
             <h2>Settings</h2>
+            <div class="frnSectionGrid frnSettingsGrid">
+                <details id="locationSettings" class="frnDisclosure">
+                    <summary>Location Settings<span class="frnDisclosureDescription">Manage your Geoapify key.</span></summary>
             <form id="settingsForm">
                 <label>
                     Geoapify API key
@@ -877,18 +898,23 @@
                     GitHub or placed in a route link.
                 </p>
             </form>
-            <hr />
-            <h3>App</h3>
+
+                </details>
+                <details id="appUpdates" class="frnDisclosure">
+                    <summary>App Updates<span class="frnDisclosureDescription">Refresh FRN without clearing saved work.</span></summary>
             <div class="btnRow">
                 <button id="updateApp" type="button" class="btn btnSmall">
                     Update App
                 </button>
             </div>
             <p id="updateAppStatus" class="tiny muted">
-                Reload Free Map Router and refresh the app cache. Your saved
+                Reload FRN and refresh the app cache. Your saved
                 addresses and routes stay on this device.
             </p>
-            <hr />
+
+                </details>
+                <details id="deviceBackupTools" class="frnDisclosure">
+                    <summary>Device Backup<span class="frnDisclosureDescription">Download or restore a recovery file.</span></summary>
             <div id="fmrLocalBackup">
             <h3>Backup</h3>
             <label id="fmrDeviceRecoveryChoice"><input type="checkbox" id="deviceRecoveryFile" /> Device recovery file (for the move to the new web address)</label>
@@ -910,7 +936,10 @@
                 Save the downloaded backup file in Google Drive.
             </p>
             </div>
-            <h3>Google Drive</h3>
+
+                </details>
+                <details id="driveBackupTools" class="frnDisclosure">
+                    <summary>Google Drive Backup<span class="frnDisclosureDescription">Back up or restore saved data.</span></summary>
             <div class="btnRow">
                 <button
                     id="backupGoogleDrive"
@@ -928,10 +957,13 @@
                 </button>
             </div>
             <p id="googleDriveStatus" class="tiny muted">
-                Back Up Now remains the whole-app recovery snapshot. Manual Work
-                Library properties and permanent address corrections use their own
+                Back Up Now remains the whole-app recovery snapshot. Saved
+                Properties and permanent address corrections use their own
                 small Drive files.
             </p>
+
+                </details>
+            </div>
             <p id="googleDriveInboxStatus" class="tiny muted">
                 Workbook route details appear here after a route check.
             </p>
@@ -993,16 +1025,16 @@
         <script src="routing.js?v=1.8.0"></script>
         <script src="garmin-gpx.js?v=1.2.0"></script>
         <script src="vendor/leaflet.js?v=1.9.4"></script>
-        <script src="manual-gigs.js?v=2.1.15"></script>
+        <script src="manual-gigs.js?v=2.1.16"></script>
         <script src="work-item-planning-runtime.js?v=1.0.1"></script>
         <script src="gig-handoff-ui.js?v=1.0.2"></script>
-        <script src="route-work-controls.js?v=1.0.2"></script>
+        <script src="route-work-controls.js?v=1.0.3"></script>
         <script src="planner-model.js?v=1.0.0"></script>
         <script src="route-plan-controls.js?v=1.0.2"></script>
-        <script src="assumed-route-location.js?v=1.0.0"></script>
-        <script src="remaining-replan.js?v=1.5.0"></script>
-        <script src="app.js?v=3.36.31"></script>
-        <script src="google-route-browser.js?v=1.13.3"></script>
+        <script src="assumed-route-location.js?v=1.0.1"></script>
+        <script src="remaining-replan.js?v=1.5.1"></script>
+        <script src="app.js?v=3.36.32"></script>
+        <script src="google-route-browser.js?v=1.13.4"></script>
         <script src="garmin-export-ui.js?v=1.2.0"></script>
     </body>
 </html>

@@ -29,7 +29,7 @@ test("compact button dimensions apply only to the Build Route page", () => {
     const navigation = cssRule("#routePage .plannerExecutionActions > .btn");
     assert.match(navigation, /flex:\s*0 1 auto\s*;/);
     assert.match(html, /id="routePage"/);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
 });
 
 test("existing route actions, labels, and the full tools dropdown remain present", () => {
@@ -45,6 +45,6 @@ test("existing route actions, labels, and the full tools dropdown remain present
     for (const id of ids) {
         assert.equal(routePage.split('id="' + id + '"').length - 1, 1, id);
     }
-    assert.match(routePage, /<details class="plannerUtilities">/);
-    assert.match(routePage, /<summary>Route tools &amp; maintenance<\/summary>/);
+    assert.match(routePage, /<div class="plannerUtilities">/);
+    assert.match(routePage, /<details id="routeMapTools" class="frnDisclosure">/);
 });

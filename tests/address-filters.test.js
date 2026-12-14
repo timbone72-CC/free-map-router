@@ -130,7 +130,8 @@ test("Saved Addresses UI connects four filters and starts at all addresses", () 
         "addressFilterCount",
     ]) assert.match(savedPane[1], new RegExp(`id="${id}"`));
     assert.match(savedPane[1], /<option value="All">All companies \/ sources<\/option>/);
-    assert.match(savedPane[1], /<option value="All">All towns<\/option>/);
+    assert.match(savedPane[1], /<option value="All">All cities<\/option>/);
+    assert.match(app, /els\.addressTownFilter,\s*\["All", \.\.\.options\.towns\],\s*"All cities"/);
     assert.match(savedPane[1], /<option value="All">All counties<\/option>/);
     assert.ok(html.indexOf("address-filters.js?v=1.2.0") < html.indexOf("app.js?v="));
     assert.doesNotMatch(savedPane[1], /localStorage|sessionStorage|onchange=/);

@@ -11,9 +11,9 @@ function scriptIndex(filename) {
     return html.indexOf(`src="${filename}`);
 }
 
-test("manual gigs surface owns one explicit Sync Gigs to Workbook action", () => {
+test("manual gigs surface owns one explicit Sync Jobs to Workbook action", () => {
     assert.match(html, /id="syncGigsToWorkbook"/);
-    assert.match(html, />\s*Sync Gigs to Workbook\s*</);
+    assert.match(html, />\s*Sync Jobs to Workbook\s*</);
     assert.match(html, /id="gigHandoffStatus"/);
     assert.doesNotMatch(uiSource, /setInterval|setTimeout|MutationObserver/);
 });

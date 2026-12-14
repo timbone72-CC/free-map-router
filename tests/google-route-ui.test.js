@@ -12,11 +12,11 @@ test("Build Route exposes separate free and Google road optimizers", () => {
     const html = read("index.html");
     assert.match(html, /id="optimizeRoute"/);
     assert.match(html, /id="googleOptimizeRoute"/);
-    assert.match(html, /Optimize Google Route/);
-    assert.doesNotMatch(html, /Optimize Google Route \(Test\)/);
+    assert.match(html, /Optimize Route \(Google\)/);
+    assert.doesNotMatch(html, /Optimize Route \(Google\) \(Test\)/);
     assert.match(html, /id="googleRouteSignIn"/);
     assert.match(html, /google-route-contract\.js\?v=1\.5\.0/);
-    assert.match(html, /google-route-browser\.js\?v=1\.13\.3/);
+    assert.match(html, /google-route-browser\.js\?v=1\.13\.4/);
 });
 
 test("app owns Google route application through a narrow bridge", () => {

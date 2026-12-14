@@ -709,7 +709,7 @@ test("stalled backend workbook checks time out with a manual recovery instructio
             error instanceof GoogleRouteBrowserError &&
             error.statusCode === 408 &&
             error.code === "WORKBOOK_INBOX_TIMEOUT" &&
-            error.message.includes("Check Workbook Route"),
+            error.message.includes("Check for New Jobs"),
     );
 });
 
