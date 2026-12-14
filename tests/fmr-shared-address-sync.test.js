@@ -587,7 +587,7 @@ test("actual workbook refresh and projection guard recover shared changes before
     const plan=history.normalizeRouteHistory({version:7,activePlan:multi,pending:null},new Set([a.id]));
     assert.equal(plan.activePlan.days.length,2);
     assert.ok(plan.activePlan.days[1].google.routeIds.includes(a.id));
-    const context={...history,...inbox,...corrections,localStorage,
+    const context={...history,...inbox,...corrections,...contract,localStorage,
         FMRRouteConnection:{isConnected:()=>true},FMRRouteWorkClear:require("../route-work-clear.js"),
         driveInboxSyncPromise:null,workbookInboxApplying:false,editingJobId:null,routeOrderSendPromise:null,
         googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,jobs:[a],routeHistory:plan,routeIds:plan.google?.routeIds.slice()||[],
@@ -613,8 +613,19 @@ test("actual workbook refresh and projection guard recover shared changes before
     assert.match(controls.getProjectionBlock().reason,/Apply or cancel the remaining-route preview/);
     assert.throws(()=>controls.clearEntireLocalPlan(),/Finish the current edit or route operation first/);
     assert.equal(localStorage.getItem(history.STORAGE_KEY),beforePreview);
+    const independentStop=contract.normalizeStop({id:"independent-manual",address:"999 Independent Way, Elk City, OK 73644"});
+    const addedIndependent=await controls.ensureLibraryStop(independentStop);
+    assert.equal(addedIndependent.id,independentStop.id);
+    assert.ok(context.jobs.some(job=>job.id===independentStop.id));
+    assert.equal(context.pendingRemainingReplan.context.slot,"google");
     context.pendingRemainingReplan=null;
     assert.equal(controls.canAutoRefresh(),true);
+    context.pendingRemainingReplan={context:{slot:"google"}};
+    await assert.rejects(
+        controls.ensureLibraryStop({...a,notes:"unrelated existing edit"}),
+        /Finish the current edit and connect before adding work\./,
+    );
+    context.pendingRemainingReplan=null;
     let checks=0;
     f.local.canProject=args=>{
         checks++;
@@ -630,7 +641,8 @@ test("actual workbook refresh and projection guard recover shared changes before
     assert.equal(context.FMRSharedAddressControls.getProjectionBlock().canClearPlan,true);
     assert.equal(context.FMRSharedAddressControls.getProjectionBlock().addresses[0],a.address);
     assert.equal(context.jobs[0].notes,a.notes);
-    assert.equal(f.calls.length,0);
+    assert.equal(f.calls.length,1);
+    assert.equal(f.calls[0].operation.changes[0].localId,independentStop.id);
     assert.equal(context.FMRSharedAddressControls.clearEntireLocalPlan(),true);
     assert.equal(history.readRouteHistory(localStorage).activePlan.days.length,1);
     assert.equal(history.readRouteHistory(localStorage).activePlan.workItems.length,0);

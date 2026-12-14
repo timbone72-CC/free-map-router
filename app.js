@@ -3222,6 +3222,10 @@ let sharedAddressController = null;
 let sharedCorrectionQueue = null;
 let sharedAddressSaveBusy = false;
 let sharedProjectionBlock = null;
+// Only the Manual Job new-address owner may temporarily project one exact
+// previously unknown stop while a remaining-route preview is open. Existing
+// edits and deleted-address re-adds never receive this authorization.
+let independentAddressSaveId = null;
 function routeProjectionBusyReason() {
     if (sharedAddressSaveBusy) return "An address or Home save is finishing.";
     if (typeof pendingBulkPins !== "undefined" && pendingBulkPins?.running) return "A missing-pin lookup is finishing.";
@@ -3350,16 +3354,31 @@ globalThis.FMRSharedAddressControls = Object.freeze({
     openSyncReview() { showPage("settings"); },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },
     async ensureLibraryStop(stop) {
-        if (!sharedAddressController || routeProjectionBusyReason()) throw Error("Finish the current edit and connect before adding work.");
+        // A remaining-route preview is temporary route UI state. The shared
+        // address owner still decides whether this new property is independent
+        // of the protected route; do not make an unrelated Manual Job wait for
+        // Apply or Cancel before it can be saved permanently.
         const controller=sharedAddressController;
+        if (!controller) throw Error("Finish the current edit and connect before adding work.");
         const deleted=await controller.wasDeleted(stop);
-        if(deleted)await controller.readdStop(stop);
-        else await controller.saveStop(stop,null);
-        const result=await (controller.resumeAddresses?.()??controller.resume());
-        if(result?.paused||result?.pending)throw Error("Address add needs shared synchronization review.");
-        const matches=jobs.filter(j=>[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>[stop.address,...(stop.addressAliases||[])].map(addressKey).includes(k)));
-        if(matches.length!==1)throw Error("Saved address could not be verified.");
-        return matches[0];
+        const stopKeys=[stop.address,...(stop.addressAliases||[])].map(addressKey);
+        const known=jobs.some(j=>j.id===stop.id||[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>stopKeys.includes(k)));
+        const busyReason=routeProjectionBusyReason();
+        const independentNewAddress=busyReason === "Apply or cancel the remaining-route preview." && !deleted && !known;
+        if (busyReason && !independentNewAddress) throw Error("Finish the current edit and connect before adding work.");
+        const previousIndependentAddressSaveId=independentAddressSaveId;
+        independentAddressSaveId=independentNewAddress?stop.id:null;
+        try {
+            if(deleted)await controller.readdStop(stop);
+            else await controller.saveStop(stop,null);
+            const result=await (controller.resumeAddresses?.()??controller.resume());
+            if(result?.paused||result?.pending)throw Error("Address add needs shared synchronization review.");
+            const matches=jobs.filter(j=>[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>stopKeys.includes(k)));
+            if(matches.length!==1)throw Error("Saved address could not be verified.");
+            return matches[0];
+        } finally {
+            independentAddressSaveId=previousIndependentAddressSaveId;
+        }
     },
     async savePreference(value, expected) {
         if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
@@ -3443,12 +3462,19 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
             const busyReason=routeProjectionBusyReason();
-            if (busyReason) {
+            const storedHistory=readRouteHistory(localStorage);
+            const protectedIds=currentProtectedRouteIds(storedHistory);
+            const independentAddressDuringReplan=Boolean(
+                busyReason === "Apply or cancel the remaining-route preview." &&
+                !homeChanged && !preferenceChanged && independentAddressSaveId &&
+                Array.isArray(changedLocalIds) && changedLocalIds.length === 1 &&
+                changedLocalIds[0] === independentAddressSaveId &&
+                !protectedIds.has(independentAddressSaveId),
+            );
+            if (busyReason && !independentAddressDuringReplan) {
                 sharedProjectionBlock={reason:busyReason+" Then Sync now.",addresses:[],canClearPlan:false};
                 return false;
             }
-            const storedHistory=readRouteHistory(localStorage);
-            const protectedIds=currentProtectedRouteIds(storedHistory);
             const confirmed=new Set(confirmedRemovedIds);
             if(confirmed.size){
                 try {verifyIncomingDeletionGigs(confirmedRemovedIds);}
