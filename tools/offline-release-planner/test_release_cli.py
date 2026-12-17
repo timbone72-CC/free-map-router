@@ -62,7 +62,7 @@ class Inputs(FakeCloud):
 
 
 class CliTests(unittest.TestCase):
-    def invoke(self, cloud, answer='', *, approved=None, sdk='595.0.0'):
+    def invoke(self, cloud, answer='', *, approved=None, sdk='595.0.0', tty=True):
         from cloud_release_backend import CloudBackend as RealBackend
         def backend(**kwargs):
             return RealBackend(**kwargs, probe=cloud.probe)
@@ -71,7 +71,7 @@ class CliTests(unittest.TestCase):
              patch('release_cli.CloudBackend', side_effect=backend), \
              patch('release_cli.approved_hash', return_value=approved if approved is not None else config_hash(normalized_service(cloud.v1()))), \
              patch('release_cli.installed_sdk_version', side_effect=sdk if callable(sdk) else None, return_value=sdk), \
-             patch('release_cli.sys.stdin.isatty', return_value=True):
+             patch('release_cli.sys.stdin.isatty', return_value=tty):
             return run(cloud.args, gh=cloud.gh, cloud_read=cloud.read,
                        ask=lambda _: answer, lock=lambda: _locked_home(Path(home)))
 
@@ -354,6 +354,48 @@ class CliTests(unittest.TestCase):
         cloud.args.execute = True
         with self.assertRaisesRegex(ValueError, 'not approved'):
             self.invoke(cloud, 'yes')
+        self.assertEqual(cloud.writes, [])
+
+    def test_remote_release_requires_exact_preflight_and_preserves_rollback(self):
+        for bad in (False, True):
+            with self.subTest(unhealthy=bad):
+                cloud = Inputs()
+                preflight = self.invoke(cloud, tty=False)
+                self.assertFalse(preflight['liveExecutionAuthorized'])
+                self.assertEqual(cloud.writes, [])
+                cloud.args.execute = True
+                with self.assertRaisesRegex(ValueError, 'Interactive owner terminal required'):
+                    self.invoke(cloud, tty=False)
+                self.assertEqual(cloud.writes, [])
+                cloud.args.approved_scope = 'a' * 64
+                with self.assertRaisesRegex(ValueError, 'Invalid remote release approval'):
+                    self.invoke(cloud, tty=False)
+                self.assertEqual(cloud.writes, [])
+                cloud.args.approved_scope = preflight['approvalScope']
+                cloud.bad_new = bad
+                result = self.invoke(cloud, tty=False)
+                self.assertEqual(result['phase'], 'rolledBack' if bad else 'activated')
+                self.assertEqual(cloud.writes, ['create', NEW, OLD] if bad else ['create', NEW])
+                self.assertEqual(cloud.v2()['traffic'][0]['revision'], PROD)
+
+    def test_remote_approval_not_usable_for_preflight_or_restoration(self):
+        cloud = Inputs()
+        cloud.args.approved_scope = 'a' * 64
+        with self.assertRaisesRegex(ValueError, 'Invalid remote release approval'):
+            self.invoke(cloud, tty=False)
+        cloud.args.execute = True
+        cloud.args.restoration_receipt = 'reviewed-receipt.json'
+        with self.assertRaisesRegex(ValueError, 'Remote approval not supported'):
+            self.invoke(cloud, tty=False)
+        self.assertEqual(cloud.writes, [])
+
+    def test_remote_approval_rejects_changed_sdk_transition(self):
+        cloud, approved, _ = self.sdk_cloud()
+        preflight = self.invoke(cloud, approved=approved, sdk='596.0.0', tty=False)
+        cloud.args.execute = True
+        cloud.args.approved_scope = preflight['approvalScope']
+        with self.assertRaisesRegex(ValueError, 'Invalid remote release approval'):
+            self.invoke(cloud, approved=approved, sdk='597.0.0', tty=False)
         self.assertEqual(cloud.writes, [])
 
     def test_authorized_release_through_real_components(self):

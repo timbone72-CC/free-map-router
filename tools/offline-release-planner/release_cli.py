@@ -180,6 +180,8 @@ DIAGNOSTIC_REASONS = {
     'Cannot safely acquire FRN release lock': 'The existing host lock could not be safely acquired.',
     'Interactive owner terminal required': 'An interactive owner terminal is required.',
     'Release not approved': 'The exact release scope was not confirmed.',
+    'Invalid remote release approval': 'Remote approval must match the exact preflight scope.',
+    'Remote approval not supported for restoration': 'Restoration still requires interactive owner confirmation.',
     'GitHub or build evidence changed': 'GitHub or build evidence changed during verification.',
     'State changed before mutation': 'The protected state changed before mutation.',
     'Cloud service changed before mutation': 'The service changed before mutation.',
@@ -248,6 +250,12 @@ def release_fingerprint(approved, read):
 def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release_lock,
         report=lambda stage: None):
     report('inputs')
+    remote_approval = getattr(args, 'approved_scope', None)
+    if remote_approval is not None:
+        require(args.execute and re.fullmatch(r'[0-9a-f]{64}', remote_approval),
+                'Invalid remote release approval')
+        require(not getattr(args, 'restoration_receipt', None),
+                'Remote approval not supported for restoration')
     require(args.pr > 0 and (args.build_id is None or BUILD_ID.fullmatch(args.build_id)),
             'Exact PR and optional build ID required')
     require(re.fullmatch(r'[^\s@]+@[^\s@]+', args.account), 'Designated account required')
@@ -271,6 +279,10 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
     if getattr(args, 'restoration_receipt', None):
         from isolated_cloud import load_restoration
         scope['restoration'] = load_restoration(args.restoration_receipt,scope['production'],scope['previous'],fingerprint)
+    # The authenticated host operator may relay explicit owner authorization.
+    # This fingerprint binds the exact preflight, not the owner's identity.
+    approval_scope = config_hash(dict(scope=scope, configurationFingerprint=fingerprint,
+                                      metadataEquivalence=equivalence))
     def authorize(requested):
         report('recheck')
         require(requested == scope, 'Unexpected approval scope')
@@ -278,10 +290,13 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
         require(current == identity, 'GitHub or build evidence changed')
         if args.execute:
             report('approval')
-            require(sys.stdin.isatty(), 'Interactive owner terminal required')
-            if equivalence is not None:
-                print(json.dumps({'metadataEquivalence': equivalence}, indent=2))
-            confirm(scope, ask)
+            if remote_approval is None:
+                require(sys.stdin.isatty(), 'Interactive owner terminal required')
+                if equivalence is not None:
+                    print(json.dumps({'metadataEquivalence': equivalence}, indent=2))
+                confirm(scope, ask)
+            else:
+                require(remote_approval == approval_scope, 'Invalid remote release approval')
         if equivalence is not None:
             require(installed_sdk_version() == equivalence['installedVersion'],
                     'Installed SDK version differs from live metadata')
@@ -304,6 +319,8 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
         bundle['plannerEvidence']['before'] = backend.capture()['snapshot']
         plan = prepare(bundle, fingerprint)['plan']
     output = dict(mode='read-only-preflight', scope=scope, plan=plan, liveExecutionAuthorized=False)
+    if not getattr(args, 'restoration_receipt', None):
+        output['approvalScope'] = approval_scope
     if equivalence is not None:
         output['metadataEquivalence'] = equivalence
     return output
@@ -317,7 +334,8 @@ def main():
     for field in ('production', 'account'):
         parser.add_argument('--'+field, required=True)
     parser.add_argument('--restoration-receipt', help='Explicit reviewed isolated restoration completion receipt')
-    parser.add_argument('--execute', action='store_true', help='Separately authorized candidate release; interactive confirmation required')
+    parser.add_argument('--execute', action='store_true', help='Separately authorized candidate release')
+    parser.add_argument('--approved-scope', help='Exact approvalScope from read-only preflight; only for an explicitly owner-authorized remote candidate release')
     args = parser.parse_args()
     stage = 'inputs'
     def report(value):
