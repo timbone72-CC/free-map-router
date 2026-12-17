@@ -218,9 +218,11 @@ def release_fingerprint(approved, read):
     from copy import deepcopy
     cfg = normalized_service(read(['run', 'services', 'describe', SERVICE, '--region='+REGION]))
     exact = config_hash(cfg)
-    if exact == approved:
-        return exact, None
     annotations = cfg['template']['metadata'].get('annotations')
+    # Exact-reference inputs without SDK metadata keep the original strict path.
+    if exact == approved and not (isinstance(annotations, dict) and
+                                  SDK_ANNOTATION in annotations):
+        return exact, None
     require(isinstance(annotations, dict) and
             annotations.get('run.googleapis.com/client-name') == 'gcloud',
             'Configuration drift')
@@ -230,12 +232,17 @@ def release_fingerprint(approved, read):
     rebuilt = deepcopy(cfg)
     rebuilt['template']['metadata']['annotations'][SDK_ANNOTATION] = SDK_REFERENCE_VERSION
     require(config_hash(rebuilt) == approved, 'Configuration drift')
-    require(installed_sdk_version() == current, 'Installed SDK version differs from live metadata')
-    # The backend and planner receive this exact hash, not a normalized-away
-    # SDK field. No later capture or mutation may adopt a different hash.
+    installed = installed_sdk_version()
+    require(isinstance(installed, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', installed),
+            'Installed SDK version differs from live metadata')
+    staged = deepcopy(cfg)
+    staged['template']['metadata']['annotations'][SDK_ANNOTATION] = installed
+    # Bind both exact hashes in advance. Only the named candidate's template
+    # may have the frozen installed version, never a subsequently observed one.
     return exact, dict(approvedFingerprint=approved, exactLiveFingerprint=exact,
+                       exactStagedFingerprint=config_hash(staged),
                        annotation=SDK_ANNOTATION, approvedVersion=SDK_REFERENCE_VERSION,
-                       liveVersion=current)
+                       liveVersion=current, installedVersion=installed)
 
 
 def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release_lock,
@@ -276,12 +283,14 @@ def run(args, *, gh=github_read, cloud_read=gcloud_read, ask=input, lock=release
                 print(json.dumps({'metadataEquivalence': equivalence}, indent=2))
             confirm(scope, ask)
         if equivalence is not None:
-            require(installed_sdk_version() == equivalence['liveVersion'],
+            require(installed_sdk_version() == equivalence['installedVersion'],
                     'Installed SDK version differs from live metadata')
         report('transaction')
         return dict(scope=scope, identity=current)
     backend = CloudBackend(scope=scope, expected_hash=fingerprint, authorize=authorize,
-                           transport=CloudTransport(args.account), read=read)
+                           transport=CloudTransport(args.account), read=read,
+                           sdk_transition=equivalence,
+                           sdk_version=installed_sdk_version)
     report('lock')
     if args.execute:
         result = execute_release(bundle, fingerprint, backend, lock=lock)
