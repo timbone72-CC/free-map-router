@@ -1884,7 +1884,7 @@ function googleInsertionCandidates(current = readRouteHistory(localStorage, save
     if (!current.google?.routeIds?.length) return [];
     const routeApi = globalThis.FMRRouteHistory;
     return jobs
-        .filter((job) => routeApi.canInsertSavedStop(current, job.id))
+        .filter((job) => routeApi.canInsertSavedStop(current, job.id, { repositionGig: true }))
         .map((job) => ({
             id: job.id,
             address: job.address,
@@ -1954,7 +1954,8 @@ function renderGoogleInsertionChoices() {
     for (const candidate of candidates) {
         const option = document.createElement("option");
         option.value = candidate.id;
-        option.textContent = candidate.address;
+        option.textContent = candidate.address +
+            (current.google.routeIds.includes(candidate.id) ? " — Manual Job (move)" : "");
         select.appendChild(option);
     }
     select.value = candidates.some((entry) => entry.id === selected)
@@ -1981,13 +1982,13 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
     }
     const fieldStart = history.google?.fieldStart === true;
     if (!fieldStart && fieldOrigin) throw new Error("The route starting mode changed. Nothing was inserted.");
-    if (!routeApi.canInsertSavedStop(history, newStopId)) {
+    if (!routeApi.canInsertSavedStop(history, newStopId, { repositionGig: true })) {
         throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
     }
     const currentHome = readHome(localStorage);
     const saved = readStops(localStorage).stops;
     const originalIds = history.google.routeIds.slice();
-    const ids = [...originalIds, newStopId];
+    const ids = [...originalIds.filter(id => id !== newStopId), newStopId];
     const savedStops = ids.map((id) => saved.find((item) => item.id === id));
     const displayedStops = ids.map((id) => jobs.find((item) => item.id === id));
     if (!currentHome || !savedStops.every(Boolean) ||
@@ -2085,7 +2086,7 @@ function prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
     if (home?.latitude == null || home?.longitude == null) {
         throw new Error("Verify the Home location before inserting a stop.");
     }
-    const ids = [...context.originalIds, newStopId];
+    const ids = [...context.originalIds.filter(id => id !== newStopId), newStopId];
     return {
         home: { ...home },
         ...(fieldOrigin ? { origin: { ...fieldOrigin.origin } } : {}),
