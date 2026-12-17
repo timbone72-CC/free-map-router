@@ -16,7 +16,7 @@
     const libraryKey="fmr_v1_manual_work_library";
     // Compatibility release: read and settle the new deletion journal,
     // but originate it only after a recovery-capable rollback revision exists.
-    const ORIGINATE_ADDRESS_DELETION=false;
+    const ORIGINATE_ADDRESS_DELETION=true;
     const check=(ok,code)=>{
         if(!ok)throw Object.assign(Error(code),{code});
     };
