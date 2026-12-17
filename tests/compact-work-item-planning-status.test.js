@@ -32,7 +32,7 @@ test("Job Planning collapses by default on desktop and phone", () => {
     assert.match(css, /#routePage #workItemPlanningPanel\s*\{[\s\S]*?max-width:\s*680px/);
     assert.match(css, /#routePage #workItemPlanningPanel > summary:focus-visible/);
     assert.match(html, /styles\.css\?v=1\.2\.15/);
-    assert.match(html, /app\.js\?v=3\.36\.32/);
+    assert.match(html, /app\.js\?v=3\.36\.33/);
     assert.match(html, /route-work-controls\.js\?v=1\.0\.3/);
     assert.match(loader, /work-item-planning-controls\.js\?v=1\.1\.2/);
 });

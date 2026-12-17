@@ -465,7 +465,10 @@
         const existingIds = snapshot.insertion ? stopIds.slice(0, -1) : stopIds;
         let history = routeHistoryContract.readRouteHistory(storage);
         const googleSnapshot = history.google;
-        if (!googleSnapshot || !sameIds(googleSnapshot.routeIds, existingIds)) {
+        const currentIds = snapshot.insertion
+            ? googleSnapshot?.routeIds.filter(id => id !== snapshot.insertion.newStopId)
+            : googleSnapshot?.routeIds;
+        if (!googleSnapshot || !sameIds(currentIds, existingIds)) {
             throw new GoogleRouteBrowserError(
                 "STALE_ROUTE",
                 "The Google route changed while it was being prepared. Try Google Optimize again.",
@@ -1346,7 +1349,9 @@
                     catch { /* keep the accepted local result */ }
                     const metrics = formatMetrics(result.response);
                     setInsertionStatus(
-                        "New stop inserted. All previous stops kept their order." +
+                        (expected.originalIds.includes(newStopId)
+                            ? "Manual job positioned. All other stops kept their order."
+                            : "New stop inserted. All previous stops kept their order.") +
                             (metrics ? ` ${metrics}.` : "") +
                             (prepared.context.enforceHomeBy
                                 ? formatScheduleOutcome(result.response, prepared.context)

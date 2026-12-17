@@ -2174,12 +2174,24 @@
             });
         }
 
-        function canInsertSavedStop(history, stopId) {
+        function canInsertSavedStop(history, stopId, { repositionGig = false } = {}) {
             const plan = history?.activePlan;
             const day = plan?.days?.find((item) => item.dayId === plan.activeDayId);
             const google = day?.google;
-            if (!google?.routeIds?.length || !stopId || google.routeIds.includes(stopId)) {
-                return false;
+            if (!google?.routeIds?.length || !stopId) return false;
+            if (google.routeIds.includes(stopId)) {
+                // Only an explicitly selected, gig-managed physical stop may move.
+                // A gig attached to an existing workbook or standalone stop stays put.
+                const refs = plan.workItems.filter(item => item.stopId === stopId);
+                const gigIds = google.gigIdsByStopId?.[stopId] || [];
+                return repositionGig && google.routeIds.length > 1 &&
+                    Boolean(google.gigManagedStopIds?.includes(stopId)) &&
+                    gigIds.length > 0 && refs.length === gigIds.length &&
+                    refs.every(item => item.kind === "gig" && gigIds.includes(item.workItemId)) &&
+                    !plan.days.some(item =>
+                        item.completedWorkItems?.some(done => done.stopId === stopId) ||
+                        item.completedStandaloneStops?.some(done => done.stopId === stopId)
+                    );
             }
             if (plan.days.some((item) =>
                 item.completedStandaloneStops?.some((completed) => completed.stopId === stopId)
@@ -2378,15 +2390,17 @@
             ) {
                 throw new Error("The active route changed during calculation. No stop was inserted.");
             }
-            if (!canInsertSavedStop(current, newStopId) ||
+            const repositionGig = originalIds.includes(newStopId);
+            if (!canInsertSavedStop(current, newStopId, { repositionGig }) ||
                 (validIds && !validIds.has(newStopId))) {
                 throw new Error("The new stop is no longer available on this route. No stop was inserted.");
             }
             if (
                 !Array.isArray(orderedIds) ||
-                orderedIds.length !== originalIds.length + 1 ||
+                orderedIds.length !== originalIds.length + (repositionGig ? 0 : 1) ||
                 orderedIds.filter((id) => id === newStopId).length !== 1 ||
-                !sameIds(orderedIds.filter((id) => id !== newStopId), originalIds)
+                !sameIds(orderedIds.filter((id) => id !== newStopId),
+                    originalIds.filter((id) => id !== newStopId))
             ) {
                 throw new Error("The proposed insertion changed existing stop order. No route was changed.");
             }
@@ -2414,15 +2428,17 @@
                         ...google,
                         routeIds: orderedIds,
                         optimizationStatus: "google_optimized",
-                        orderIdsByStopId: addExactIds("orderIdsByStopId"),
-                        workbookPayByStopId: addExactIds("workbookPayByStopId"),
-                        gigIdsByStopId: addExactIds("gigIdsByStopId"),
-                        gigManagedStopIds: [
-                            ...(google.gigManagedStopIds || []),
-                            ...(basic?.gigManagedStopIds?.includes(newStopId)
-                                ? [newStopId]
-                                : []),
-                        ],
+                        ...(!repositionGig ? {
+                            orderIdsByStopId: addExactIds("orderIdsByStopId"),
+                            workbookPayByStopId: addExactIds("workbookPayByStopId"),
+                            gigIdsByStopId: addExactIds("gigIdsByStopId"),
+                            gigManagedStopIds: [
+                                ...(google.gigManagedStopIds || []),
+                                ...(basic?.gigManagedStopIds?.includes(newStopId)
+                                    ? [newStopId]
+                                    : []),
+                            ],
+                        } : {}),
                         schedule: normalizedSchedule,
                     },
                 },

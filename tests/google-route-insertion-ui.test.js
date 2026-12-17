@@ -498,7 +498,7 @@ test("new stop review requires Continue and Cancel controls before a route write
     ]) {
         assert.match(html, new RegExp('id="' + id + '"'));
     }
-    assert.match(html, /google-route-browser\.js\?v=1\.13\.4/);
+    assert.match(html, /google-route-browser\.js\?v=1\.13\.5/);
 });
 
 
@@ -840,4 +840,90 @@ test("insertion feedback is local throughout progress, preview, success, cancell
     assert.equal(unauthorized.request, null);
     assert.equal(unauthorized.applied, null);
     assert.match(unauthorized.localMessages.at(-1), /Sign in with the company Google account first/);
+});
+
+test("manual gig insertion moves the existing physical stop once, retaining all work and completion", () => {
+    const h = setup();
+    let current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.setGigRouteMembership(h.current(), { id: "NEW-GIG", stopId: "new" }, true, ids), ids);
+    current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.setGigRouteMembership(current, { id: "SECOND-GIG", stopId: "new" }, true, ids), ids);
+    current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.setGigRouteMembership(current, { id: "SHARED-GIG", stopId: "s2" }, true, ids), ids);
+    current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.completeActivePlanStop(current, "s1", ids), ids);
+    assert.deepEqual(current.google.routeIds, ["s2", "s3", "new"]);
+    assert.equal(RouteHistory.canInsertSavedStop(current, "new"), false);
+    assert.equal(RouteHistory.canInsertSavedStop(current, "new", { repositionGig: true }), true);
+    for (const id of ["s1", "s2", "s3"]) {
+        assert.equal(RouteHistory.canInsertSavedStop(current, id, { repositionGig: true }), false);
+    }
+    const input = {
+        planId: current.activePlan.planId, planRevision: current.activePlan.revision,
+        dayId: current.activePlan.activeDayId, originalIds: current.google.routeIds.slice(),
+        newStopId: "new", orderedIds: ["s2", "new", "s3"],
+    };
+    const raw = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const count = h.storage.count();
+    for (const orderedIds of [["s3", "new", "s2"], ["s2", "new", "new"], ["s2", "s3"]]) {
+        assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, { ...input, orderedIds }, ids), /order/);
+    }
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage,
+        { ...input, newStopId: "s2", orderedIds: ["s3", "s2", "new"] }, ids), /no longer available/);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), raw);
+    assert.equal(h.storage.count(), count);
+    const result = RouteHistory.commitGoogleInsertion(h.storage, input, ids);
+    assert.equal(h.storage.count(), count + 1);
+    assert.deepEqual(result.google, { ...current.google, routeIds: input.orderedIds, optimizationStatus: "google_optimized", schedule: null });
+    assert.deepEqual(result.basic, current.basic);
+    assert.deepEqual(result.activePlan.workItems, current.activePlan.workItems);
+    assert.deepEqual(result.activePlan.standaloneStops, current.activePlan.standaloneStops);
+    assert.deepEqual(result.activePlan.days[0].completedWorkItems, current.activePlan.days[0].completedWorkItems);
+    assert.deepEqual(result.pending, current.pending);
+    assert.deepEqual(h.current().google.gigIdsByStopId.new, ["NEW-GIG", "SECOND-GIG"]);
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, input, ids), /route changed during calculation/);
+    assert.equal(h.storage.count(), count + 1);
+});
+
+test("actual gig placement bridge sends each stop once with its existing work duration and keeps the original route until Apply", async () => {
+    const f = fieldAppFixture();
+    let current = RouteHistory.writeRouteHistory(f.h.storage,
+        RouteHistory.setGigRouteMembership(f.h.current(), { id: "NEW-GIG", stopId: "new" }, true, ids), ids);
+    const replan = RouteHistory.prepareRemainingReplan(f.h.storage, "google", ids);
+    current = RouteHistory.commitRemainingReplan(f.h.storage, replan, ["s1", "new", "s2", "s3"], ids);
+    f.setHeading("s2");
+    const selecting = f.sandbox.chooseGoogleInsertionOrigin("new");
+    f.get("googleInsertionUseHeading").click();
+    const choice = await selecting;
+    const expected = f.sandbox.googleInsertionContext("new", choice);
+    const snapshot = f.sandbox.prepareGoogleInsertionSnapshot("new", choice);
+    assert.deepEqual(Array.from(snapshot.stops, s => s.id), ["s1", "s2", "s3", "new"]);
+    const before = f.h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const count = f.h.storage.count();
+    const root = {
+        localStorage: f.h.storage, FMRRouteHistory: RouteHistory,
+        FMRRemainingReplan: require("../remaining-replan.js"),
+        FMRWorkItemPlanningRuntime: { projectRoute(route) {
+            assert.deepEqual(route.gigIdsByStopId.new, ["NEW-GIG"]);
+            assert.deepEqual(route.routeIds, ["s1", "new", "s2", "s3"]);
+            return { complete: true, stops: route.routeIds.map(stopId => ({ stopId, serviceMinutes: stopId === "new" ? 17 : 5 })) };
+        } },
+        FMRWorkdayContext: {},
+    };
+    const prepared = await GoogleBrowser.prepareTimeAwareSnapshot({
+        prepareGoogleInsertionSnapshot: f.sandbox.prepareGoogleInsertionSnapshot,
+    }, { root, insertionStopId: "new", fieldOrigin: choice, enforceHomeBy: false });
+    assert.equal(prepared.snapshot.stops.find(s => s.id === "new").serviceDurationSeconds, 1020);
+    const request = GoogleBrowser.buildBrowserRequest(prepared.snapshot, "gig-placement");
+    assert.equal(new Set(request.stops.map(s => s.id)).size, 4);
+    assert.equal(f.h.storage.getItem(RouteHistory.STORAGE_KEY), before);
+    assert.equal(f.h.storage.count(), count);
+    const response = { requestId: request.requestId, origin: request.origin,
+        orderedStopIds: ["s1", "s2", "new", "s3"], totalDistanceMeters: 1000, totalDurationSeconds: 100 };
+    f.sandbox.bridge.applyGoogleInsertionResult({ expected, request, response });
+    assert.equal(f.h.storage.count(), count + 1);
+    const result = f.h.current();
+    assert.deepEqual(result.google.routeIds, response.orderedStopIds);
+    assert.deepEqual(result.google.gigIdsByStopId, current.google.gigIdsByStopId);
+    assert.deepEqual(result.basic, current.basic);
 });
