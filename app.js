@@ -3472,7 +3472,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
                 const old=previous.get(s.id);
                 return old&&fields.some(k=>old[k]!==s[k]);
             }).map(s=>s.id);
-            const oldHome=readHome(localStorage);
+            const oldHome=Object.hasOwn(target,"home")?readHome(localStorage):null;
             const homeChanged=Object.hasOwn(target,"home")&&fields.some(k=>oldHome?.[k]!==target.home?.[k]);
             const preferenceChanged=Object.hasOwn(target,"homeByEnabled")&&
                 globalThis.FMRWorkdayContext.readHomeByPreference(localStorage)!==target.homeByEnabled;
