@@ -137,6 +137,8 @@ test("retirement uses canonical tombstones even after re-add and retains unrelat
         ...Object.fromEntries(["identity","pin","label","source","notes"].map(k=>[k,previous[k].value]))}]);
     assert.equal(fresh.stops[retired].generation,2);
     const projected=planRetirement(before,fresh,Date.parse(time));
+    assert.deepEqual(projected.payload.history,clone(require("../route-work-clear.js")
+        .removeSelectedStops(before.payload.history,[retired],new Date(time).toISOString())));
     assert.deepEqual(projected.retired,[retired]);
     assert.deepEqual(projected.payload.generations,{[kept]:1});
     const oldDay=before.payload.history.activePlan.days[0],newDay=projected.payload.history.activePlan.days[0];

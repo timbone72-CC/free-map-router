@@ -158,11 +158,76 @@
         }
         const isRemoval=op=>op.changes.some(c=>["delete","readd"].includes(c.kind));
         const findLocal=(state,serverId)=>Object.keys(state.mapping).find(k=>state.mapping[k]===serverId);
-        function checkRemoval(state,change){
+        const deletionGate=()=>local.addressDeletionGate?.()??null;
+        function deletionBoundary(){
+            const b=deletionGate()?.readBoundary();
+            return b?.kind==="compound-address-delete"?b:null;
+        }
+        function deletionEvent(state,ids,operationId){
+            return {kind:"route",action:"address-delete",addressEpoch:state.snapshot.record.epoch,
+                operationId,references:ids.slice().sort().map(localId=>{
+                    const serverId=state.mapping[localId],row=state.snapshot.record.stops[serverId];
+                    requireOk(row,"SYNC_DELETION_REVIEW");
+                    return {localId,serverId,generation:row.generation};
+                })};
+        }
+        async function prepareDeletion(event,expected,{incoming=false}={}){
+            const gate=deletionGate(),raw=gate.readAddressDeletionWork();
+            requireOk(gate.canWrite()&&gate.readBoundary()===null&&equal(raw,expected),"SYNC_DELETION_REVIEW");
+            const deviceKey="active-route-device:"+JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
+            const journalKey="active-route-local-work:"+JSON.stringify(Object.fromEntries(
+                ["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]])));
+            const acknowledged=await store.read(deviceKey);
+            const work={history:JSON.parse(raw.history??'{"version":7,"activePlan":null,"pending":null}'),
+                gigs:JSON.parse(raw.gigs??"[]"),planning:JSON.parse(raw.planning??"[]")};
+            const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
+                new TextEncoder().encode(JSON.stringify(canonical(value))))),b=>b.toString(16).padStart(2,"0")).join("");
+            requireOk(acknowledged?.version===2&&acknowledged.pending===null&&!acknowledged.tail&&
+                acknowledged.addressEpoch===event.addressEpoch&&hash(acknowledged.payloadDigest)&&
+                await digest(acknowledged.payload)===acknowledged.payloadDigest&&
+                await digest(work)===acknowledged.localDigest&&await store.read(journalKey)===null,
+                "SYNC_DELETION_REVIEW");
+            if(incoming){
+                const prior=acknowledged.payload;
+                for(const ref of event.references){
+                    const known=[...(prior.work?.gigs??[]).filter(g=>g.stopId===ref.serverId&&prior.generations[ref.serverId]===ref.generation),
+                        ...(prior.independentGigs??[]).filter(r=>r.gig.stopId===ref.serverId&&r.generation===ref.generation).map(r=>r.gig)];
+                    requireOk(work.gigs.filter(g=>g.stopId===ref.localId).every(g=>
+                        known.some(k=>equal(g,{...k,stopId:ref.localId}))),"SYNC_DELETION_REVIEW");
+                }
+            }
+            authorized();
+            return gate.prepareAddressDeletion(event,new Date().toISOString(),raw);
+        }
+        function matchesDeletionOperation(b,op){
+            return b.event.operationId===op.operationId&&b.event.addressEpoch===op.epoch&&
+                op.changes.length===b.event.references.length&&op.changes.every(c=>c.kind==="delete"&&
+                    b.event.references.some(ref=>ref.serverId===c.id&&ref.generation===c.generation));
+        }
+        function matchesDeletionReceipt(b,op){
+            // An ordinary unused-address receipt may share an incoming
+            // projection, but never acquire that projection's authority.
+            // The queue and applyReceipt still verify its original receipt.
+            return matchesDeletionOperation(b,op)||
+                b.event.operationId===null&&b.event.addressEpoch===op.epoch&&
+                op.changes.every(c=>c.kind==="delete"&&b.event.references.some(ref=>
+                    ref.serverId===c.id&&ref.generation===c.generation));
+        }
+        function verifyDeletionIntent(state,envelope){
+            const b=deletionBoundary();
+            if(!b)return false; // legacy pending operation
+            const ids=envelope.operation.changes.map(c=>findLocal(state,c.id));
+            requireOk(ids.every(Boolean)&&matchesDeletionOperation(b,envelope.operation)&&
+                equal(b.event,deletionEvent(state,ids,envelope.operation.operationId))&&
+                deletionGate().verifyAddressDeletion(b)&&equal(deletionGate().readAddressDeletionWork(),b.before),
+                "SYNC_DELETION_REVIEW");
+            return true;
+        }
+        function checkRemoval(state,change,reviewed=false){
             if(change.kind==="delete"){
                 const localId=findLocal(state,change.id);
                 const stop=local.readStops().find(s=>s.id===localId);
-                requireOk(stop&&equal(stop,state.applied.stops[localId])&&local.canRemove(stop)===true,
+                requireOk(stop&&equal(stop,state.applied.stops[localId])&&(reviewed||local.canRemove(stop)===true),
                     "SYNC_PROTECTED_REFERENCE");
             }else{
                 requireOk(!findLocal(state,change.id),"SYNC_DELETION_REVIEW");
@@ -175,13 +240,17 @@
         async function beforeDispatch(envelope){
             if(!isRemoval(envelope.operation))return true;
             const state=await baseline();
-            return envelope.operation.changes.every(c=>checkRemoval(state,c));
+            const reviewed=envelope.operation.changes.every(c=>c.kind==="delete")&&verifyDeletionIntent(state,envelope);
+            return envelope.operation.changes.every(c=>checkRemoval(state,c,reviewed));
         }
         async function applyIntent(envelope){
             const state=await baseline(),r=state.snapshot.record;
             requireOk(envelope.operation.epoch===r.epoch);
             const changes=envelope.operation.changes;
-            if(isRemoval(envelope.operation))return changes.every(c=>checkRemoval(state,c));
+            if(isRemoval(envelope.operation)){
+                const reviewed=changes.every(c=>c.kind==="delete")&&verifyDeletionIntent(state,envelope);
+                return changes.every(c=>checkRemoval(state,c,reviewed));
+            }
             if(changes.some(c=>c.kind==="private")){
                 requireOk(changes.length===1,"SYNC_OPERATION_INVALID");
                 const c=changes[0];
@@ -243,6 +312,19 @@
                         requireOk(!snapshot.record.stops[c.id]&&
                             snapshot.record.tombstones[c.id+":"+c.generation]?.deletedRevision===receipt.revision,
                             "SYNC_DELETION_REVIEW");
+                const b=deletionBoundary();
+                if(b)requireOk(onlyConfirmedRemovals&&matchesDeletionReceipt(b,envelope.operation),"SYNC_DELETION_REVIEW");
+                else if(deletionGate()&&onlyConfirmedRemovals)
+                    requireOk(envelope.operation.changes.every(c=>{
+                        const id=findLocal(state,c.id);
+                        return !id||local.canRemove(state.applied.stops[id])===true;
+                    }),"SYNC_DELETION_REVIEW");
+                if(b&&onlyConfirmedRemovals&&b.event.references.every(ref=>
+                    !findLocal(state,ref.serverId)&&!local.readStops().some(row=>row.id===ref.localId))){
+                    requireOk(state.journal===null&&deletionGate().verifyAddressDeletion(b)&&
+                        deletionGate().boundaryState(b)==="committed","SYNC_DELETION_REVIEW");
+                    return true;
+                }
                 await projectSnapshot(state,snapshot,{onlyConfirmedRemovals});
                 if(onlyConfirmedRemovals){
                     const after=await baseline();
@@ -365,6 +447,10 @@
                 (pref(snapshot.record).value===null||pref(snapshot.record).value===state.applied.homeByEnabled)&&
                 equal(current,state.applied.stops)&&equal(home,state.applied.home)&&preference===state.applied.homeByEnabled)return true;
             if(envelope.operation.changes.every(c=>c.kind==="delete")){
+                const b=deletionBoundary();
+                if(b&&matchesDeletionOperation(b,envelope.operation)&&b.event.references.every(ref=>
+                    snapshot.record.stops[ref.serverId]?.generation===ref.generation))
+                    deletionGate().clearAddressDeletion(b,{cancel:true});
                 // Delete intents make no local changes before confirmation.
                 // Adopt only the reviewed shared snapshot on rejection.
                 await projectSnapshot(state,snapshot);
@@ -489,7 +575,7 @@
                 return true;
             });
         }
-        async function submit(build){
+        async function submit(build,reviewedDeletion=null){
             const result=await serial(async()=>{
                 const state=await recoverProjection(),pending=await queue.inspect();
                 requireOk(pending.every(e=>e.intentApplied&&!e.resolution&&!isRemoval(e.envelope.operation)),"SYNC_PENDING_REVIEW");
@@ -502,6 +588,17 @@
                 requireOk(changes.length<=100,"SYNC_IMPORT_LIMIT");
                 const envelope={operation:{schemaVersion:1,epoch:r.epoch,operationId:crypto.randomUUID(),baseRevision:r.revision,changes:changes.map(x=>x.change)},
                     proof:{root:p.root,changes:changes.map(x=>x.proof)}};
+                if(reviewedDeletion!==null){
+                    const ids=envelope.operation.changes.map(c=>findLocal(state,c.id));
+                    const gate=deletionGate();
+                    requireOk(typeof gate?.prepareAddressDeletion==="function"&&gate.canWrite()&&
+                        equal(gate.readAddressDeletionWork(),reviewedDeletion),"SYNC_DELETION_REVIEW");
+                    // The ordinary queue already durably records an unused
+                    // address deletion. Do not create a route-work fence
+                    // when the existing owner verifies there is no work.
+                    if(ids.some(id=>local.canRemove(state.applied.stops[id])!==true))
+                        await prepareDeletion(deletionEvent(state,ids,envelope.operation.operationId),reviewedDeletion);
+                }
                 await queue.enqueue(envelope);return true;
             });
             return result;
@@ -923,7 +1020,7 @@
         // keys; the server ID and generation make their meaning portable.
         // Inactive route-sync mapping boundary. Reuse the existing approved
         // mapping and address lock; never infer a match from address text.
-        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false,readFresh=null},commit){
+        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false,allowLocationPending=false,readFresh=null},commit){
             return serial(async()=>{
                 const state=await baseline();
                 requireOk(typeof online==="boolean"&&typeof commit==="function"&&
@@ -946,7 +1043,19 @@
                     head.envelope.operation.changes.length===1&&change?.kind==="edit"&&
                     Object.keys(change.fields).every(f=>["identity","pin","label","notes"].includes(f))&&
                     (Object.hasOwn(change.fields,"identity")||Object.hasOwn(change.fields,"pin")));
-                requireOk(pending.length===0||displayOnly||disjointEdit,"SYNC_PENDING_REVIEW");
+                // Offline route capture may use the existing verified
+                // generation for exact queued same-address corrections.
+                // No remote write is authorized until normal receipt/mapping
+                // verification runs online again.
+                const offlineEdits=allowLocationPending===true&&!online&&pending.some(e=>
+                    e.envelope.operation.changes.some(c=>c.kind==="edit"&&
+                        (Object.hasOwn(c.fields,"identity")||Object.hasOwn(c.fields,"pin"))))&&pending.every(e=>
+                    e.intentApplied&&!e.receipt&&!e.resolution&&!e.independentWorkbook&&
+                    e.envelope.operation.epoch===state.snapshot.record.epoch&&
+                    e.envelope.operation.changes.every(c=>c.kind==="edit"&&
+                        Object.keys(c.fields).length>0&&
+                        Object.keys(c.fields).every(f=>["identity","pin","label","notes"].includes(f))));
+                requireOk(pending.length===0||displayOnly||disjointEdit||offlineEdits,"SYNC_PENDING_REVIEW");
                 const current=byId(local.readStops());
                 // Only the ordinary empty-queue receiver may supply an
                 // authenticated paired snapshot. Pending edits and offline
@@ -961,10 +1070,11 @@
                 checkMappedGenerations(state,fresh,isolated&&hasRemovalOwner);
                 const expected=clone(state.applied.stops);
                 const excludedKeys=new Set();
-                if(displayOnly||disjointEdit){
-                    // Reconstruct only the exact known local edit. No
+                if(displayOnly||disjointEdit||offlineEdits){
+                    // Reconstruct only exact queued local edits. No
                     // guessing, dispatch, resolution or baseline change.
-                    for(const c of head.envelope.operation.changes){
+                    const entries=offlineEdits?pending:[head];
+                    for(const c of entries.flatMap(e=>e.envelope.operation.changes)){
                         const localId=findLocal(state,c.id),old=expected[localId],
                             prior=state.snapshot.record.stops[c.id];
                         requireOk(old&&prior?.generation===c.generation&&
@@ -973,7 +1083,8 @@
                                 equal(groups(old)[f],prior[f].value)),"SYNC_PENDING_REVIEW");
                         const fields={...groups(old),...Object.fromEntries(Object.entries(c.fields).map(([f,d])=>[f,d.value]))};
                         const next=contract.normalizeStop({id:localId,...flatten(fields)});
-                        requireOk(next&&equal(groups(next),fields),"SYNC_PENDING_REVIEW");
+                        requireOk(next&&equal(groups(next),fields)&&
+                            (!offlineEdits||routeIdentityMatches(old,next)),"SYNC_PENDING_REVIEW");
                         expected[localId]=next;
                         if(disjointEdit){
                             const remote=fresh.record.stops[c.id];
@@ -1005,9 +1116,10 @@
                     if(disjointEdit&&(serverId===change.id||
                         [stop,prior&&flatten(remoteGroups(prior)),next&&flatten(remoteGroups(next))]
                             .filter(Boolean).some(row=>keys(row).some(k=>excludedKeys.has(k)))))continue;
+                    const verifiedStop=offlineEdits?state.applied.stops[localId]:stop;
                     const verified=prior&&next&&prior.generation===next.generation&&
-                        fields.every(f=>equal(groups(stop)[f],prior[f].value)&&
-                            equal(groups(stop)[f],next[f].value));
+                        fields.every(f=>equal(groups(verifiedStop)[f],prior[f].value)&&
+                            equal(groups(verifiedStop)[f],next[f].value));
                     if(isolated&&!verified)continue;
                     requireOk(verified,"SYNC_ROUTE_REVIEW");
                     references.push({localId,serverId,generation:next.generation});
@@ -1076,8 +1188,9 @@
                     proof:{homeByEnabled:state.snapshot.proofs.preferences.homeByEnabled}};
             });
         }
-        function deleteStops(stops){
-            stops=clone(stops);
+        function deleteStops(stops,reviewedDeletion=null){
+            stops=clone(stops);reviewedDeletion=reviewedDeletion===null?null:clone(reviewedDeletion);
+            requireOk(typeof deletionGate()?.prepareAddressDeletion!=="function"||reviewedDeletion!==null,"SYNC_DELETION_REVIEW");
             return submit((state,pending)=>{
                 requireOk(isConnected()&&pending.length===0,"SYNC_PENDING_REVIEW");
                 requireOk(Array.isArray(stops)&&stops.length>0&&stops.length<=100&&
@@ -1089,12 +1202,12 @@
                         equal(groups(stop),remoteGroups(remote)),"SYNC_LOCAL_CONFLICT");
                     const change={kind:"delete",id:serverId,generation:remote.generation,
                         baseRecordRevision:Math.max(...FIELDS.map(f=>remote[f].revision))};
-                    checkRemoval(state,change);
+                    checkRemoval(state,change,reviewedDeletion!==null&&!!deletionGate());
                     return {change,proof:{removal:state.snapshot.proofs.removals.deletes[serverId]}};
                 });
-            });
+            },reviewedDeletion);
         }
-        function deleteStop(stop){return deleteStops([stop]);}
+        function deleteStop(stop,reviewedDeletion=null){return deleteStops([stop],reviewedDeletion);}
         function deletedMatch(state,stop){
             const matching=Object.values(state.snapshot.record.tombstones).filter(t=>
                 t.addressKeys.some(k=>keys(stop).includes(k)));
@@ -1272,6 +1385,15 @@
                 return true;
             });
         }
+        function reviewedRemovalIds(state,removed,b){
+            if(!b)return removed;
+            const reviewed=b.event.references.map(ref=>ref.localId);
+            requireOk(reviewed.every(id=>removed.includes(id))&&
+                equal(b.event,deletionEvent(state,reviewed,b.event.operationId))&&
+                removed.every(id=>reviewed.includes(id)||local.canRemove(state.applied.stops[id])===true),
+                "SYNC_DELETION_REVIEW");
+            return reviewed;
+        }
         function deletionTarget(state,removed){
             const absent=new Set(removed);
             return {
@@ -1295,6 +1417,7 @@
             checkMappedGenerations(state,j.snapshot,hasRemovalOwner);
             const removed=confirmedRemovedIds(state,j.snapshot);
             if(deletionsOnly){
+                reviewedRemovalIds(state,removed,deletionBoundary());
                 const expected=deletionTarget(state,removed);
                 requireOk(removed.length>0&&equal(j.mapping,expected.mapping)&&equal(j.target,expected.target),
                     "SYNC_PROJECTION_REVIEW");
@@ -1333,14 +1456,32 @@
                 }else if(needsStops&&removed.length){
                     // Only verified canonical absence in the durable journal
                     // authorizes incoming local work cleanup.
-                    requireOk(local.applyConfirmedRemovals(removed.map(k=>clone(before.stops[k])))===true,
+                    const gate=deletionGate();
+                    let b=deletionBoundary();
+                    const workIds=reviewedRemovalIds(state,removed,b);
+                    if(b||typeof gate?.prepareAddressDeletion==="function"&&
+                        workIds.some(id=>local.canRemove(before.stops[id])!==true)){
+                        const event=deletionEvent(state,workIds,b?.event.operationId??null);
+                        requireOk(event.references.every(ref=>j.snapshot.record.tombstones[ref.serverId+":"+ref.generation]),
+                            "SYNC_DELETION_REVIEW");
+                        if(!b)b=await prepareDeletion(event,gate.readAddressDeletionWork(),{incoming:true});
+                        requireOk(equal(b.event,event)&&gate.verifyAddressDeletion(b),"SYNC_DELETION_REVIEW");
+                    }
+                    requireOk(local.applyConfirmedRemovals(workIds.map(k=>clone(before.stops[k])),b)===true,
                         "SYNC_LOCAL_APPLY_REQUIRED");
                 }
+                // A verified multi-input projection has one derived route
+                // transition, not a separate route write per input field.
+                if(!removed.length&&typeof local.prepareTimingProjection==="function")
+                    requireOk(local.prepareTimingProjection(target)===true,"SYNC_LOCAL_APPLY_REQUIRED");
                 // No await between dependency removal and address write.
                 if(needsStops)requireOk(local.writeStops(Object.values(target.stops))===true,"SYNC_LOCAL_APPLY_REQUIRED");
                 if(needsHome)requireOk(local.writeHome(target.home)===true,"SYNC_LOCAL_APPLY_REQUIRED");
                 if(needsPreference)requireOk(local.writePreference(target.homeByEnabled)===true,"SYNC_LOCAL_APPLY_REQUIRED");
             }
+            const deletion=deletionsOnly?deletionBoundary():null;
+            if(deletion)requireOk(deletionGate().verifyAddressDeletion(deletion)&&
+                deletionGate().boundaryState(deletion)==="committed","SYNC_LOCAL_APPLY_REQUIRED");
             requireOk(equal(byId(local.readStops()),target.stops)&&equal(local.readHome(),target.home)&&local.readPreference()===target.homeByEnabled,"SYNC_LOCAL_APPLY_REQUIRED");
             const next={version:3,snapshot:j.snapshot,mapping:j.mapping,applied:target,journal:null};
             await persist(next);
@@ -1369,13 +1510,14 @@
                 local.readPreference()===before.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const removed=confirmedRemovedIds(state,snapshot);
             if(hasRemovalOwner&&removed.length){
+                reviewedRemovalIds(state,removed,deletionBoundary());
                 const projection={changedLocalIds:removed.slice(),homeChanged:false,preferenceChanged:false,
                     confirmedRemovedIds:removed.slice()};
                 requireOk(local.canProject(projection)===true,"SYNC_ROUTE_REVIEW");
                 const {mapping,target}=deletionTarget(state,removed);
                 await persist({...state,journal:{snapshot,mapping,target,deletionsOnly:true}});
                 const next=await recoverProjection();
-                const remaining=onlyConfirmedRemovals?{projected:false}:await projectSnapshot(next,snapshot);
+                const remaining=onlyConfirmedRemovals||deletionBoundary()?{projected:false}:await projectSnapshot(next,snapshot);
                 return {...remaining,projected:true,changed:removed.length+(remaining.changed||0),
                     deleted:removed.length};
             }
@@ -1475,7 +1617,61 @@
                     sharedCount:Object.keys(snapshot.record.stops).length};
             });
         }
-        // Reconcile only an existing receipt while route recovery is fenced.
+        // Verify equivalence of a single already-applied ordinary intent.
+        // This is permission to retry the original signed request, NOT proof
+        // of its disposition or permission to invent a receipt or mapping.
+        async function equivalentAddressIntent(state,envelope){
+            const op=envelope.operation,base=state.snapshot.record;
+            if(op.epoch!==base.epoch||op.baseRevision!==base.revision||
+                !op.changes.some(c=>c.kind==="create")||
+                !op.changes.some(c=>c.kind==="edit"))return false;
+            const fresh=validateSnapshot(await request("sharedSync"),scope);
+            checkProgress(state.snapshot,fresh);checkMappedGenerations(state,fresh);
+            const expected=clone(state.applied.stops);
+            const touched=new Set(),used=new Set(Object.values(state.mapping));
+            for(const c of op.changes){
+                if(c.kind==="edit"){
+                    const localId=findLocal(state,c.id),prior=base.stops[c.id],remote=fresh.record.stops[c.id];
+                    if(!localId||!expected[localId]||prior?.generation!==c.generation||
+                        remote?.generation!==c.generation||touched.has(c.id))return false;
+                    const fields=groups(expected[localId]);
+                    if(!equal(fields,remoteGroups(prior)))return false;
+                    for(const [f,d] of Object.entries(c.fields)){
+                        if(d.baseFieldRevision!==prior[f].revision||!equal(remote[f].value,d.value))return false;
+                        fields[f]=d.value;
+                    }
+                    const next=contract.normalizeStop({id:localId,...flatten(fields)});
+                    if(!next||!equal(groups(next),fields)||!equal(fields,remoteGroups(remote)))return false;
+                    expected[localId]=next;touched.add(c.id);
+                }else if(c.kind==="create"){
+                    if(Object.hasOwn(expected,c.localId)||Object.hasOwn(state.mapping,c.localId))return false;
+                    const next=contract.normalizeStop({id:c.localId,...flatten(c)});
+                    if(!next||!equal(groups(next),Object.fromEntries(FIELDS.map(f=>[f,c[f]]))))return false;
+                    const matches=Object.values(fresh.record.stops).filter(row=>
+                        keys(row.identity.value).some(k=>keys(next).includes(k)));
+                    if(matches.length!==1)return false;
+                    const row=matches[0];
+                    if(row.generation!==1||used.has(row.id)||touched.has(row.id)||
+                        Object.hasOwn(base.stops,row.id)||!equal(groups(next),remoteGroups(row))||
+                        Object.values(fresh.record.tombstones).some(t=>t.id===row.id||
+                            t.addressKeys.some(k=>keys(next).includes(k))))return false;
+                    expected[c.localId]=next;
+                    touched.add(row.id);used.add(row.id);
+                }else return false;
+            }
+            // The queued intent must still describe the exact local rows.
+            // Other shared changes remain for the ordinary projection owner;
+            // they are not dependencies of this receipt.
+            const claimed=new Set();
+            for(const row of Object.values(expected))for(const k of keys(row)){
+                if(claimed.has(k))return false;claimed.add(k);
+            }
+            authorized();
+            return isConnected()&&equal(byId(local.readStops()),expected)&&
+                equal(local.readHome(),state.applied.home)&&local.readPreference()===state.applied.homeByEnabled;
+        }
+        // Reconcile an existing receipt, or obtain one for the exact
+        // already-equivalent mixed intent, while route recovery is fenced.
         // Never run recoverProjection/pull here or replace an address journal.
         function reconcileConfirmedAddressReceipt(){
             return serial(async()=>{
@@ -1483,16 +1679,26 @@
                 const state=await baseline();
                 if(state.journal!==null)
                     return {pending:(await queue.inspect()).length,paused:true,applied:false,code:"SYNC_ROUTE_REVIEW"};
-                return queue.reconcileConfirmedAddressReceipt();
+                return queue.reconcileConfirmedAddressReceipt(envelope=>equivalentAddressIntent(state,envelope));
             });
         }
-        function resume({incomingOnly=false}={}){
+        function resume({incomingOnly=false,settleOnly=false}={}){
             return serial(async()=>{
                 let result={pending:0,paused:false};
                 try{
                     if(incomingOnly){
-                        const pending=(await queue.inspect()).length;
-                        if(pending)return {pending,paused:false};
+                        const pending=await queue.inspect();
+                        if(pending.length){
+                            const b=deletionBoundary();
+                            // Automatic refresh may settle the one exact
+                            // authorized deletion already recorded locally.
+                            // It must not drain any unrelated pending work.
+                            const entry=pending[0];
+                            if(!b||pending.length!==1||!(matchesDeletionOperation(b,entry.envelope.operation)||
+                                entry.receipt&&matchesDeletionReceipt(b,entry.envelope.operation)))
+                                return {pending:pending.length,paused:false};
+                            incomingOnly=false;
+                        }
                     }
                     const recovered=await recoverProjection();
                     if(!incomingOnly){
@@ -1504,7 +1710,20 @@
                             return {pending:1,paused:true,code:"FIELD_CONFLICT"};
                         }
                     }
-                    if(result.pending||result.paused||!isConnected())return result;
+                    if(deletionBoundary()){
+                        const b=deletionBoundary(),gate=deletionGate();
+                        if(!result.pending&&!result.paused&&isConnected()&&
+                            equal(gate.readAddressDeletionWork(),b.before)){
+                            const pending=await queue.inspect(),state=await baseline();
+                            const fresh=validateSnapshot(await request("sharedSync"),scope);
+                            checkProgress(state.snapshot,fresh,hasRemovalOwner);
+                            if(!pending.length&&!state.journal&&b.event.references.every(ref=>
+                                state.mapping[ref.localId]===ref.serverId&&fresh.record.stops[ref.serverId]?.generation===ref.generation))
+                                gate.clearAddressDeletion(b,{cancel:true});
+                        }
+                        if(deletionBoundary())return result;
+                    }
+                    if(settleOnly||result.pending||result.paused||!isConnected())return result;
                     return {...result,...await pull(incomingOnly?recovered:null)};
                 }catch(e){
                     const code=e?.code||"SYNC_PULL_UNCONFIRMED";

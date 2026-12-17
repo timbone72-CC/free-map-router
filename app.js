@@ -940,7 +940,9 @@ function renderAddressDeletion(state) {
         const counts=document.createElement("p");
         counts.textContent=ready.length+" saved addresses and "+gigCount+" attached manual gig"+(gigCount===1?"":"s")+" to delete. Work Library properties, recurring schedules and existing workbook records are unaffected."
             +(routed.length?" "+routed.length+" selected addresses will also be removed from this device's route plan (including their Day and work references).":"")
-            +(routed.length||gigCount?" Local gig and route removals happen before shared address deletion and remain removed if sync fails.":"");
+            +(routed.length||gigCount?(typeof globalThis.FMRLocalWorkWriterGate?.prepareAddressDeletion==="function"?
+                " Local work is removed only after the shared deletion is confirmed.":
+                " Local gig and route removals happen before shared address deletion and remain removed if sync fails."):"");
         list.appendChild(counts);
     }
     state.rows.forEach(row=>deletionRow(list,row));
@@ -1006,6 +1008,36 @@ async function runAddressDeletion(state) {
                 }
             }
             const routed=chunk.filter(row=>row.status==="waiting"&&row.review.kind==="route");
+            const gate=globalThis.FMRLocalWorkWriterGate;
+            if(typeof gate?.prepareAddressDeletion==="function"){
+                // The existing journal binds the exact review to the queued
+                // operation before any route or gig data is removed.
+                const before=readRouteHistory(localStorage);
+                if(JSON.stringify(before)!==state.routeBasis||JSON.stringify(routeIds)!==state.routeSelectionBasis)
+                    throw Error("Route changed during review. Select it again.");
+                const approved=chunk.filter(row=>row.status==="waiting");
+                if(!approved.length)continue;
+                work.verifyAddressDeletionGigs(gigEntries(approved));
+                const evidence=gate.readAddressDeletionWork();
+                attempted=approved;
+                if(await controller.deleteStops(approved.map(r=>r.stop),evidence)!==true)
+                    throw Error("Deletion was not queued.");
+                const result=await resume();
+                const remaining=new Set(readStops(localStorage).stops.map(s=>s.id));
+                for(const row of approved)if(!remaining.has(row.stop.id)){
+                    row.status="deleted";addressCleanupSelected.delete(row.stop.id);
+                    row.removedGigs=row.review.gigs?.length??0;
+                    state.gigsRemoved+=row.removedGigs;
+                    if(row.review.kind==="route")state.routeRemoved++;
+                }
+                state.routeBasis=JSON.stringify(readRouteHistory(localStorage));
+                state.routeSelectionBasis=JSON.stringify(routeIds);
+                globalThis.FMRAddressFilters.savePinReviewHistory(localStorage,jobs);
+                if(approved.some(r=>r.status!=="deleted")||!result||result.paused||result.pending||
+                    ["paused","pending"].includes(result.status))
+                    throw Error("Shared deletion needs synchronization review"+(result?.code?" ("+result.code+")":"")+".");
+                attempted=[];continue;
+            }
             if(routed.length){
                 const before=readRouteHistory(localStorage);
                 if(JSON.stringify(before)!==state.routeBasis||JSON.stringify(routeIds)!==state.routeSelectionBasis||
@@ -3271,8 +3303,24 @@ function verifyIncomingDeletionGigs(ids) {
     work.verifyIncomingAddressDeletionGigs(entries);
     return entries;
 }
-function applyIncomingDeletionReferences(stops) {
+function applyIncomingDeletionReferences(stops,boundary=null) {
     const ids=stops.map(stop=>stop.id),removed=new Set(ids);
+    if(boundary){
+        const gate=globalThis.FMRLocalWorkWriterGate,work=globalThis.FMRManualGigs;
+        if(!gate||!work||!gate.verifyAddressDeletion(boundary)||
+            boundary.event.references.length!==ids.length||
+            !boundary.event.references.every(ref=>removed.has(ref.localId)))
+            throw Error("Reviewed shared deletion changed.");
+        gate.finishAddressDeletion(boundary,{
+            gigs:()=>work.applySyncGigs(work.readSyncGigs(),JSON.parse(boundary.after.gigs??"[]")),
+            history:()=>writeRouteHistory(localStorage,globalThis.FMRRouteHistory.markRestoreReplacement(
+                JSON.parse(boundary.after.history??"null")))
+        });
+        routeHistory=readRouteHistory(localStorage);
+        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+        return !readGigs(localStorage).some(gig=>removed.has(gig.stopId))&&
+            !ids.some(id=>currentProtectedRouteIds(routeHistory).has(id));
+    }
     const entries=verifyIncomingDeletionGigs(ids);
     const before=readRouteHistory(localStorage);
     const protectedIds=currentProtectedRouteIds(before);
@@ -3414,26 +3462,32 @@ globalThis.FMRSharedAddressControls = Object.freeze({
     local: Object.freeze({
         readStops: () => readStops(localStorage).stops,
         readHome: () => readHome(localStorage),
+        addressDeletionGate:()=>globalThis.FMRLocalWorkWriterGate??null,
+        prepareTimingProjection(target) {
+            // One exact derived invalidation for the address owner's
+            // verified target, even when several location inputs change.
+            const fields=["address","latitude","longitude","pinStatus","placeId"];
+            const previous=new Map(readStops(localStorage).stops.map(s=>[s.id,s]));
+            const stopIds=Object.values(target.stops??{}).filter(s=>{
+                const old=previous.get(s.id);
+                return old&&fields.some(k=>old[k]!==s[k]);
+            }).map(s=>s.id);
+            const oldHome=Object.hasOwn(target,"home")?readHome(localStorage):null;
+            const homeChanged=Object.hasOwn(target,"home")&&fields.some(k=>oldHome?.[k]!==target.home?.[k]);
+            const preferenceChanged=Object.hasOwn(target,"homeByEnabled")&&
+                globalThis.FMRWorkdayContext.readHomeByPreference(localStorage)!==target.homeByEnabled;
+            if(stopIds.length||homeChanged||preferenceChanged)
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{stopIds,homeChanged,preferenceChanged});
+            return true;
+        },
         writeStops(next) {
-            // Shared local intents and incoming journal projection use this
-            // same owner. Clear stale derived facts before any changed
-            // route location is persisted, including a corrected address.
-            const previous = new Map(readStops(localStorage).stops.map(s => [s.id,s]));
-            const changedLocations = next.filter(s => {
-                const old = previous.get(s.id);
-                return old && ["address","latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
-            }).map(s => s.id);
-            if (changedLocations.length) {
-                routeHistory = globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage, {stopIds:changedLocations});
-            }
+            // Local intent and incoming projection use the same owner.
+            globalThis.FMRSharedAddressControls.local.prepareTimingProjection({stops:next});
             jobs = writeStops(localStorage, next);
             return true;
         },
         writeHome(next) {
-            const previous=readHome(localStorage);
-            if (["address","latitude","longitude","pinStatus","placeId"].some(k=>previous?.[k]!==next?.[k])) {
-                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{homeChanged:true});
-            }
+            globalThis.FMRSharedAddressControls.local.prepareTimingProjection({home:next});
             home = writeHome(localStorage, next);
             if (JSON.stringify(readHome(localStorage))!==JSON.stringify(home))
                 throw Error("Shared Home could not be verified.");
@@ -3449,9 +3503,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         writePreference(value) {
             if (typeof value!=="boolean") throw Error("Invalid Home By preference.");
             const workday=globalThis.FMRWorkdayContext;
-            if (workday.readHomeByPreference(localStorage)!==value) {
-                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{preferenceChanged:true});
-            }
+            globalThis.FMRSharedAddressControls.local.prepareTimingProjection({homeByEnabled:value});
             workday.writeHomeByPreference(localStorage, value);
             workday.refreshHomeByPreference(document, localStorage);
             renderRouteList();
@@ -4683,7 +4735,9 @@ globalThis.FMRRouteBridge = Object.freeze({
         };
     },
     canProjectActiveRoute() {
-        return !routeProjectionBusy() && !homeDraftChanged() && !pendingAddressDeletion;
+        return !routeProjectionBusy() && !homeDraftChanged() &&
+            (!pendingAddressDeletion||pendingAddressDeletion.running&&
+                globalThis.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-address-delete");
     },
     refreshProjectedRoute(expected) {
         const stored=readRouteHistory(localStorage,savedJobIds());
