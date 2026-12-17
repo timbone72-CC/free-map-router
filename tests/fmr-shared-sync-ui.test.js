@@ -397,3 +397,34 @@ test("foreground sync reconciles a confirmed address receipt for any local write
     assert.equal(result.paused,false);
     assert.deepEqual(order,["receipt","route","normal","route"]);
 });
+
+
+test("PR354 timing boundary settles recorded address work before route capture",async()=>{
+    for(const online of [true,false]){
+        const f=fixture({initial:true}),order=[];
+        let gateClosed=true;
+        const boundary={kind:"route-slot",before:{history:"fixture"},afterHistory:"fixture-after"};
+        f.root.FMRRouteHistory={isTimingInvalidationBoundary:b=>b===boundary};
+        f.controller.resume=async options=>{
+            if(gateClosed){assert.equal(options.settleOnly,true);order.push("settle");}
+            else {assert.notEqual(options.settleOnly,true);order.push("normal");}
+            return {pending:online?0:1,paused:false};
+        };
+        const finish=async()=>{
+            assert.equal(order[0],"settle");
+            order.push("route");gateClosed=false;
+            return {status:online?"synced":"offline"};
+        };
+        f.root.FMRStartup={prepareActiveRoute:async()=>({
+            runtime:{},writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>gateClosed?boundary:null},
+            refresh:finish,events:{notify:async e=>{assert.deepEqual(e,{kind:"route",action:"route-slot"});return finish();}},
+            dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        f.online(online);
+        const result=await f.root.boundController.resume();
+        assert.equal(result.paused,false);
+        assert.deepEqual(order,online?["settle","route","normal","route"]:["settle","route"]);
+        assert.equal(gateClosed,false);
+    }
+});

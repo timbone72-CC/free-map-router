@@ -14,6 +14,9 @@
     });
 
     const libraryKey="fmr_v1_manual_work_library";
+    // Compatibility release: read and settle the new deletion journal,
+    // but originate it only after a recovery-capable rollback revision exists.
+    const ORIGINATE_ADDRESS_DELETION=false;
     const check=(ok,code)=>{
         if(!ok)throw Object.assign(Error(code),{code});
     };
@@ -188,6 +191,10 @@
                     typeof b.libraryAfter==="string"&&typeof b.localOnly==="boolean"&&
                     exact(b.event,["kind","action","templateId","gigId","at","date"])&&
                     b.event.kind==="route"&&b.event.action==="scheduled-gig"||
+                b.kind==="compound-address-delete"&&exact(b,["version","kind","before","after","event"])&&
+                    exact(b.before,Object.keys(keys))&&Object.values(b.before).every(textOrNull)&&
+                    exact(b.after,Object.keys(keys))&&Object.values(b.after).every(textOrNull)&&
+                    b.before.planning===b.after.planning&&validAddressDeletionEvent(b.event)||
                 b.kind==="compound-plan"&&exact(b,["version","kind","before","after","event",
                     ...(Object.hasOwn(b,"localOnly")?["localOnly"]:[])])&&
                     (!Object.hasOwn(b,"localOnly")||b.localOnly===true)&&
@@ -261,7 +268,67 @@
                 "LOCAL_WRITER_BOUNDARY_INVALID");
             writeBoundary({version:1,kind:"work-row",before,field,after,event});
         }
+        // Local evidence of an exact reviewed removal. This record does
+        // not itself prove a server receipt or authorize any work write.
+        function validAddressDeletionEvent(e){
+            const refs=e?.references;
+            const exact=(v,names)=>v&&typeof v==="object"&&!Array.isArray(v)&&
+                Object.keys(v).length===names.length&&names.every(k=>Object.hasOwn(v,k));
+            const uuid=v=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+            const id=v=>typeof v==="string"&&v.length>0&&v.length<=256&&v.trim()===v;
+            return exact(e,["kind","action","addressEpoch","operationId","references"])&&
+                e.kind==="route"&&e.action==="address-delete"&&uuid(e.addressEpoch)&&
+                (e.operationId===null||uuid(e.operationId))&&Array.isArray(refs)&&
+                refs.length>0&&(e.operationId===null||refs.length<=100)&&refs.every(r=>exact(r,["localId","serverId","generation"])&&
+                    id(r.localId)&&id(r.serverId)&&Number.isSafeInteger(r.generation)&&r.generation>0)&&
+                new Set(refs.map(r=>r.localId)).size===refs.length&&
+                new Set(refs.map(r=>r.serverId)).size===refs.length;
+        }
+        function validateAddressDeletion(b){
+            check(validAddressDeletionEvent(b.event),"LOCAL_WRITER_BOUNDARY_INVALID");
+            const refs=b.event.references;
+            const routes=globalThis.FMRRouteHistory,clear=globalThis.FMRRouteWorkClear,gigs=globalThis.FMRGigContract;
+            const before=routes.normalizeRouteHistory(JSON.parse(b.before.history??"null"));
+            const rows=JSON.parse(b.before.gigs??"[]");
+            const target=JSON.parse(b.after.history??"null");
+            const timestamp=target?.activePlan?.updatedAt??before.activePlan?.updatedAt??"1970-01-01T00:00:00.000Z";
+            const selected=new Set(refs.map(r=>r.localId));
+            const history=clear.removeSelectedStops(before,[...selected],timestamp);
+            const nextRows=rows.filter(g=>!selected.has(g.stopId));
+            const historyAfter=JSON.stringify(history)===JSON.stringify(before)?b.before.history:JSON.stringify(history);
+            const gigsAfter=rows.length===nextRows.length?b.before.gigs:JSON.stringify(nextRows);
+            check((b.before.history===null||JSON.stringify(before)===b.before.history)&&
+                Array.isArray(rows)&&JSON.stringify(rows)===JSON.stringify(gigs.normalizeGigList(rows))&&
+                (b.before.gigs===null||JSON.stringify(rows)===b.before.gigs)&&
+                b.after.history===historyAfter&&b.after.gigs===gigsAfter&&b.after.planning===b.before.planning,
+                "LOCAL_WRITER_BOUNDARY_INVALID");
+        }
+        function prepareAddressDeletion(event,now=new Date().toISOString(),expected=null){
+            check(boundaryKey&&canWrite()&&readBoundary()===null,"LOCAL_WRITER_RECOVERY_REQUIRED");
+            check(validAddressDeletionEvent(event),"LOCAL_WRITER_BOUNDARY_INVALID");
+            const before=rawWork(),routes=globalThis.FMRRouteHistory,clear=globalThis.FMRRouteWorkClear;
+            check(expected===null||JSON.stringify(expected)===JSON.stringify(before),"LOCAL_WRITER_BOUNDARY_CHANGED");
+            const prior=routes.normalizeRouteHistory(JSON.parse(before.history??"null"));
+            const ids=new Set(event.references.map(r=>r.localId));
+            const history=clear.removeSelectedStops(prior,[...ids],now);
+            const rows=JSON.parse(before.gigs??"[]"),remaining=rows.filter(g=>!ids.has(g.stopId));
+            const b={version:1,kind:"compound-address-delete",before,after:{...before,
+                history:JSON.stringify(history)===JSON.stringify(prior)?before.history:JSON.stringify(history),
+                gigs:rows.length===remaining.length?before.gigs:JSON.stringify(remaining)},event};
+            validateAddressDeletion(b);
+            writeBoundary(b);
+            return b;
+        }
+        function verifyAddressDeletion(b){
+            check(b?.kind==="compound-address-delete"&&
+                JSON.stringify(readBoundary())===JSON.stringify(b),"LOCAL_WRITER_BOUNDARY_CHANGED");
+            validateAddressDeletion(b);
+            check(boundaryState(b)!=="changed","LOCAL_WRITER_BOUNDARY_CHANGED");
+            return true;
+        }
         function validateCompound(b){
+            // Generic compound recovery must not apply an address deletion.
+            check(b.kind!=="compound-address-delete","LOCAL_WRITER_RECOVERY_REQUIRED");
             if(b.kind==="compound-scheduled"){
                 const library=globalThis.FMRManualWorkLibrary,gigApi=globalThis.FMRGigContract,
                     routes=globalThis.FMRRouteHistory,e=b.event;
@@ -367,10 +434,18 @@
             writeBoundary(b);
             return b;
         }
-        function finishCompound(b,writers){
+        function finishAddressDeletion(b,writers){
+            verifyAddressDeletion(b);
+            // Only called by the address owner after authenticated receipt
+            // or tombstone verification. The journal is not authorization.
+            return finishCompoundInternal(b,writers,true);
+        }
+        function finishCompound(b,writers){return finishCompoundInternal(b,writers);}
+        function finishCompoundInternal(b,writers,confirmedDeletion=false){
             check(started&&owns()&&!blocked&&!running&&!permit&&
                 JSON.stringify(readBoundary())===JSON.stringify(b),"LOCAL_WRITER_BOUNDARY_CHANGED");
-            validateCompound(b);
+            if(confirmedDeletion===true&&b.kind==="compound-address-delete")validateAddressDeletion(b);
+            else validateCompound(b);
             check(boundaryState(b)!=="changed","LOCAL_WRITER_BOUNDARY_CHANGED");
             const scheduled=b.kind==="compound-scheduled";
             const fields=scheduled?["gigs","history","library"]:[b.kind==="compound-plan"?"planning":"gigs","history"];
@@ -413,7 +488,7 @@
             return true;
         }
         function boundaryState(b){
-            if(["compound-gig","compound-plan","compound-scheduled"].includes(b?.kind)){
+            if(["compound-gig","compound-plan","compound-scheduled","compound-address-delete"].includes(b?.kind)){
                 const now=rawWork(),before={...b.before},after={...b.after};
                 if(b.kind==="compound-scheduled"){
                     now.library=storage.getItem(libraryKey);
@@ -447,10 +522,19 @@
                 "LOCAL_WRITER_BOUNDARY_CHANGED");
             writeBoundary({version:1,kind:"local-only"});
         }
+        function clearAddressDeletion(expected,{cancel=false}={}){
+            check(owns()&&started&&expected?.kind==="compound-address-delete"&&
+                JSON.stringify(readBoundary())===JSON.stringify(expected),"LOCAL_WRITER_BOUNDARY_CHANGED");
+            validateAddressDeletion(expected);
+            if(cancel)check(JSON.stringify(rawWork())===JSON.stringify(expected.before),"LOCAL_WRITER_BOUNDARY_CHANGED");
+            storage.removeItem(boundaryKey);
+            check(storage.getItem(boundaryKey)===null,"LOCAL_WRITER_BOUNDARY_INVALID");
+        }
         function clearBoundary(expected){
             if(!boundaryKey||expected===null)return;
             check(owns()&&started&&JSON.stringify(readBoundary())===JSON.stringify(expected),
                 "LOCAL_WRITER_BOUNDARY_CHANGED");
+            check(expected.kind!=="compound-address-delete","LOCAL_WRITER_RECOVERY_REQUIRED");
             if(expected.kind==="compound-scheduled"){
                 verifyScheduledCommit(expected);
                 if(expected.localOnly){writeBoundary({version:1,kind:"local-only"});return;}
@@ -493,9 +577,10 @@
             }
         }
 
-        async function runProjection(fn){
+        async function runProjection(fn,addressDeletion=null){
             const b=readBoundary();
             check(b?.kind!=="compound-scheduled"&&
+                (b?.kind!=="compound-address-delete"||JSON.stringify(b)===JSON.stringify(addressDeletion))&&
                 !(b?.localOnly===true&&["compound-gig","compound-plan"].includes(b.kind)),
                 "LOCAL_WRITER_RECOVERY_REQUIRED");
             check(started&&owns()&&!running&&!capturing,
@@ -519,7 +604,7 @@
 
         return Object.freeze({
             start,canWrite,assertWrite,beginCapture,
-            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,assertLibraryWrite,finishCompound,recoverLocalCompound,boundaryState,verifyScheduledCommit,clearBoundary,restoreLocalOnly,
+            readBoundary,markLocalOnly,prepareRouteWrite,prepareRowWrite,prepareCompound,preparePlan,prepareScheduled,...(ORIGINATE_ADDRESS_DELETION?{prepareAddressDeletion}:{}),verifyAddressDeletion,readAddressDeletionWork:rawWork,finishAddressDeletion,clearAddressDeletion,assertLibraryWrite,finishCompound,recoverLocalCompound,boundaryState,verifyScheduledCommit,clearBoundary,restoreLocalOnly,
             runProjection,writeProjection,dispose
         });
     }

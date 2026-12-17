@@ -725,7 +725,7 @@ test("bulk pin save queues one exact pin-only operation, preserves protected rou
     assert.deepEqual(f.references,{routeIds:["local-a"],orderIds:["order-1"],gigIds:["gig-1"]});
 });
 
-async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archiveConflict=false,cancelArchive=false,offline=false,many=false,fourGigs=false}={}){
+async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archiveConflict=false,cancelArchive=false,offline=false,many=false,fourGigs=false,receiptLinked=false,compatibilityOnly=false}={}){
     const f=fixture(),library=require("../manual-work-library.js"),filters=require("../address-filters.js");
     const stops=[
         stop("ready-a","101 Test Address, Example, OK"),
@@ -738,7 +738,7 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
     ];
     if(many)for(let i=0;i<(typeof many==="number"?many:30);i++)stops.push(stop("extra-"+i,(1000+i)+" Disposable Test Street, Example, OK"));
     const mapping=f.seedMany(stops);
-    const values=new Map(),storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    const values=new Map(),storage={getItem:k=>values.get(k)??null,removeItem:k=>values.delete(k),setItem:(k,v)=>values.set(k,String(v))};
     contract.writeStops(storage,stops);filters.savePinReviewHistory(storage,stops,stops.slice(0,4));
     let record=library.emptyLibrary(new Date(0));
     for(const id of ["archive-a","archive-b","gig","keep"])record=library.upsertPropertyFromStop(record,stops.find(s=>s.id===id),{now:new Date(1000),idFactory:()=>id});
@@ -813,6 +813,7 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
         "\nglobalThis.cleanupState=()=>pendingAddressDeletion;globalThis.cleanupSelection=()=>[...addressCleanupSelected];",context);
     f.local.readStops=()=>contract.readStops(storage).stops;
     f.local.writeStops=context.FMRSharedAddressControls.local.writeStops;
+    f.local.prepareTimingProjection=context.FMRSharedAddressControls.local.prepareTimingProjection;
     for(const k of ["readHome","writeHome","readPreference","writePreference"])f.local[k]=context.FMRSharedAddressControls.local[k];
     f.local.canRemove=context.FMRSharedAddressControls.local.canRemove;
     f.local.canProject=context.FMRSharedAddressControls.local.canProject;
@@ -827,13 +828,47 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
         persistManualWork(next){context.manualWorkLibrary=library.writeManualWork(storage,next);return context.manualWorkLibrary;},
         renderManualWorkList(){},renderHomeDueSummary(){}});
     // planDelta needs the actual stop contract in its module global.
-    const previous=globalThis.FMRContract;globalThis.FMRContract=contract;
+    const previous=globalThis.FMRContract,previousGate=globalThis.FMRLocalWorkWriterGate;
+    const restoreGlobal=()=>{globalThis.FMRContract=previous;globalThis.FMRLocalWorkWriterGate=previousGate;};
+    globalThis.FMRContract=contract;
     try{
         vm.runInContext(slice(manual,"function verifyAddressDeletionGigs(","    root.FMRManualGigs = Object.freeze("),context);
         context.FMRManualGigs={canAutoRefresh:()=>!context.manualWorkSyncPromise,
             verifyAddressDeletionGigs:context.verifyAddressDeletionGigs,
             verifyIncomingAddressDeletionGigs:context.verifyIncomingAddressDeletionGigs,
             removeReviewedAddressGigs:context.removeReviewedAddressGigs};
+        let gate=null;
+        if(receiptLinked){
+            const Module=require("node:module"),file=require.resolve("../fmr-local-work-writer-gate.js");
+            const source=readFileSync(file,"utf8");
+            const pattern=/const ORIGINATE_ADDRESS_DELETION=(?:true|false);/g;
+            assert.equal([...source.matchAll(pattern)].length,1);
+            const variant=new Module(file,module);
+            variant._compile(source.replace(pattern,"const ORIGINATE_ADDRESS_DELETION="+!compatibilityOnly+";"),file);
+            const api=variant.exports,keys=api.scopedKeys(scope);
+            const planning=require("../work-item-planning.js"),work=require("../fmr-route-work-sync.js"),
+                device=require("../fmr-device-route-sync.js");
+            planning.writePlanningRecords(storage,[]);
+            const history=JSON.parse(JSON.stringify(routeHistory)),bundle=work.capture(history,gigs,[]);
+            const payload=device.toCanonicalWork(history,bundle,{workspaceEpoch:f.record().epoch,
+                references:Object.entries(mapping).map(([localId,serverId])=>({localId,serverId,generation:1}))});
+            payload.independentGigs=gigs.filter(g=>!bundle.gigs.some(row=>row.id===g.id))
+                .map(g=>({gig:{...g,stopId:mapping[g.stopId]},generation:1,planning:null}));
+            const stable=v=>Array.isArray(v)?v.map(stable):v&&typeof v==="object"?
+                Object.fromEntries(Object.keys(v).sort().map(k=>[k,stable(v[k])])):v;
+            const hash=v=>digest(JSON.stringify(stable(v)));
+            await f.storage.replace(keys.device,{version:2,addressEpoch:f.record().epoch,pending:null,
+                payload,payloadDigest:hash(payload),localDigest:hash({history,gigs,planning:[]})});
+            gate=api.createWriterGate({storage,boundaryKey:keys.boundary,ownsStorage:()=>true,readPending:async()=>false});
+            await gate.start();
+            context.FMRLocalWorkWriterGate=globalThis.FMRLocalWorkWriterGate=gate;
+            f.local.addressDeletionGate=context.FMRSharedAddressControls.local.addressDeletionGate;
+            context.gigContract=gigContract;
+            context.currentStopIds=()=>new Set(contract.readStops(storage).stops.map(s=>s.id));
+            context.FMRManualGigs.readSyncGigs=context.readSyncGigs;
+            context.FMRManualGigs.applySyncGigs=context.applySyncGigs;
+            context.FMRManualGigs.canProjectSyncGigs=context.canProjectSyncGigs;
+        }
         const c=f.controller();await c.initialize(f.snapshot(),mapping);
         context.FMRSharedAddressControls.bind(c);
         f.online(!offline);f.lose(lostDelete);
@@ -851,13 +886,216 @@ async function guidedCleanupFixture({lostDelete=false,archiveFailure=false,archi
             assert.ok(!state()?.running,"Cleanup action did not finish");
         };
         return {f,c,context,stops,mapping,storage,library,originalLibrary,alerts,confirms,routeIds,routeHistory,gigs,open,state,action,
-            restoreGlobal:()=>{globalThis.FMRContract=previous;},remaining:()=>contract.readStops(storage).stops,
+            gate,restoreGlobal,remaining:()=>contract.readStops(storage).stops,
             remote:()=>remote,archiveCalls:()=>archiveCalls,libraryReads:()=>libraryReads,nodes,
             savedGigs:()=>gigContract.readGigs(storage),
             editGigs:next=>{context.manualGigs=gigContract.writeGigs(storage,next);},makeGig,
             reviewIds:()=>[...filters.readPinReviewHistory(storage,contract.readStops(storage).stops).keys()]};
-    }catch(error){globalThis.FMRContract=previous;throw error;}
+    }catch(error){restoreGlobal();throw error;}
 }
+
+test("PR354 compatibility build retains legacy deletion without originating new journal records",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true,compatibilityOnly:true});
+    try{
+        assert.equal(h.gate.prepareAddressDeletion,undefined);
+        const state=h.open(["route"]);
+        await h.action("Delete 1 address & remove route references");
+        assert.equal(state.rows[0].status,"deleted",state.message);
+        assert.equal(h.gate.readBoundary(),null);
+        assert.ok(!h.remaining().some(s=>s.id==="route"));
+        assert.deepEqual(Array.from(h.context.routeIds),["keep"]);
+        h.f.remote(remoteDeletionChanges(h,["gig"]));
+        const result=await h.c.resume({incomingOnly:true});
+        assert.equal(result.paused,false,JSON.stringify(result));
+        assert.equal(h.gate.readBoundary(),null);
+        assert.ok(!h.remaining().some(s=>s.id==="gig"));
+        assert.deepEqual(h.savedGigs(),h.gigs.filter(g=>g.stopId==="keep"));
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 actual confirmation keeps all reviewed work until the exact deletion receipt",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true,lostDelete:true,receiptLinked:true});
+    try{
+        const ids=["archive-a","archive-b","gig","route"],before=h.gate.readAddressDeletionWork();
+        const state=h.open(ids);
+        await h.action("Delete 4 addresses & 7 gigs");
+        assert.ok(state.rows.every(r=>r.status==="unconfirmed"),state.message);
+        assert.equal(state.routeRemoved,0);assert.equal(state.gigsRemoved,0);
+        assert.equal(h.f.calls.length,1);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        const journal=h.gate.readBoundary();
+        assert.equal(journal.event.operationId,h.f.calls[0].operation.operationId);
+        assert.equal(h.remaining().length,7);
+        h.f.lose(false);
+        const result=await h.f.controller().resume({settleOnly:true});
+        assert.equal(result.paused,false,JSON.stringify(result));assert.equal(result.pending,0);
+        assert.equal(h.f.calls.length,2);
+        assert.equal(h.f.calls[1].operation.operationId,journal.event.operationId);
+        assert.equal(h.gate.boundaryState(journal),"committed");
+        assert.deepEqual(h.savedGigs(),[h.gigs.find(g=>g.id==="keep-gig")]);
+        assert.deepEqual(Array.from(h.context.routeIds),["keep"]);
+        assert.deepEqual(h.remaining().map(s=>s.id),["ready-a","ready-b","keep"]);
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.archiveCalls(),0);
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 queue persistence failure leaves reviewed work intact and retires only undispatched evidence",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true});
+    try{
+        const before=h.gate.readAddressDeletionWork(),replace=h.f.storage.replace;
+        h.f.storage.replace=async(k,v)=>{
+            if(k===JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]))
+                throw Error("fixture queue quota");
+            return replace(k,v);
+        };
+        const state=h.open(["route"]);
+        await h.action("Delete 1 address & remove route references");
+        assert.equal(state.rows[0].status,"unconfirmed",state.message);
+        assert.equal(h.f.calls.length,0);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        assert.equal(h.gate.readBoundary().kind,"compound-address-delete");
+        h.f.storage.replace=replace;
+        const recovered=await h.f.controller().resume({settleOnly:true});
+        assert.equal(recovered.paused,false,JSON.stringify(recovered));assert.equal(recovered.pending,0);
+        assert.equal(h.gate.readBoundary(),null);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        assert.ok(h.remaining().some(s=>s.id==="route"));
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 rejected reviewed deletion preserves work and releases only definitively rejected evidence",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true});
+    try{
+        const before=h.gate.readAddressDeletionWork(),state=h.open(["route"]);
+        h.f.remote([remoteEdit(h.f.record(),h.mapping.route,"notes","new shared information")]);
+        await h.action("Delete 1 address & remove route references");
+        assert.equal(state.rows[0].status,"unconfirmed",state.message);
+        assert.equal(Object.keys(h.f.record().tombstones).length,0);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        const review=await h.c.reviewPending();
+        assert.equal(review.staleDeletion,true);assert.equal(review.resolvable,true);
+        assert.equal((await h.c.acceptSharedReview(review.entries[0].operationId)).rejected,true);
+        const result=await h.c.resume({settleOnly:true});
+        assert.equal(result.paused,false,JSON.stringify(result));assert.equal(result.pending,0);
+        assert.equal(h.gate.readBoundary(),null);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        assert.equal(h.remaining().find(s=>s.id==="route").notes,"new shared information");
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 exact unused similar address deletion leaves routed record and work untouched",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true});
+    try{
+        const before=h.gate.readAddressDeletionWork(),state=h.open(["ready-b"]);
+        assert.equal(state.rows[0].review.kind,"ready");
+        await h.action("Delete 1 address");
+        assert.equal(state.rows[0].status,"deleted",state.message);
+        assert.ok(h.remaining().some(s=>s.id==="route"));
+        assert.ok(!h.remaining().some(s=>s.id==="ready-b"));
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        assert.deepEqual(h.f.calls[0].operation.changes.map(c=>c.id),[h.mapping["ready-b"]]);
+        assert.equal(h.gate.readBoundary(),null);
+        assert.equal(h.gate.canWrite(),true);
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 confirmed routed deletion is independent of a concurrent unused address retirement",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true,lostDelete:true});
+    try{
+        const state=h.open(["route"]),before=h.gate.readAddressDeletionWork();
+        await h.action("Delete 1 address & remove route references");
+        assert.equal(state.rows[0].status,"unconfirmed",state.message);
+        const boundary=h.gate.readBoundary();
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        h.f.remote(remoteDeletionChanges(h,["ready-a"]));
+        h.f.lose(false);
+        const result=await h.f.controller().resume({incomingOnly:true,settleOnly:true});
+        assert.equal(result.paused,false,JSON.stringify(result));
+        assert.equal(result.pending,0);
+        assert.deepEqual(h.gate.readBoundary(),boundary);
+        assert.equal(h.gate.boundaryState(boundary),"committed");
+        assert.ok(!h.remaining().some(s=>["ready-a","route"].includes(s.id)));
+        assert.ok(h.remaining().some(s=>s.id==="keep"));
+        assert.equal(h.f.calls.length,2);
+        assert.equal(h.f.calls[0].operation.operationId,h.f.calls[1].operation.operationId);
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 unused deletion receipt resumes after overlapping incoming work removal",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true,lostDelete:true});
+    try{
+        const state=h.open(["ready-a"]),before=h.gate.readAddressDeletionWork();
+        await h.action("Delete 1 address");
+        assert.equal(state.rows[0].status,"unconfirmed",state.message);
+        assert.equal(h.gate.readBoundary(),null);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        h.f.remote(remoteDeletionChanges(h,["gig"]));
+        h.f.lose(false);
+        // Interrupt after confirmed address/work projection, before the
+        // original ordinary deletion receipt can leave the queue.
+        const replace=h.f.storage.replace,queueKey=JSON.stringify(
+            [scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
+        h.f.storage.replace=async(k,v)=>{
+            if(k===queueKey&&v.entries.length===0)throw Error("fixture interrupted receipt retirement");
+            return replace(k,v);
+        };
+        const interrupted=await h.c.resume({settleOnly:true});
+        assert.equal(interrupted.paused,true,JSON.stringify(interrupted));
+        const b=h.gate.readBoundary(),[entry]=await h.c.inspect();
+        assert.ok(entry.receipt);
+        assert.equal(b.event.operationId,null);
+        assert.equal(h.gate.boundaryState(b),"committed");
+        assert.ok(!h.remaining().some(s=>["ready-a","gig"].includes(s.id)));
+        h.f.storage.replace=replace;
+        const recovered=await h.f.controller().resume({incomingOnly:true,settleOnly:true});
+        assert.equal(recovered.paused,false,JSON.stringify(recovered));
+        assert.equal(recovered.pending,0,JSON.stringify(recovered));
+        assert.deepEqual(await h.c.inspect(),[]);
+        assert.deepEqual(h.gate.readBoundary(),b);
+        assert.deepEqual(h.savedGigs(),h.gigs.filter(g=>g.stopId!=="gig"));
+        assert.deepEqual(h.library.readManualWork(h.storage),h.originalLibrary);
+        assert.equal(h.f.calls.length,2);
+        assert.equal(h.f.calls[0].operation.operationId,h.f.calls[1].operation.operationId);
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 concurrent unreviewed affected work is not added to the initiating deletion",async()=>{
+    const h=await guidedCleanupFixture({receiptLinked:true,lostDelete:true});
+    try{
+        const state=h.open(["route"]),before=h.gate.readAddressDeletionWork();
+        await h.action("Delete 1 address & remove route references");
+        assert.equal(state.rows[0].status,"unconfirmed",state.message);
+        const boundary=h.gate.readBoundary();
+        h.f.remote(remoteDeletionChanges(h,["gig"]));
+        h.f.lose(false);
+        const result=await h.f.controller().resume({settleOnly:true});
+        assert.equal(result.paused,true);
+        assert.equal(result.code,"SYNC_DELETION_REVIEW");
+        assert.deepEqual(h.gate.readBoundary(),boundary);
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        assert.ok(h.remaining().some(s=>s.id==="gig"));
+        assert.equal((await h.c.inspect()).length,1);
+        assert.ok((await h.c.inspect())[0].receipt);
+    }finally{h.restoreGlobal();}
+});
+
+test("PR354 receiving deletion refuses unacknowledged changed work",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true,receiptLinked:true});
+    try{
+        const changed=h.savedGigs().map(g=>g.id==="grass-a"?{...g,notes:"new local work"}:g);
+        h.editGigs(changed);
+        const before=h.gate.readAddressDeletionWork();
+        h.f.remote(remoteDeletionChanges(h,["archive-a"]));
+        const result=await h.c.resume({incomingOnly:true});
+        assert.equal(result.paused,true);assert.equal(result.code,"SYNC_DELETION_REVIEW");
+        assert.deepEqual(h.gate.readAddressDeletionWork(),before);
+        assert.equal(h.gate.readBoundary(),null);
+        assert.ok(h.remaining().some(s=>s.id==="archive-a"));
+    }finally{h.restoreGlobal();}
+});
 
 test("one confirmation deletes selected addresses, attached gigs and route references; preserves unrelated work and active library",async()=>{
     const h=await guidedCleanupFixture();
@@ -1176,7 +1414,7 @@ function remoteDeletionChanges(h,ids){
     });
 }
 test("two actual approved controllers converge from 512 to 389 addresses despite receiving-device route and gig references",async()=>{
-    const h=await guidedCleanupFixture({many:505,fourGigs:true});
+    const h=await guidedCleanupFixture({many:505,fourGigs:true,receiptLinked:true});
     try{
         const laptop=await h.f.otherDevice(h.mapping);
         const ids=["archive-a","archive-b","gig","route",...Array.from({length:119},(_,i)=>"extra-"+i)];
@@ -1659,6 +1897,60 @@ test("canonical phone pin update invalidates only derived route facts and preser
         assert.equal((await h.c.resume()).paused,false);
         assert.equal(h.storage.getItem(routeHistory.STORAGE_KEY),persisted);
     }finally{h.restoreGlobal();}
+});
+test("PR354 verified multi-input projection retains one exact boundary across interrupted address apply",async()=>{
+    const h=await guidedCleanupFixture({fourGigs:true});
+    const previous=globalThis.FMRLocalWorkWriterGate;
+    try{
+        const before=setPinTestOptimized(h),raw=h.storage.getItem(routeHistory.STORAGE_KEY);
+        const gate=require("../fmr-local-work-writer-gate.js").createWriterGate({
+            storage:h.storage,boundaryKey:"fixture-address-timing",ownsStorage:()=>true,readPending:async()=>false});
+        await gate.start();globalThis.FMRLocalWorkWriterGate=gate;
+        h.f.remote([remoteEdit(h.f.record(),h.mapping.keep,"pin",{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"})]);
+        h.f.remote([{kind:"private",field:"homeByEnabled",baseFieldRevision:h.f.record().ownerPrivate.preferences.homeByEnabled?.revision??0,value:false}]);
+        // Interrupt before history commits: the unchanged baseline writer
+        // must be able to read the exact ordinary route-slot record.
+        const originalSet=h.storage.setItem;
+        h.storage.setItem=(key,value)=>{
+            if(key===routeHistory.STORAGE_KEY)throw Error("fixture interrupted history");
+            originalSet(key,value);
+        };
+        assert.equal((await h.c.resume({incomingOnly:true})).paused,true);
+        const prepared=gate.readBoundary();
+        assert.deepEqual(Object.keys(prepared).sort(),["afterHistory","before","kind","version"]);
+        assert.equal(gate.boundaryState(prepared),"prepared");
+        assert.equal(routeHistory.isTimingInvalidationBoundary(prepared),true);
+        const unrelated=JSON.parse(JSON.stringify(prepared));
+        const changed=JSON.parse(unrelated.afterHistory);
+        changed.activePlan.workItems[0].workItemId+="changed";
+        unrelated.afterHistory=JSON.stringify(changed);
+        assert.equal(routeHistory.isTimingInvalidationBoundary(unrelated),false);
+        h.storage.setItem=originalSet;
+        const original=h.f.local.writeStops;
+        h.f.local.writeStops=()=>false;
+        assert.equal((await h.f.controller().resume({incomingOnly:true,settleOnly:true})).code,"SYNC_LOCAL_APPLY_REQUIRED");
+        const boundary=gate.readBoundary();
+        assert.equal(boundary.kind,"route-slot");
+        assert.equal(Object.hasOwn(boundary,"action"),false);
+        assert.equal(routeHistory.isTimingInvalidationBoundary(boundary),true);
+        assert.equal(boundary.before.history,raw);
+        assert.equal(gate.boundaryState(boundary),"committed");
+        assert.equal(h.remaining().find(s=>s.id==="keep").latitude,35);
+        h.f.local.writeStops=original;
+        const reads=h.f.counts().snapshotReads;
+        const restarted=h.f.controller();
+        const result=await restarted.resume({incomingOnly:true,settleOnly:true});
+        assert.equal(result.paused,false,JSON.stringify(result));
+        assert.equal(h.f.counts().snapshotReads,reads,"settle must not pull another target");
+        assert.equal(h.remaining().find(s=>s.id==="keep").latitude,35.1);
+        assert.equal(h.f.local.readPreference(),false);
+        assert.deepEqual(gate.readBoundary(),boundary);
+        const after=routeHistory.readRouteHistory(h.storage);
+        assert.equal(after.activePlan.revision,before.activePlan.revision+1);
+        assert.deepEqual(after.activePlan.workItems,before.activePlan.workItems);
+        assert.deepEqual(after.google.routeIds,before.google.routeIds);
+        assert.deepEqual(h.savedGigs(),h.gigs);
+    }finally{globalThis.FMRLocalWorkWriterGate=previous;h.restoreGlobal();}
 });
 test("pin write cannot proceed when affected route invalidation cannot be persisted",async()=>{
     const h=await guidedCleanupFixture();
@@ -2504,6 +2796,28 @@ test("route mapping reuses approved generations; pending edits and remote remova
     await assert.rejects(read(true));
     assert.equal(f.local.readStops()[0].id,a.id);
 });
+test("offline route capture maps only exact queued same-generation location corrections",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
+    const sid=f.seed(a),bid=f.seed(b),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid,[b.id]:bid});
+    const mapping=await c.withVerifiedRouteMapping({online:true},v=>v);
+    f.online(false);
+    const corrected=stop(a.id,a.address,{latitude:35.1,longitude:-99.1,pinStatus:"manual"});
+    await c.saveStop(corrected,a);
+    const pending=await c.inspect();
+    const read=()=>c.withVerifiedRouteMapping({online:false,allowLocationPending:true},v=>v);
+    await assert.rejects(c.withVerifiedRouteMapping({online:false},v=>v),{code:"SYNC_PENDING_REVIEW"});
+    assert.deepEqual(await read(),mapping);
+    assert.deepEqual(await c.inspect(),pending);
+    assert.equal(f.calls.length,0);
+    f.local.writeStops([stop(a.id,a.address,{...corrected,latitude:36}),b]);
+    await assert.rejects(read(),{code:"SYNC_ROUTE_REVIEW"});
+    f.local.writeStops([corrected,b]);
+    f.online(true);
+    assert.equal((await c.resume()).pending,0);
+    assert.deepEqual(await c.withVerifiedRouteMapping({online:true},v=>v),mapping);
+    assert.equal(f.local.readStops()[0].latitude,35.1);
+});
 test("unified route mapping isolates exact pending display-only edit without touching its queue",async()=>{
     const f=fixture(),a=stop("local-a","1 Example St"),b=stop("local-b","2 Example St");
     const sid=f.seed(a),bid=f.seed(b),c=f.controller();
@@ -2705,6 +3019,113 @@ test("confirmed ordinary address receipt releases route mapping after an interru
         assert.equal(m.references.length,17);
         assert.deepEqual(new Set(m.references.map(r=>r.localId)),new Set(stops.map(s=>s.id)));
     });
+});
+
+async function equivalentMixedFixture(){
+    const f=fixture(),c=f.controller();
+    const original=Array.from({length:9},(_,i)=>stop("old-"+i,(100+i)+" Example St"));
+    const mapping=f.seedMany(original);
+    await c.initialize(f.snapshot(),mapping);
+    const edited=original.map((s,i)=>i<7?stop(s.id,s.address,{addressAliases:[(200+i)+" Alias St"]}):s);
+    const added=Array.from({length:8},(_,i)=>stop("new-"+i,(300+i)+" Example St"));
+    const intended=[...edited,...added];
+    await c.saveStops(intended,original);
+    const [pending]=await c.inspect();
+    assert.equal(pending.receipt,null);
+    assert.equal(pending.envelope.operation.changes.filter(c=>c.kind==="edit").length,7);
+    assert.equal(pending.envelope.operation.changes.filter(c=>c.kind==="create").length,8);
+    return {f,c,original,intended,pending};
+}
+test("PR354 equivalent mixed workbook address operation obtains its own receipt behind route fence",async()=>{
+    const {f,c,intended,pending}=await equivalentMixedFixture();
+    f.remote(pending.envelope.operation.changes.map(c=>structuredClone(c)));
+    const revision=f.record().revision,remoteStops=structuredClone(f.record().stops);
+    f.protect(true);
+    await assert.rejects(c.withVerifiedRouteMapping({online:true,allowUnrelated:true,allowDisplayPending:true},()=>assert.fail("pending mapping")),{code:"SYNC_PENDING_REVIEW"});
+    const recovered=await f.controller().reconcileConfirmedAddressReceipt();
+    assert.equal(recovered.applied,true,JSON.stringify(recovered));
+    assert.equal(recovered.pending,0);
+    assert.deepEqual(f.calls,[pending.envelope]);
+    assert.equal(f.record().revision,revision);
+    assert.deepEqual(f.record().stops,remoteStops);
+    assert.deepEqual(f.local.readStops(),intended);
+    assert.equal(f.projections.length,0);
+    assert.deepEqual(await c.inspect(),[]);
+    const verified=await c.withVerifiedRouteMapping({online:true,allowUnrelated:true,allowDisplayPending:true},m=>m);
+    assert.equal(verified.references.length,intended.length);
+    assert.equal(new Set(verified.references.map(r=>r.serverId)).size,intended.length);
+});
+
+test("PR354 equivalent mixed receipt does not depend on unrelated shared address or Home changes",async()=>{
+    const {f,c,pending,intended}=await equivalentMixedFixture();
+    f.remote(structuredClone(pending.envelope.operation.changes));
+    const unrelated=Object.values(f.record().stops).find(r=>r.identity.value.address==="108 Example St");
+    f.remote([remoteEdit(f.record(),unrelated.id,"pin",{latitude:35.2,longitude:-99.3,
+        placeId:"",pinStatus:"manual"})]);
+    f.remote([{kind:"create",localId:"unrelated-new",identity:{address:"900 Other Example St",addressAliases:[]},
+        pin:{latitude:null,longitude:null,placeId:"",pinStatus:"unverified"},label:"",source:"",notes:""}]);
+    const home={identity:{address:"Other Home",addressAliases:[]},
+        pin:{latitude:35.3,longitude:-99.4,placeId:"",pinStatus:"manual"}};
+    f.remote([{kind:"private",field:"home",baseFieldRevision:f.record().ownerPrivate.home.revision,value:home}]);
+    const remote=structuredClone(f.record()),local=f.local.readStops();
+    f.protect(true);
+    const result=await c.reconcileConfirmedAddressReceipt();
+    assert.equal(result.applied,true,JSON.stringify(result));
+    assert.equal(result.pending,0);
+    assert.deepEqual(f.calls,[pending.envelope]);
+    assert.deepEqual(f.local.readStops(),local);
+    assert.deepEqual(f.record().stops,remote.stops);
+    assert.equal(f.record().revision,remote.revision);
+    assert.equal(f.projections.length,0);assert.equal(f.local.readHome(),null);
+    const mapping=await c.withVerifiedRouteMapping({online:true,allowUnrelated:true,allowDisplayPending:true},m=>m);
+    assert.equal(mapping.references.length,intended.length-1);
+    assert.ok(!mapping.references.some(r=>r.serverId===unrelated.id));
+    f.protect(false);
+    assert.equal((await c.resume()).paused,false);
+    assert.equal(f.local.readStops().length,intended.length+1);
+    assert.equal(f.local.readHome().address,"Other Home");
+    assert.equal(f.local.readStops().find(s=>s.address==="108 Example St").pinStatus,"manual");
+});
+
+test("PR354 mixed receipt recovery refuses missing rows, unequal pins, local drift and retired generations",async()=>{
+    for(const mode of ["missing","pin","local","generation"]){
+        const {f,c,pending,intended}=await equivalentMixedFixture();
+        const changes=structuredClone(pending.envelope.operation.changes);
+        const create=changes.find(c=>c.kind==="create");
+        if(mode==="pin")create.pin={latitude:35.2,longitude:-99.2,placeId:"",pinStatus:"manual"};
+        f.remote(mode==="missing"?changes.filter(c=>c!==create):changes);
+        if(mode==="local")f.local.writeStops(intended.map((s,i)=>i===0?{...s,notes:"new local work"}:s));
+        if(mode==="generation"){
+            const row=Object.values(f.record().stops).find(r=>r.identity.value.address===create.identity.address);
+            f.remote([{kind:"delete",id:row.id,generation:1,baseRecordRevision:Math.max(
+                ...["identity","pin","label","source","notes"].map(k=>row[k].revision))}]);
+            const tomb=f.record().tombstones[row.id+":1"];
+            f.remote([{kind:"readd",id:row.id,generation:1,deletedRevision:tomb.deletedRevision,
+                ...Object.fromEntries(["identity","pin","label","source","notes"].map(k=>[k,create[k]]))}]);
+        }
+        f.protect(true);
+        const local=f.local.readStops(),before=structuredClone(f.record());
+        const result=await c.reconcileConfirmedAddressReceipt();
+        assert.equal(result.applied,false,mode);
+        assert.deepEqual(await c.inspect(),[pending],mode);
+        assert.deepEqual(f.local.readStops(),local,mode);
+        assert.deepEqual(f.record(),before,mode);
+        assert.equal(f.calls.length,0,mode);
+    }
+});
+
+test("PR354 equivalent mixed operation retains exact intent after lost replay receipt",async()=>{
+    const {f,c,pending,intended}=await equivalentMixedFixture();
+    f.remote(structuredClone(pending.envelope.operation.changes));
+    f.protect(true);f.lose(true);
+    assert.equal((await c.reconcileConfirmedAddressReceipt()).paused,true);
+    assert.deepEqual(await c.inspect(),[pending]);
+    f.lose(false);
+    const result=await f.controller().reconcileConfirmedAddressReceipt();
+    assert.equal(result.applied,true,JSON.stringify(result));
+    assert.deepEqual(f.calls,[pending.envelope,pending.envelope]);
+    assert.deepEqual(f.local.readStops(),intended);
+    assert.deepEqual(await c.inspect(),[]);
 });
 
 test("quiet unchanged address pass reuses one recovered baseline and performs no projection or writes",async()=>{

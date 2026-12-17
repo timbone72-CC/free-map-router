@@ -1349,6 +1349,47 @@
             return normalized;
         }
 
+        // This recognizes only a timing invalidation in the existing
+        // version-1 route-slot record. It is not a new persisted action.
+        function isTimingInvalidationBoundary(boundary) {
+            if(boundary?.kind!=="route-slot"||
+                (boundary.action??"route-slot")!=="route-slot"||boundary.localOnlyBefore||
+                typeof boundary.before?.history!=="string"||typeof boundary.afterHistory!=="string")return false;
+            try {
+                return onlyDerivedTimingChanged(JSON.parse(boundary.before.history),JSON.parse(boundary.afterHistory));
+            }catch{return false;}
+        }
+
+        function onlyDerivedTimingChanged(previous,current){
+            const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+            const expected=JSON.parse(JSON.stringify(previous)),a=expected.activePlan,b=current.activePlan;
+            if(!a||!b||a.planId!==b.planId||a.days.length!==b.days.length||
+                b.revision!==a.revision+1||!Number.isFinite(Date.parse(b.updatedAt))||
+                Date.parse(b.updatedAt)<Date.parse(a.updatedAt))return false;
+            let changed=false;
+            for(const [i,day] of a.days.entries()){
+                const next=b.days[i];
+                if(day.dayId!==next.dayId)return false;
+                let invalidated=false;
+                for(const slot of ["google","basic"]){
+                    const old=day[slot],target=next[slot];
+                    if(same(old,target))continue;
+                    if(!old?.routeIds.length||!target||
+                        old.optimizationStatus==="not_optimized"&&old.schedule===null||
+                        !same({...old,optimizationStatus:"not_optimized",schedule:null},target))
+                        return false;
+                    day[slot]=target;invalidated=true;
+                }
+                if(invalidated){
+                    if(next.revision!==day.revision+1||next.updatedAt!==b.updatedAt||
+                        Date.parse(next.updatedAt)<Date.parse(day.updatedAt))return false;
+                    day.revision=next.revision;day.updatedAt=next.updatedAt;changed=true;
+                }
+            }
+            a.revision=b.revision;a.updatedAt=b.updatedAt;
+            return changed&&same(expected,current);
+        }
+
         // Invalidate only derived route facts before publishing changed inputs.
         // Home is the common destination for every Day/slot; the general
         // Home By constraint affects Google only, not Basic ordering.
@@ -1382,7 +1423,20 @@
             });
             Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
             Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: JSON.stringify(plan) });
-            const saved = writeRouteHistory(storage, next);
+            // Shared property corrections use one route writer regardless
+            // of whether optimization included a portable schedule. Record
+            // the exact before-image at the point of invalidation.
+            const addressTiming = ids.size > 0;
+            const gate=root.FMRLocalWorkWriterGate;
+            if(addressTiming && gate?.readBoundary){
+                const b=gate.readBoundary();
+                // Retrying a prepared write is safe only while its exact
+                // original work is still present.
+                if(isTimingInvalidationBoundary(b)&&
+                    gate.boundaryState(b)==="prepared")gate.clearBoundary(b);
+            }
+            const saved = writeRouteHistory(storage, next, null,
+                addressTiming ? {recordRouteSlot:true} : {});
             if (JSON.stringify(saved.activePlan) !== JSON.stringify(next.activePlan) ||
                 JSON.stringify(readRouteHistory(storage)) !== JSON.stringify(saved))
                 throw new Error("Route timing invalidation could not be verified. Shared change not saved.");
@@ -2513,6 +2567,7 @@
             initializeEmptyRouteVersion,
             invalidateStopPinTiming,
             invalidateSharedTiming,
+            isTimingInvalidationBoundary,
             prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,

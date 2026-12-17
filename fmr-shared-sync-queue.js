@@ -277,14 +277,29 @@
             }).finally(()=>{running=null;});
             return running;
         }
-        function reconcileConfirmedAddressReceipt(){
+        function reconcileConfirmedAddressReceipt(verifyEquivalent=null){
             return locked(async()=>{
                 local();const q=await read(),e=q.entries[0];
-                if(!e||!e.intentApplied||!e.receipt||e.resolution||e.independentWorkbook||
+                if(!e||!e.intentApplied||e.resolution||e.independentWorkbook||
                     e.envelope.proof.workbook||!e.envelope.operation.changes.every(c=>c.kind==="create"||c.kind==="edit")||
                     isConnected()!==true)
                     return {pending:q.entries.length,paused:false,applied:false};
                 try{
+                    if(!e.receipt){
+                        // A single ordinary, already applied intent whose full
+                        // equivalent state was proven by the address owner can
+                        // obtain its own receipt without another local write.
+                        if(q.entries.length!==1||typeof verifyEquivalent!=="function"||
+                            await verifyEquivalent(clone(e.envelope))!==true)
+                            return {pending:q.entries.length,paused:false,applied:false};
+                        local();
+                        if(!isConnected())return {pending:q.entries.length,paused:false,applied:false};
+                        const result=await request("sharedSync",clone(e.envelope));
+                        if(!exact(result,["receipt","replay"])||typeof result.replay!=="boolean"||
+                            !validReceipt(result.receipt,e))throw fail("SYNC_RECEIPT_INVALID");
+                        e.receipt=clone(result.receipt);
+                        await persist(q);
+                    }
                     // read() validated the exact receipt and operation digest.
                     // For ordinary address receipts the owner only commits the
                     // address baseline, never a local route/stop projection.

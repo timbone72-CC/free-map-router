@@ -374,7 +374,17 @@
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:()=>controller.resume()}),corrections);
+            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:async()=>{
+                const deletion=activeRoute?.writerGate.readBoundary?.()?.kind==="compound-address-delete";
+                const result=await controller.resume(deletion?{settleOnly:true}:undefined);
+                if(activeRoute&&!result.paused&&!result.pending&&
+                    activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete"){
+                    const route=await activeRoute.refresh();
+                    if(activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete")
+                        return {...result,paused:true,code:route?.code??"LOCAL_WORK_PENDING"};
+                }
+                return result;
+            }}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
             async function reviewChanges(){
@@ -474,12 +484,36 @@
                     sync.disabled=true;
                     try{
                         if(activeRoute?.writerGate.canWrite()===false){
-                            if(connection.isConnected()){
+                            const boundary=activeRoute.writerGate.readBoundary?.();
+                            if(boundary?.kind==="compound-address-delete"){
+                                state=await controller.resume({incomingOnly:periodic,settleOnly:true});
+                                if(rememberCooldown())return cooldownState();
+                                if(state.paused||state.pending||!connection.isConnected())return state;
+                                await activeRoute.refresh();
+                                if(activeRoute.writerGate.canWrite()===false)
+                                    return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
+                            }else if(root.FMRRouteHistory?.isTimingInvalidationBoundary(boundary)){
+                                // Finish recorded address effects before route
+                                // capture, without pulling an unrelated target
+                                // into this writer fence. No nested locks.
+                                state=await controller.resume({incomingOnly:periodic,settleOnly:true});
+                                if(rememberCooldown())return cooldownState();
+                                if(state.paused)return state;
+                                if(connection.isConnected()){
+                                    if(state.pending)return state;
+                                    await activeRoute.refresh();
+                                }else await activeRoute.events.notify({kind:"route",action:"route-slot"});
+                                if(activeRoute.writerGate.canWrite()===false)
+                                    return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
+                                // Offline intent is already durable. Don't
+                                // immediately drain the same queue again.
+                                if(!connection.isConnected())return state;
+                            }else if(connection.isConnected()){
                                 // A confirmed address receipt may be preventing
                                 // recovery of any local writer boundary. The
-                                // controller reconciles only that exact receipt;
-                                // it never drains unconfirmed saves or projects
-                                // unrelated data here.
+                                // controller reconciles an exact receipt, or
+                                // obtains one for a fully verified equivalent
+                                // mixed intent; no general drain or unrelated projection.
                                 if(activeRoute.writerGate.readBoundary?.()){
                                     const receipt=await controller.reconcileConfirmedAddressReceipt();
                                     state=receipt;
@@ -495,6 +529,13 @@
                         const result=await controller.resume({incomingOnly:periodic});
                         state=result;
                         if(rememberCooldown())return cooldownState();
+                        if(!result.paused&&!result.pending&&connection.isConnected()&&
+                            activeRoute?.writerGate.readBoundary?.()?.kind==="compound-address-delete"){
+                            const route=await activeRoute.refresh();
+                            if(activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete")
+                                return state={...result,paused:true,code:route?.code??"LOCAL_WORK_PENDING"};
+                            return state;
+                        }
                         // Permanent-record sync is serialized by its existing owners.
                         // Never pull library/corrections ahead of pending address changes.
                         if(!result.paused&&!result.pending&&connection.isConnected()){
