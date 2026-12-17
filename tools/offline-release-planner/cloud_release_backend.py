@@ -49,7 +49,7 @@ def correlated_health(service, revision, read, *, open_url=urllib.request.urlope
 
 class CloudBackend:
     def __init__(self, *, scope, expected_hash, authorize, transport, read=None,
-                 probe=correlated_health):
+                 probe=correlated_health, sdk_transition=None, sdk_version=None):
         require(isinstance(transport, CloudTransport), 'Cloud transport required')
         require(callable(authorize), 'Independent approval provider required')
         self.scope = deepcopy(scope)
@@ -61,9 +61,18 @@ class CloudBackend:
         self.baseline = None
         self.uid = None
         self.authorized = False
+        self.sdk_transition = deepcopy(sdk_transition)
+        self.sdk_version = sdk_version
+        self.staged = False
+        if self.sdk_transition is not None:
+            require(callable(sdk_version) and
+                    self.sdk_transition['exactLiveFingerprint'] == expected_hash and
+                    self.sdk_transition['annotation'] == 'run.googleapis.com/client-version' and
+                    'restoration' not in scope, 'Invalid SDK transition')
 
     def verify_authority(self, bundle):
         self.authorized = False
+        self.staged = False
         e = bundle['plannerEvidence']
         s = self.scope
         require(e.get('phase', 'preflight') == 'preflight',
@@ -119,8 +128,16 @@ class CloudBackend:
         require(named_traffic(service, 'spec') == named_traffic(service, 'status') == (production, active),
                 'Cloud API routing mismatch')
         cfg = normalized_service(service)
-        require(config_hash(cfg) == self.hash, 'Configuration drift')
         template = service['spec']['template']['metadata']['name']
+        transition = self.sdk_transition
+        if transition is not None and self.staged:
+            require(template == s['candidate'] and
+                    config_hash(cfg) == transition['exactStagedFingerprint'],
+                    'Configuration drift')
+            # The offline planner still compares one exact baseline. Project
+            # ONLY the already-verified SDK annotation back to its live value.
+            cfg['template']['metadata']['annotations'][transition['annotation']] = transition['liveVersion']
+        require(config_hash(cfg) == self.hash, 'Configuration drift')
         restoration = s.get('restoration')
         permitted = (s['previous'], s['candidate'])
         if restoration is not None:
@@ -175,7 +192,11 @@ class CloudBackend:
     def create(self, action, expected):
         require(self.authorized and action['revision'] == self.scope['candidate'] and
                 action['image'] == self.scope['image'], 'Unauthorized staging')
+        if self.sdk_transition is not None:
+            require(self.sdk_version() == self.sdk_transition['installedVersion'],
+                    'Installed SDK version differs from live metadata')
         self.transport.create(action, expected['version'])
+        self.staged = True
 
     def move(self, action, expected):
         require(self.authorized, 'No independent release approval')
