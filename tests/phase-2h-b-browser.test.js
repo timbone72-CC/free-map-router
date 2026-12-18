@@ -254,7 +254,23 @@ test("first timed preparation saves defaults without pruning Basic or pending ro
     assert.deepEqual(saved.dayContext, workdayContext().displayContext().context);
 });
 
-test("unknown routed manual gig duration blocks before a Google network request can be built", async () => {
+test("unsaved manual gig duration contributes five minutes to the actual Google request", async () => {
+    const storage = memoryStorage();
+    routeHistory.writeRouteHistory(storage, baseHistory(), new Set(["shared", "plain"]));
+    const prepared = await browser.prepareTimeAwareSnapshot(bridge(), {
+        storage,
+        root: {
+            localStorage: storage,
+            FMRRouteHistory: routeHistory,
+            FMRWorkItemPlanningRuntime: planningRuntime([]),
+            FMRWorkdayContext: workdayContext(),
+        },
+    });
+    assert.deepEqual(prepared.snapshot.stops.map(s => s.serviceDurationSeconds), [600, 300]);
+    assert.deepEqual(workItemPlanning.readPlanningRecords(storage), []);
+});
+
+test("a genuinely incomplete projection still blocks before a Google network request can be built", async () => {
     const storage = memoryStorage();
     routeHistory.writeRouteHistory(
         storage,
@@ -268,7 +284,11 @@ test("unknown routed manual gig duration blocks before a Google network request 
             root: {
                 localStorage: storage,
                 FMRRouteHistory: routeHistory,
-                FMRWorkItemPlanningRuntime: planningRuntime([]),
+                FMRWorkItemPlanningRuntime: { projectRoute() {
+                    return { complete: false, stops: [{ items: [
+                        { kind: "gig", workItemId: "gig-1", serviceMinutes: null },
+                    ] }] };
+                } },
                 FMRWorkdayContext: workdayContext(),
             },
         }),
