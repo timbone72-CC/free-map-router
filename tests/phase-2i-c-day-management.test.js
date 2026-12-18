@@ -116,7 +116,7 @@ test("2I-C builds consecutive per-Day Workday contexts without UTC date drift", 
     assert.equal(contexts[1].timeZone, "America/Chicago");
 });
 
-test("automatic Day count is a deterministic minimum from known service and never counts unknown gig duration as zero", () => {
+test("automatic Day count includes the five-minute manual-gig default", () => {
     const result = RoutePlanDays.recommendDayCount({
         plan: oneDayPlan(),
         planningRecords: planningRecords(),
@@ -124,9 +124,9 @@ test("automatic Day count is a deterministic minimum from known service and neve
         baseDayContext: dayContext(),
     });
     assert.equal(result.dayCount, 2);
-    assert.equal(result.knownServiceMinutes, 180);
-    assert.deepEqual(result.unknownStopIds, ["s3"]);
-    assert.equal(result.incomplete, true);
+    assert.equal(result.knownServiceMinutes, 185);
+    assert.deepEqual(result.unknownStopIds, []);
+    assert.equal(result.incomplete, false);
 });
 
 test("local assignment is deterministic, keeps same-address exact work together, and respects a locked Day", () => {
@@ -148,12 +148,8 @@ test("local assignment is deterministic, keeps same-address exact work together,
     assert.deepEqual(first, second);
     assert.equal(first.assignmentByStopId.s2, "2026-09-09");
     assert.equal(first.assignmentByStopId.s1, "2026-09-08");
-    assert.equal(
-        first.unassigned.some(
-            (item) => item.stopId === "s3" && item.reason === "unknown_service",
-        ),
-        true,
-    );
+    assert.ok(first.assignmentByStopId.s3);
+    assert.equal(first.unassigned.some(item => item.stopId === "s3"), false);
 });
 
 test("actual due date can prioritize manual work without inventing workbook due dates", () => {
@@ -217,7 +213,7 @@ test("building a multi-day replacement preserves exact work pool and creates sel
     assert.equal(nextPlan.days[1].google.routeIds.includes("s2"), true);
     assert.equal(
         nextPlan.days.some((day) => day.google?.routeIds.includes("s3")),
-        false,
+        true,
     );
     assert.equal(
         nextPlanning.find((record) => record.workItemId === "ORDER-A").assignedDate,
