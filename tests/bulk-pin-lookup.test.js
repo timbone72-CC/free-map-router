@@ -78,6 +78,25 @@ test("bulk selection uses visible filtered missing pins, not route selection; sa
     assert.match(h.get("bulkPinProgress").textContent,/2 pins saved.*1 need manual review/);
     assert.equal(h.routeRenders(),1);assert.equal(h.get("bulkPinFind").disabled,true);
 });
+test("Saved Addresses explains that route checkboxes are not pin lookup selection",()=>{
+    const html=fs.readFileSync(require.resolve("../index.html"),"utf8");
+    assert.match(html,/id="bulkPinOpen"[\s\S]*?Use Find Missing Locations to select addresses for pin lookup[\s\S]*?id="jobList"/);
+});
+test("Needs pin filter: selecting and saving an unrouted address never adds it to the route",async()=>{
+    const h=setup({filter:{pin:"Needs pin"}});
+    const before=copy(h.ctx.routeIds);
+    h.open();
+    const input=h.get("bulkPinList").querySelectorAll("input").find(x=>x.value==="b");
+    assert.ok(input);
+    input.checked=true;input.listeners.change();
+    assert.deepEqual(h.ctx.routeIds,before);
+    await h.ctx.findBulkMissingPins();
+    assert.deepEqual(h.ctx.routeIds,before);
+    assert.equal(h.stored().find(s=>s.id==="b").pinStatus,"geocoded");
+    h.ctx.closeBulkPinLookup();h.open();
+    assert.ok(!h.get("bulkPinList").querySelectorAll("input").some(x=>x.value==="b"));
+    assert.deepEqual(h.ctx.routeIds,before);
+});
 test("individual selection, clear, and select-all are bounded at the existing 100-change limit",()=>{
     const rows=Array.from({length:105},(_,i)=>stop(String(i),String(i+1)+" Main St, Elk City, OK"));
     const h=setup({rows});h.open();const inputs=h.get("bulkPinList").querySelectorAll("input");
