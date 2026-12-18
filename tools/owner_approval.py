@@ -3,7 +3,7 @@ import re
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 OWNER = "timbone72-CC"
-PROTECTED = frozenset({"CONTRACT.md", "AGENTS.md", ".github/workflows/verify.yml"})
+PROTECTED = frozenset({"CONTRACT.md", "AGENTS.md", ".github/workflows/verify.yml", "REGRESSION_CHECKLIST.md"})
 PREFIX = "FRN-PROTECTED-APPROVAL-V1"
 
 
