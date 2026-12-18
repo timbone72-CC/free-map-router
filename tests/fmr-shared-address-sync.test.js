@@ -1195,7 +1195,7 @@ test("lost batch receipt stops further operations without claiming deletion or a
         assert.deepEqual(h.remaining().map(s=>s.id),["ready-b","archive-b","gig","route","keep"]);
     }finally{h.restoreGlobal();}
 });
-test("actual Saved Addresses cleanup checkboxes and Select All never change the saved route selection",()=>{
+test("actual Saved Addresses pin-filter rows identify route inclusion and cleanup selection explicitly",()=>{
     const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
     const jobs=[stop("a","1 Test Address"),stop("b","2 Test Address")],routeIds=["b"],writes=[];
     class Element{
@@ -1211,7 +1211,7 @@ test("actual Saved Addresses cleanup checkboxes and Select All never change the 
     const doc={createElement:t=>new Element(t),createTextNode:t=>({textContent:t,children:[]}),getElementById:id=>find(parent,id)||null};
     const context={document:doc,jobs,routeIds,sharedAddressController:{},els:{jobList:list},
         FMRAddressFilters:require("../address-filters.js"),getFilteredJobs:()=>jobs,
-        getFilteredAddressRows:()=>jobs.map(s=>({stop:s,sources:["Unassigned"],needsPinReview:false})),
+        getFilteredAddressRows:()=>context.FMRAddressFilters.filterRows(context.FMRAddressFilters.describeStops(jobs),{pin:"Needs pin"}),
         formatJobLine:s=>s.address,appendStreetConflictWarning(){},persistActiveRoute:x=>writes.push(x),
         markRouteManuallyChanged:()=>"manually_changed",renderRouteList(){},clearRouteSelection(){writes.push("clear-route");},deleteAllAddresses(){assert.fail("Unexpected Delete All");}};
     const slice=(a,b)=>source.slice(source.indexOf(a),source.indexOf(b,source.indexOf(a)));
@@ -1222,12 +1222,18 @@ test("actual Saved Addresses cleanup checkboxes and Select All never change the 
     const wrap=doc.getElementById("fmrSelectionControls");
     const checkbox=i=>list.children[i].children.find(el=>el.type==="checkbox");
     assert.equal(checkbox(0).checked,false);assert.equal(checkbox(1).checked,true);
+    assert.equal(checkbox(0)["aria-label"],"Include in route: "+jobs[0].address);
+    assert.ok(list.children[0].children.some(el=>el.textContent==="Include in route"));
+    assert.equal(doc.getElementById("addressSelectionAll").textContent,"Add all shown to route");
     doc.getElementById("addressCleanupToggle").events.click();
     assert.equal(checkbox(0).checked,false);assert.equal(checkbox(1).checked,false);
     checkbox(0).checked=true;checkbox(0).events.change();
     assert.deepEqual(Array.from(context.cleanupSelection()),["a"]);
     assert.deepEqual(routeIds,["b"]);assert.deepEqual(writes,[]);
-    wrap.children.find(b=>b.textContent==="Select All").events.click();
+    assert.equal(checkbox(0)["aria-label"],"Select for deletion: "+jobs[0].address);
+    assert.ok(list.children[0].children.some(el=>el.textContent==="Select for deletion"));
+    assert.equal(doc.getElementById("addressSelectionAll").textContent,"Select all shown for deletion");
+    doc.getElementById("addressSelectionAll").events.click();
     assert.deepEqual(Array.from(context.cleanupSelection()),["a","b"]);
     assert.deepEqual(routeIds,["b"]);assert.deepEqual(writes,[]);
     doc.getElementById("addressSelectionClear").events.click();
@@ -1235,6 +1241,7 @@ test("actual Saved Addresses cleanup checkboxes and Select All never change the 
     assert.deepEqual(routeIds,["b"]);assert.deepEqual(writes,[]);
     doc.getElementById("addressCleanupToggle").events.click();
     assert.equal(checkbox(1).checked,true);assert.equal(checkbox(0).checked,false);
+    assert.equal(doc.getElementById("addressSelectionAll").textContent,"Add all shown to route");
     assert.deepEqual(writes,[]);
     checkbox(0).checked=true;checkbox(0).events.change();
     assert.deepEqual(routeIds,["b","a"]);assert.deepEqual(writes,["manually_changed"]);

@@ -827,6 +827,8 @@ function updateCleanupControls() {
     toggle.textContent = addressCleanupMode ? "Back to route selection" : "Select for deletion";
     toggle.setAttribute("aria-pressed", String(addressCleanupMode));
     const clear = document.getElementById("addressSelectionClear");
+    const selectAll = document.getElementById("addressSelectionAll");
+    if (selectAll) selectAll.textContent = addressCleanupMode ? "Select all shown for deletion" : "Add all shown to route";
     const all = document.getElementById("addressDeleteAll");
     if (clear) clear.textContent = addressCleanupMode ? "Clear Selection" : "Clear Route";
     if (all) all.hidden = false;
@@ -1116,7 +1118,8 @@ function ensureSelectionControls() {
 
     const btnSelectAll = document.createElement("button");
     btnSelectAll.type = "button";
-    btnSelectAll.textContent = "Select All";
+    btnSelectAll.id = "addressSelectionAll";
+    btnSelectAll.textContent = "Add all shown to route";
 
     const btnClear = document.createElement("button");
     btnClear.type = "button";
@@ -1155,7 +1158,7 @@ function ensureSelectionControls() {
         summary.textContent = "Manage Addresses";
         const description = document.createElement("span");
         description.className = "frnDisclosureDescription";
-        description.textContent = "Select addresses, clear the route or delete saved addresses.";
+        description.textContent = "Add addresses to the route, clear the route or delete saved addresses.";
         summary.appendChild(description);
         manage.appendChild(summary);
         manage.appendChild(wrap);
@@ -1633,6 +1636,11 @@ function renderJobsList() {
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = checked;
+        const selectionPurpose = addressCleanupMode ? "Select for deletion" : "Include in route";
+        checkbox.setAttribute("aria-label", selectionPurpose + ": " + job.address);
+        const selectionLabel = document.createElement("span");
+        selectionLabel.className = "tiny";
+        selectionLabel.textContent = selectionPurpose;
         checkbox.addEventListener("change", () => {
             if (addressCleanupMode) {
                 if (checkbox.checked && addressCleanupSelected.size < ADDRESS_DELETE_LIMIT) addressCleanupSelected.add(job.id);
@@ -1705,7 +1713,8 @@ function renderJobsList() {
             li.appendChild(retry);
         }
         li.appendChild(checkbox);
-        li.appendChild(document.createTextNode(" "));
+        li.appendChild(selectionLabel);
+        li.appendChild(document.createTextNode(" — "));
         li.appendChild(sourceLabel);
         li.appendChild(label);
         appendStreetConflictWarning(li, job.address, job.addressAliases || []);
