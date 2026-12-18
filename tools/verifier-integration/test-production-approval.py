@@ -135,6 +135,38 @@ class ProductionApprovalTests(unittest.TestCase):
                 elif case=='duplicate': reviews.append(reviews[0])
                 self.assertFalse(allowed(target(),r,lambda p:d[p]))
 
+    def test_checklist_uses_same_exact_owner_approval(self):
+        path='REGRESSION_CHECKLIST.md'
+        d,r=workflow_fixture(path)
+        self.assertTrue(allowed(target(),r,lambda p:d[p]))
+        policy_path=ROOT/'publish-policy.py'
+        policy=None
+        if policy_path.exists():
+            spec=importlib.util.spec_from_file_location('checklist_policy',policy_path)
+            policy=importlib.util.module_from_spec(spec);spec.loader.exec_module(policy)
+            import inspect
+            if 'approval_api' not in inspect.signature(policy.valid_report).parameters:
+                policy=None
+        states={name:{'state':'pass'} for name in policy.FEATURES} if policy else {}
+        for case in ('exact','missing','wrong_owner','stale_head','wrong_blob','extra_file','duplicate'):
+            with self.subTest(case=case):
+                d,r=workflow_fixture(path)
+                reviews=d[P+'/pulls/329/reviews?per_page=100']
+                if case=='missing': reviews.clear()
+                elif case=='wrong_owner': reviews[0]['user']['login']='other'
+                elif case=='stale_head': reviews[0]['commit_id']='f'*40
+                elif case=='wrong_blob': r['protected_evidence']['after_blob']='f'*40
+                elif case=='extra_file':
+                    d[P+'/pulls/329/files?per_page=100'].append({'filename':'app.js','status':'modified'})
+                elif case=='duplicate': reviews.append(reviews[0])
+                expected=case=='exact'
+                self.assertEqual(allowed(target(),r,lambda p:d[p]),expected)
+                if policy:
+                    r.update({'result':'eligible-for-review','fresh':True,'up_to_date':True,'published':False,
+                              'report':{'base':B,'head':B,'pass':True,'issues':[],
+                              'base_observations':states,'head_observations':states,'unresolved':[],'restored':[]}})
+                    self.assertEqual(policy.valid_report(r,target(),lambda p:d[p]),expected)
+
     def test_no_other_workflow_or_dependency_approved(self):
         for path in ('.github/workflows/deploy.yml','package.json','package-lock.json','TESTING_CONTRACT.md'):
             with self.subTest(path=path):
