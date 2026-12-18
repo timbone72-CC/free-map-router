@@ -885,7 +885,7 @@ test("manual gig insertion moves the existing physical stop once, retaining all 
     assert.equal(h.storage.count(), count + 1);
 });
 
-test("actual gig placement bridge sends each stop once with its existing work duration and keeps the original route until Apply", async () => {
+test("actual gig placement uses default and explicit durations without saving planning, keeping the original route until Apply", async () => {
     const f = fieldAppFixture();
     let current = RouteHistory.writeRouteHistory(f.h.storage,
         RouteHistory.setGigRouteMembership(f.h.current(), { id: "NEW-GIG", stopId: "new" }, true, ids), ids);
@@ -906,14 +906,19 @@ test("actual gig placement bridge sends each stop once with its existing work du
         FMRWorkItemPlanningRuntime: { projectRoute(route) {
             assert.deepEqual(route.gigIdsByStopId.new, ["NEW-GIG"]);
             assert.deepEqual(route.routeIds, ["s1", "new", "s2", "s3"]);
-            return { complete: true, stops: route.routeIds.map(stopId => ({ stopId, serviceMinutes: stopId === "new" ? 17 : 5 })) };
+            return require("../route-work-planning.js").buildRoutePlanningProjection(route, [
+                require("../work-item-planning.js").createPlanningRecord({
+                    kind: "gig", workItemId: "GIG-3", serviceMinutes: 17,
+                }),
+            ]);
         } },
         FMRWorkdayContext: {},
     };
     const prepared = await GoogleBrowser.prepareTimeAwareSnapshot({
         prepareGoogleInsertionSnapshot: f.sandbox.prepareGoogleInsertionSnapshot,
     }, { root, insertionStopId: "new", fieldOrigin: choice, enforceHomeBy: false });
-    assert.equal(prepared.snapshot.stops.find(s => s.id === "new").serviceDurationSeconds, 1020);
+    assert.equal(prepared.snapshot.stops.find(s => s.id === "new").serviceDurationSeconds, 300);
+    assert.equal(prepared.snapshot.stops.find(s => s.id === "s3").serviceDurationSeconds, 1020);
     const request = GoogleBrowser.buildBrowserRequest(prepared.snapshot, "gig-placement");
     assert.equal(new Set(request.stops.map(s => s.id)).size, 4);
     assert.equal(f.h.storage.getItem(RouteHistory.STORAGE_KEY), before);
