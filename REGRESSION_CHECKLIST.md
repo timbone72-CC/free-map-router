@@ -239,11 +239,11 @@ planner-facing route changes.
 - [ ] The twenty-minute interior default is used only through an explicitly
       verified interior-code resolver; unknown or unverified work codes are not
       guessed and stay on the ordinary default unless manually overridden.
-- [ ] A manual gig with no saved planning record remains explicitly unknown;
-      route planning never silently converts that missing duration to zero.
-- [ ] After planning is explicitly saved for an exact manual `Gig_ID`, leaving
-      Service Minutes blank resolves through the five-minute **Use default**
-      behavior; an explicit valid duration override still wins.
+- [ ] A manual gig with no saved planning record or blank Service Minutes
+      resolves to the five-minute **Use default** estimate without writing a
+      planning record; an explicit valid duration override still wins.
+- [ ] Find Best Position uses these durations for all routed manual gigs,
+      preserving other stop order, exact work identities and the route until Apply.
 - [ ] Known work-item durations at one physical stop add to one stop service
       duration, and route total service time equals the sum of the physical-stop
       totals without double counting shared work.
