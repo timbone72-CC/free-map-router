@@ -343,10 +343,10 @@ separate authorization and verification.
 28. Without an exact override, ordinary workbook work uses a five-minute
     planning duration. A twenty-minute interior default may be applied only by
     an explicitly verified interior-code resolver; unknown or unverified work
-    codes are never guessed. A manual gig with no saved planning record remains
-    unknown. After the operator explicitly saves planning for that exact
-    `Gig_ID`, leaving Service Minutes blank is an explicit **Use default** choice
-    and resolves to five minutes; an explicit valid duration override still wins.
+    codes are never guessed. A manual gig uses the five-minute planning default
+    with no saved planning record or blank Service Minutes; an explicit valid
+    duration override still wins. Resolving the default creates no planning
+    record and does not change the route.
 29. Route planning derives work identity from each route snapshot's exact
     workbook Order IDs and manual `Gig_ID`s. Multiple distinct work items may
     share one physical driving stop, and their known service durations add at
@@ -557,8 +557,8 @@ Tests must continue to protect:
 - exact Phase 2G work-item identity by `kind + workItemId`, independent of
   physical-stop identity;
 - five-minute ordinary workbook defaults, verified-only twenty-minute interior
-  defaults, manual gigs remaining unknown before planning, and saved-blank
-  manual-gig planning resolving to the five-minute default;
+  defaults, and five-minute manual-gig defaults without a required planning
+  save, with valid explicit overrides retained;
 - same-stop work-item aggregation without duplicate driving stops or lost exact
   Order IDs / `Gig_ID`s;
 - fail-closed duplicate exact-work identity across different physical stops;
