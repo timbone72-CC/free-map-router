@@ -254,7 +254,17 @@
             tail=next;
             return next;
         }
-        return Object.freeze({notify,refresh,recoverInterrupted,flush:()=>tail,dispose:()=>{disposed=true;}});
+        function discardInterruptedRoute(expectedHistory){
+            const expected=clone(expectedHistory);
+            const next=tail.catch(()=>{}).then(()=>{
+                if(disposed||canRun()!==true)throw fail("LOCAL_WORK_BUSY");
+                if(isConnected()!==true)throw fail("ROUTE_DEVICE_OFFLINE");
+                return runtime.discardInterruptedRoute(expected);
+            });
+            tail=next;
+            return next;
+        }
+        return Object.freeze({notify,refresh,recoverInterrupted,discardInterruptedRoute,flush:()=>tail,dispose:()=>{disposed=true;}});
     }
     async function createConfiguredUnified({
         root,addressController,enabled=false,onState=()=>{},prepared=null

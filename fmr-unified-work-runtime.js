@@ -1000,6 +1000,31 @@
             });
         }
 
+        // The existing explicit Clear Entire Route Plan confirmation permits
+        // discarding an interrupted temporary slot edit, not unrelated work.
+        function discardInterruptedRoute(expectedHistory){
+            expectedHistory=copy(expectedHistory);
+            return withProjection(async(p,m)=>{
+                const s=await state(),b=boundary();
+                check(s&&!s.pending&&!s.tail&&b?.kind==="route-slot"&&
+                    (b.action??"route-slot")==="route-slot"&&!b.localOnlyBefore&&
+                    writerGate.boundaryState(b)==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
+                const v=await conflictReview(s,p,m),current=v.review.local;
+                const target=v.review.projection.target.history,prior=boundaryBefore(b);
+                check(semantic(current.history,expectedHistory)&&
+                    semantic(current.gigs,prior.gigs)&&semantic(current.planning,prior.planning)&&
+                    semantic(s.base,v.r.base)&&
+                    current.history.activePlan?.planId===target.activePlan?.planId&&
+                    semantic(current.history.pending,target.pending)&&
+                    await digest({...current,history:target})===s.localDigest&&
+                    v.review.projection.differences.length===0&&
+                    equal(boundary(),b)&&writerGate.boundaryState(b)==="committed",
+                    "ROUTE_DEVICE_LOCAL_BOUNDARY");
+                await p.apply(v.review.projection);
+                return copy(snapshot().history);
+            });
+        }
+
         function inspectSuperseded(){
             check(outbound,"UNIFIED_WORK_CONFIG");
 
@@ -1718,7 +1743,7 @@
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
         return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,recoverRouteWrite,recoverWorkWrite,resumeOutbound,
-            inspectConflict,acceptRemote,
+            inspectConflict,acceptRemote,discardInterruptedRoute,
             inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }
     return Object.freeze({createUnifiedWorkRuntime});

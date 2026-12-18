@@ -1948,6 +1948,60 @@ test("write-ahead route slot recovery and local-only fence survive restart witho
     await assert.rejects(create().recoverRouteWrite(),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
     assert.equal(writerGate.readBoundary().kind,"route-slot");
     assert.equal(sent.length,3);
+    // The owner explicitly wants to discard the temporary route rather
+    // than reconstruct and publish the obsolete slot journal.
+    const interrupted=copy(routes.readRouteHistory(routeStorage));
+    const clear=require("../route-work-clear.js");
+    globalThis.FMRLocalWorkWriterGate=writerGate;
+    try{
+        assert.throws(()=>routes.writeRouteHistory(routeStorage,
+            clear.clearEntireLocalPlan(interrupted,ids),ids,{ownerAction:"clear-plan"}),
+            {code:"LOCAL_WRITER_RECOVERY_REQUIRED"});
+        const review=await create().inspectConflict();
+        assert.equal(review.pendingId,null);
+        assert.deepEqual(review.projection.differences,[]);
+        assert.equal(review.local.history.activePlan?.planId,review.projection.target.history.activePlan?.planId);
+        assert.deepEqual(review.local.history.pending,review.projection.target.history.pending);
+        // No stale confirmation, changed independent work or modified
+        // raw journal may use the explicit discard shortcut.
+        const savedBoundary=copy(writerGate.readBoundary());
+        await assert.rejects(create().discardInterruptedRoute(old),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+        savedGigs=[gigs.createGig({id:"unacknowledged",stopId:"local-a",routeIncluded:false},
+            {now:"2026-12-07T14:00:00Z"})];
+        await assert.rejects(create().discardInterruptedRoute(interrupted),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+        // Even work present before the slot journal must have been
+        // acknowledged; a zero-difference projection alone is not proof.
+        const stale=copy(savedBoundary);
+        stale.before.gigs=JSON.stringify(savedGigs);
+        routeStorage.setItem("fmr_v1_gigs",stale.before.gigs);
+        routeStorage.setItem(boundaryKey,JSON.stringify(stale));
+        assert.equal(writerGate.boundaryState(writerGate.readBoundary()),"committed");
+        await assert.rejects(create().discardInterruptedRoute(interrupted),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
+        routeStorage.removeItem("fmr_v1_gigs");
+        routeStorage.setItem(boundaryKey,JSON.stringify(savedBoundary));
+        savedGigs=[];
+        assert.deepEqual(writerGate.readBoundary(),savedBoundary);
+        assert.deepEqual(copy(routes.readRouteHistory(routeStorage)),interrupted);
+        assert.equal(sent.length,3);
+        // Existing conflict review is able to retire the route-only
+        // interruption, without uploading the old route.
+        const recovered=await create().discardInterruptedRoute(interrupted);
+        assert.deepEqual(recovered,copy(routes.readRouteHistory(routeStorage)));
+        assert.equal(writerGate.readBoundary(),null);
+        assert.equal(sent.length,3);
+        routes.writeRouteHistory(routeStorage,clear.clearEntireLocalPlan(recovered,ids),ids,{ownerAction:"clear-plan"});
+        await create().recoverRouteWrite();
+        await create().resumeOutbound();
+        assert.equal(sent.length,4);
+        const cleared=routes.readRouteHistory(routeStorage);
+        assert.equal(cleared.pending,null);
+        assert.equal(cleared.activePlan?.workItems.length??0,0);
+        assert.equal(cleared.activePlan?.standaloneStops.length??0,0);
+        assert.deepEqual(cleared.google?.routeIds??[],[]);
+        assert.deepEqual(cleared.basic?.routeIds??[],[]);
+        assert.deepEqual(savedGigs,[]);
+        assert.deepEqual(savedPlanning,[]);
+    }finally{delete globalThis.FMRLocalWorkWriterGate;}
     f.backupUnchanged();
 });
 
@@ -3804,7 +3858,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.equal((await d.mounted.events.notify({kind:"route",action:"google-optimize"})).status,"offline");
         });
         assert.equal((await d.runtime.localReviewStatus()).queuedCount,3);
-        for(const receiver of [a,b,c,d])await receiver.run(()=>{
+        for(const receiver of [b,c,d])await receiver.run(()=>{
             receiver.mounted.writerGate.markLocalOnly();
             receiver.write(clear.clearEntireLocalPlan(receiver.read(),receiver.ids));
             assert.equal(receiver.read().pending,null);
@@ -3812,21 +3866,38 @@ test("confirmed workbook start publishes from local-only preview to three joined
         });
         const beforeClearWrites=f.writes().filter(x=>x===fileId).length;
         await a.run(async()=>{
+            // Local route drift followed by a committed slot journal,
+            // as in the reproduced interrupted-route failure. All real
+            // gig/planning rows are still exactly the acknowledged values.
+            const changeStatus=(history,slot)=>routes.setRouteOptimizationStatus(history,slot,
+                history[slot].optimizationStatus==="manually_changed"?"not_optimized":"manually_changed",a.ids);
+            a.write(changeStatus(a.read(),"google"));
+            routes.writeRouteHistory(a.storage,changeStatus(a.read(),"basic"),a.ids,{recordRouteSlot:true});
+            assert.equal(a.mounted.writerGate.boundaryState(a.mounted.writerGate.readBoundary()),"committed");
+            await assert.rejects(a.runtime.recoverRouteWrite(),{code:"ROUTE_DEVICE_LOCAL_BOUNDARY"});
             const source=require("node:fs").readFileSync(require("node:path").join(__dirname,"../app.js"),"utf8");
             const from=source.indexOf("function clearEntireLocalRoutePlan(");
             const to=source.indexOf("globalThis.FMRSharedAddressControls",from);
             const refsFrom=source.indexOf("function currentProtectedRouteIds(");
             const refsTo=source.indexOf("function incomingDeletionGigEntries(",refsFrom);
-            let click;
+            let click,approved=false,confirmations=0;
             const ctx={els:{routeStatus:{textContent:""},clearEntireLocalPlan:{addEventListener:(_name,fn)=>{click=fn;}}},
                 routeProjectionBusy:()=>false,readRouteHistory:routes.readRouteHistory,savedJobIds:()=>a.ids,
-                localStorage:a.storage,confirm:message=>{assert.match(message,/all approved devices/);return true;},
+                localStorage:a.storage,confirm:message=>{assert.match(message,/all approved devices/);confirmations++;return approved;},
                 FMRRouteWorkClear:clear,FMRLocalWorkWriterGate:a.mounted.writerGate,FMRActiveRouteOwnerEvents:a.mounted.events,
                 writeRouteHistory:routes.writeRouteHistory,routeHistory:a.read(),routeIds:[],activeRouteSlot:"google",
                 sharedAddressController:null,renderAll(){},alert:message=>assert.fail(message)};
             require("node:vm").runInNewContext(source.slice(refsFrom,refsTo)+source.slice(from,to),ctx);
-            click();
+            const cancelled=a.checkpoint(),keptGigs=a.readGigs(),keptPlanning=a.readPlans();
+            await click();
+            assert.deepEqual(a.checkpoint(),cancelled);
+            approved=true;
+            await click();
+            assert.equal(confirmations,2);
             await a.mounted.events.flush();
+            assert.deepEqual(a.readGigs(),keptGigs);
+            assert.deepEqual(a.readPlans(),keptPlanning);
+            assert.equal(a.mounted.writerGate.readBoundary(),null);
             await new Promise(resolve=>setImmediate(resolve));
             assert.match(ctx.els.routeStatus.textContent,/Shared route retired/);
         });

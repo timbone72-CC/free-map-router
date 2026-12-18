@@ -3359,38 +3359,44 @@ function clearEntireLocalRoutePlan(publish=false) {
     if (!count&&!shared) return false;
     const scope=shared?"on all approved devices":"on this device";
     if (!confirm("Clear the entire route plan "+scope+"? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route. Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
-    if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
-        throw Error("The route changed during review. Review it again before clearing.");
-    const validIds=savedJobIds();
-    const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
-    if(!shared)globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
-    const saved=writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
-    const persisted=readRouteHistory(localStorage,validIds);
-    if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
-        JSON.stringify(saved)!==JSON.stringify(persisted) ||
-        currentProtectedRouteIds(persisted,[]).size)
-        throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
-    routeHistory=persisted;
-    activeRouteSlot="google";
-    routeIds=[];
-    renderAll();
-    if (els.routeStatus) els.routeStatus.textContent=shared
-        ?"Route cleared on this device; shared retirement pending."
-        :"Entire local route plan cleared. Saved addresses and work records kept.";
-    if(shared){
-        const message="Route cleared on this device; shared retirement pending.";
-        Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify({kind:"route",action:"clear-plan"})).then(result=>{
-            if(els.routeStatus?.textContent!==message)return;
-            els.routeStatus.textContent=result?.status==="synced"||result?.status==="unchanged"
-                ?"Shared route retired. Saved addresses and work records kept."
-                :"Local route cleared; shared retirement not confirmed. Check Shared data.";
-        }).catch(()=>{if(els.routeStatus?.textContent===message)els.routeStatus.textContent="Local route cleared; shared retirement not confirmed. Check Shared data.";});
+    const finish = expected => {
+        if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(expected))
+            throw Error("The route changed during review. Review it again before clearing.");
+        const validIds=savedJobIds();
+        const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(expected,validIds);
+        if(!shared)globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
+        const saved=writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
+        const persisted=readRouteHistory(localStorage,validIds);
+        if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
+            JSON.stringify(saved)!==JSON.stringify(persisted) ||
+            currentProtectedRouteIds(persisted,[]).size)
+            throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
+        routeHistory=persisted;
+        activeRouteSlot="google";
+        routeIds=[];
+        renderAll();
+        if (els.routeStatus) els.routeStatus.textContent=shared
+            ?"Route cleared on this device; shared retirement pending."
+            :"Entire local route plan cleared. Saved addresses and work records kept.";
+        if(shared){
+            const message="Route cleared on this device; shared retirement pending.";
+            Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify({kind:"route",action:"clear-plan"})).then(result=>{
+                if(els.routeStatus?.textContent!==message)return;
+                els.routeStatus.textContent=result?.status==="synced"||result?.status==="unchanged"
+                    ?"Shared route retired. Saved addresses and work records kept."
+                    :"Local route cleared; shared retirement not confirmed. Check Shared data.";
+            }).catch(()=>{if(els.routeStatus?.textContent===message)els.routeStatus.textContent="Local route cleared; shared retirement not confirmed. Check Shared data.";});
+        }
+        return true;
+    };
+    if(shared&&globalThis.FMRLocalWorkWriterGate.readBoundary?.()?.kind==="route-slot"){
+        return globalThis.FMRActiveRouteOwnerEvents.discardInterruptedRoute(before).then(finish);
     }
-    return true;
+    return finish(before);
 }
-els.clearEntireLocalPlan?.addEventListener("click",()=>{
+els.clearEntireLocalPlan?.addEventListener("click",async()=>{
     try {
-        if(clearEntireLocalRoutePlan(true) && sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
+        if(await clearEntireLocalRoutePlan(true) && sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
             void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
     } catch(e) { alert(e.message); }
 });
