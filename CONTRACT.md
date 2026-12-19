@@ -89,8 +89,10 @@ separate authorization and verification.
    automatic lookups.
 10. Pin placement provides free **Aerial** and **Roads** views, with Aerial
     shown first so the user can identify the physical property.
-11. **Clear Route** removes every stop from the selected Google or Basic route
-    slot without deleting any saved address, pin, note, Home value, or setting.
+11. **Clear Route** is one confirmed whole-route action, not a selected-slot
+    clear. It clears all temporary route work as specified in §7 items 23–24.
+    Cancel changes nothing. Saved addresses, pins, notes, Home, settings and
+    independent work records are not deleted.
 12. **Delete All Addresses** requires confirmation and removes all currently
     unprotected saved stops plus Google, Basic, and pending routes from this
     app. It does not delete Home, settings, workbook history, Google Doc history,
@@ -281,8 +283,9 @@ separate authorization and verification.
     `DCFS` with an address. That authoritative source is stored separately from
     client labels and notes, updates the matching physical address, and is used
     first by Build Route and Garmin. Older inboxes without `source` remain valid.
-17. Up, Down, Remove, Clear Route, Start Navigation, Done, Google Maps, and
-    Garmin operate on the Google or Basic slot selected in Build Route. Basic
+17. Up, Down, Remove, Start Navigation, Done, Google Maps, and Garmin operate
+    on the Google or Basic slot selected in Build Route. Clear Route applies to
+    the entire plan regardless of the selected slot. Basic
     Optimize always selects and updates only Basic Route. Google Optimize always
     selects and updates only Google Route. **Start Navigation** opens the first
     displayed job without completing or removing it. A pending workbook route
@@ -318,18 +321,24 @@ separate authorization and verification.
     merged, every affected snapshot is remapped to the retained workbook stop
     without changing route status or source export time. Manual gigs attached to
     a merged stop are remapped to the same retained stop ID.
-23. **Clear InspectorADE Jobs** is a confirmed Build Route action that clears
-    workbook Order IDs from both Google Route and Basic Route. A workbook-only
-    physical stop is removed from those usable routes; a stop that still has
-    manual-gig route work remains exactly once. Unrelated app-only/manual stops,
-    all saved addresses and pins, manual gig records, and the pending workbook
-    route remain unchanged.
-24. **Clear Manual Gig Work** is a confirmed Build Route action that turns off
-    `routeIncluded` for saved manual gigs and clears manual-gig route metadata
-    from both Google Route and Basic Route. A stop added solely for manual gig
-    work is removed only when no workbook Order IDs still need it. Shared
-    ADE+gig stops, ADE-only stops, pre-existing app-only/manual stops, all saved
-    gig records and addresses, and the pending workbook route remain unchanged.
+23. **Clear Route** replaces the overlapping bulk clear controls with one
+    action and one confirmation. It discards both route variants, every Day
+    assignment, temporary route work and completion, schedule/navigation state,
+    pending workbook route and all route-inclusion selections, including
+    standalone addresses and every manual gig's `routeIncluded` flag. No
+    source-specific or selected-slot bulk clear is required. A confirmed clear
+    retains the latest workbook export watermark so a stale export or receiver
+    cannot resurrect discarded work. Ordinary individual membership edits and
+    the separate Google and Basic optimization actions remain available.
+24. Clear Route is not record deletion. Keep all saved addresses, pins, aliases,
+    notes, corrections, Home, settings, manual gig records and independent
+    fields, reusable library/planning data, workbook records and recovery
+    backups. Use the existing serialized owners and verify the complete local
+    clear before reporting it. Distinguish local success from pending shared
+    retirement; connected approved devices converge through existing sync.
+    Preserve independent pending saves and genuine identity/generation conflict
+    protections. Existing reviewed recovery must keep its authorized scope;
+    no extra ordinary bulk clearing or recovery mechanism is introduced.
 25. Build Route **Remove** changes only the selected route membership. It never
     archives or deletes a Manual Work Library property.
 26. Work-item planning identity is separate from physical-stop identity. A
@@ -464,10 +473,11 @@ separate authorization and verification.
 12. Manual Drive backup/restore is recovery, not live multi-device gig
     synchronization. The Manual Work Library is a separate reusable-property
     record and does not turn the gig collection into a live shared database.
-13. Clearing manual gig route work is not gig deletion: immutable `Gig_ID`,
-    source, work-order ID, expected pay, notes, physical-stop attachment, and
-    timestamps remain saved, while `routeIncluded` is set false so the route
-    intent matches the cleared state.
+13. Clear Route unselects every manual gig without deleting it. Immutable
+    `Gig_ID`, source, work-order ID, expected pay, notes, dates, completion and
+    physical-stop attachment remain saved; only route selection and required
+    synchronization metadata change. An unselected gig cannot carry forward
+    into a later workbook route unless the operator includes it again.
 14. A reusable Manual Work Library property has its own immutable `propertyId`.
     It is physical-property memory, not a `Gig_ID`, and multiple current or
     future gig occurrences may use the same property without duplicating the
@@ -552,8 +562,9 @@ Tests must continue to protect:
   identity or automatic route insertion;
 - Manual Work Library separation from InspectorADE source, Order IDs, and
   permanent address-correction memory;
-- symmetric ADE/gig route-work clearing without deleting the other source or
-  the physical stop;
+- one confirmed whole-route clear across both variants and all Days, including
+  pending work and all inclusion flags, without deleting saved physical stops,
+  independent work records or workbook/backup data;
 - exact Phase 2G work-item identity by `kind + workItemId`, independent of
   physical-stop identity;
 - five-minute ordinary workbook defaults, verified-only twenty-minute interior
