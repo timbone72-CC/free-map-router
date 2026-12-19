@@ -51,17 +51,19 @@ class FakeCloud:
         return {'scope': dict(scope, image='wrong') if self.wrong_authority else scope, 'identity': identity()}
 
     def v2(self):
-        traffic = [dict(revision=PROD, percent=100, type=TYPE), dict(revision=self.active, tag=TAG, type=TYPE)]
+        traffic = [dict(revision=self.scope['production'], percent=100, type=TYPE), dict(revision=self.active, tag=TAG, type=TYPE)]
         observed = deepcopy(traffic)
         observed[1]['uri'] = 'https://auth-candidate---test-uc.a.run.app'
+        if self.active == self.scope['production']:
+            observed = [dict(observed[1], percent=100)]
         return dict(name=NAME, uid='service-uid', etag=str(self.version), generation=str(self.version),
                     observedGeneration=str(self.version), traffic=traffic, trafficStatuses=observed)
 
     def v1(self):
-        t = [dict(revisionName=PROD, percent=100), dict(revisionName=self.active, tag=TAG)]
+        t = [dict(revisionName=self.scope['production'], percent=100), dict(revisionName=self.active, tag=TAG)]
         return dict(metadata=dict(name=SERVICE), spec=dict(traffic=t,
                     template=dict(metadata=dict(name=self.template), spec=dict(containers=[dict(image=self.images[self.template])],
-                        serviceAccountName='runtime'))), status=dict(traffic=deepcopy(t)))
+                        serviceAccountName='runtime'))), status=dict(traffic=[dict(t[1], percent=100)] if self.active == self.scope['production'] else deepcopy(t)))
 
     def read(self, args):
         if args[:3] == ['run', 'services', 'describe']:

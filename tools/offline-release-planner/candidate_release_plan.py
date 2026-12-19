@@ -38,14 +38,19 @@ def revision_name(name):
 def traffic(snapshot):
     # This utility intentionally supports only the observed FRN topology.
     t = snapshot['traffic']
-    require(isinstance(t, list) and len(t) == 2, 'Unsupported traffic topology')
+    require(isinstance(t, list) and len(t) in (1, 2), 'Unsupported traffic topology')
+    require(all(not x.get('latestRevision') for x in t), 'Floating latest-revision traffic is not allowed')
+    # Cloud Run may combine observed allocations when the candidate tag
+    # points to the named 100% production revision after promotion.
+    if len(t) == 1:
+        require(t[0].get('tag') == TAG and t[0].get('percent') == 100,
+                'Expected named production and candidate tag')
+        name = revision_name(t[0]['revision'])
+        return name, name
     prod = [x for x in t if x.get('percent') == 100 and not x.get('tag')]
     cand = [x for x in t if x.get('tag') == TAG and x.get('percent', 0) == 0]
     require(len(prod) == len(cand) == 1, 'Expected one 100% production revision and one zero-traffic candidate')
-    p, c = revision_name(prod[0]['revision']), revision_name(cand[0]['revision'])
-    require(p != c, 'Candidate cannot be production')
-    require(all(not x.get('latestRevision') for x in t), 'Floating latest-revision traffic is not allowed')
-    return p, c
+    return revision_name(prod[0]['revision']), revision_name(cand[0]['revision'])
 
 
 def revision(snapshot, name, image=None, fingerprint=None, health=False, ready=True):
