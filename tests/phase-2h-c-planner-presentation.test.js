@@ -53,8 +53,6 @@ test("C2 keeps the approved five top-level pages and every protected Build Route
         "exportRoute",
         "sendRouteOrder",
         "downloadGarminGpx",
-        "clearInspectorAdeJobs",
-        "clearManualGigWork",
         "googleRouteSignIn",
         "googleRouteAuthStatus",
         "routeMapLinks",

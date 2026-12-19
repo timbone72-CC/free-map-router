@@ -1379,24 +1379,37 @@
             const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
             const current=snapshot();
             const scheduled=b.kind==="compound-scheduled",localOnly=b.localOnly===true;
+            const wholeClear=b.kind==="compound-gig"&&b.event.kind==="route"&&
+                clear.isWholePlanClear(boundaryBefore(b).history,JSON.parse(b.after.history));
             if(scheduled)check(gigOwner.verifyScheduledLocal?.(b)===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
-            if(phase==="prepared"&&!scheduled&&!localOnly){
+            if(phase==="prepared"&&!scheduled&&!localOnly&&!wholeClear){
                 check(await digest(current)===await digest(boundaryBefore(b)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
                 writerGate.clearBoundary(b);
                 return {done:true,current};
             }
-            check(phase==="partial"||phase==="committed"||(scheduled||localOnly)&&phase==="prepared","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(phase==="partial"||phase==="committed"||(scheduled||localOnly||wholeClear)&&phase==="prepared","ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(phase==="committed"&&!b.localOnly&&await digest(current)===acknowledged){
                 writerGate.clearBoundary(b);
                 return {done:true,current};
             }
-            check(localOnly||await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            let beforeMatches=await digest(boundaryBefore(b))===acknowledged;
+            if(!beforeMatches&&!localOnly&&wholeClear){
+                // Confirmed full retirement may discard an unpublished route
+                // preview, never an unrelated unacknowledged gig edit.
+                const tip=root.pending?await queueTip(root):root;
+                const {timing,...plain}=tip.payload;
+                const prior=timing===undefined?device.toLocalState(plain,m):
+                    await portable.project(tip.payload,m,timingContextForDay,crypto);
+                beforeMatches=await matchesReplacementBasis(acknowledged,prior,boundaryBefore(b),
+                    JSON.parse(b.after.history));
+            }
+            check(localOnly||beforeMatches,"ROUTE_DEVICE_LOCAL_BOUNDARY");
             const ids=new Set(m.references.map(r=>r.localId));
             const history=JSON.parse(b.after.history),gigs=JSON.parse(b.after.gigs??"[]"),
                 planning=JSON.parse(b.after.planning??"[]");
             check(semantic(history,copy(routes.normalizeRouteHistory(history,ids)))&&
                 (b.kind==="compound-plan"||gigs.every(g=>ids.has(g.stopId))),"ROUTE_DEVICE_GENERATION");
-            if(scheduled||localOnly||phase==="partial")writerGate.finishCompound(b,{
+            if(scheduled||localOnly||phase==="partial"||wholeClear&&phase==="prepared")writerGate.finishCompound(b,{
                 gigs:()=>gigOwner.applySyncGigs(current.gigs,gigs),
                 planning:()=>planningOwner.applySyncPlanning(current.planning,planning),
                 history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(history),ids),

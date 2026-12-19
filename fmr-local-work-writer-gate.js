@@ -402,14 +402,20 @@
                         event.before.stopId!==event.after.stopId)),
                 "LOCAL_WRITER_BOUNDARY_INVALID");
         }
-        function prepareCompound(gigs,history,event){
+        function prepareCompound(gigs,history,event,{publishWholePlan=false}={}){
             if(!boundaryKey)return null;
             check(canWrite(),"LOCAL_WRITER_RECOVERY_REQUIRED");
-            const localOnly=readBoundary()?.kind==="local-only";
             const before=rawWork(),after={...before,gigs,history};
+            if(publishWholePlan)check(event.kind==="route"&&event.action==="clear-manual-work"&&
+                globalThis.FMRRouteWorkClear.isWholePlanClear(JSON.parse(before.history??"null"),JSON.parse(history)),
+                "LOCAL_WRITER_BOUNDARY_INVALID");
+            // Reuse the same exact gig+history record. Explicit whole-plan
+            // retirement may replace local-only route drift, but capture
+            // must prove its acknowledged work basis before publication.
+            const localOnly=readBoundary()?.kind==="local-only"&&!publishWholePlan;
             const b={version:1,kind:"compound-gig",before,after,event,...(localOnly?{localOnly:true}:{})};
             validateCompound(b);
-            if(Object.keys(keys).every(f=>before[f]===after[f]))return null;
+            if(!publishWholePlan&&Object.keys(keys).every(f=>before[f]===after[f]))return null;
             writeBoundary(b);
             return b;
         }

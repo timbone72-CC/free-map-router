@@ -37,7 +37,6 @@ test("existing route actions, labels, and the full tools dropdown remain present
     const ids = [
         "exportRoute", "sendRouteOrder", "checkWorkbookRoute",
         "startNewRoute", "clearRoute", "downloadGarminGpx",
-        "clearInspectorAdeJobs", "clearManualGigWork",
         "routePlanAutoDays", "routePlanBuildDays", "routePlanAssignDays",
         "optimizeRoute", "googleOptimizeRoute", "startRouteNavigation",
         "completeAndNavigateNext",

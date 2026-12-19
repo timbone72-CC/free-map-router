@@ -335,7 +335,7 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
     f.online(false);
     const vm=require("node:vm"),source=readFileSync(require.resolve("../app.js"),"utf8");
     const history=require("../route-history.js"),inbox=require("../inbox.js"),corrections=require("../address-corrections.js");
-    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v))};
+    const values=new Map(),localStorage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
     const context={...history,...inbox,...corrections,localStorage,sharedAddressController:c,driveInboxSyncPromise:null,workbookInboxApplying:false,
         FMRRouteConnection:{isConnected:()=>false},
         jobs:[],routeHistory:history.normalizeRouteHistory(null),routeIds:[],activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},
@@ -345,11 +345,21 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
     const gate=require("../fmr-local-work-writer-gate.js").createWriterGate({
         storage:localStorage,boundaryKey,ownsStorage:()=>true,readPending:async()=>false});
     await gate.start();
-    context.FMRActiveRouteOwnerEvents={notify:e=>notifications.push(e)};
+    let connected=false,explicit=false;
+    context.FMRRouteConnection.isConnected=()=>connected;
+    context.FMRLocalWorkWriterGate=gate;
+    context.FMRActiveRouteOwnerEvents={notify:async e=>{
+        notifications.push(e);
+        assert.deepEqual(await c.inspect(),[],"addresses acknowledged before publication");
+        const b=gate.readBoundary();
+        assert.equal(b.action,"workbook-pending");
+        gate.clearBoundary(b);
+        return {status:"synced"};
+    }};
     const originalSet=localStorage.setItem;
     localStorage.setItem=(k,v)=>{
         if(k===history.STORAGE_KEY&&localStorage.getItem(k)!==String(v))
-            assert.equal(gate.readBoundary()?.kind,"local-only","fence must precede changed history bytes");
+            assert.equal(gate.readBoundary()?.kind,explicit?"route-slot":"local-only","fence must precede changed history bytes");
         originalSet(k,v);
     };
     const original=f.local.writeStops;
@@ -377,7 +387,19 @@ test("actual workbook inbox owner stages exact order IDs only after durable shar
     assert.equal(stored.pending.planningDate,payload.planningDate);
     assert.deepEqual(Array.from(stored.pending.orderIdsByStopId[context.jobs[0].id]),["100001","100002"]);
     assert.equal(context.jobs[0].source,"GIS");
-    f.online(true);assert.equal((await c.resume()).pending,0);
+    f.online(true);connected=true;assert.equal((await c.resume()).pending,0);
+    explicit=true;
+    const next={...payload,updatedAt:"2026-12-02T13:00:00.000Z",addresses:[
+        {...payload.addresses[0],source:"DCFS"},
+        {address:"200 Example St, Elk City, OK 73644",source:"GIS",orderIds:["100003"]}]};
+    // Exercise the real inbox owner rather than reordered helpers.
+    assert.equal(await context.syncWorkbookInboxFrom(async()=>JSON.stringify(next),{
+        allowStaleConfirmation:true,allowDeletedReaddConfirmation:true}),"newer");
+    assert.equal(notifications.length,1);
+    assert.equal(context.routeHistory.pending.routeIds.length,2);
+    assert.equal(context.routeHistory.pending.sourceUpdatedAt,next.updatedAt);
+    assert.deepEqual(await c.inspect(),[]);
+    assert.equal(gate.readBoundary(),null);
 });
 test("explicit new workbook route restores a deleted address through its receipt and preserves exact work",async()=>{
     const f=fixture(),retired=stop("retired","100 Example St, Elk City, OK 73644"),
@@ -589,6 +611,7 @@ test("actual workbook refresh and projection guard recover shared changes before
     assert.ok(plan.activePlan.days[1].google.routeIds.includes(a.id));
     const context={...history,...inbox,...corrections,...contract,localStorage,
         FMRRouteConnection:{isConnected:()=>true},FMRRouteWorkClear:require("../route-work-clear.js"),
+        FMRGigContract:require("../gig-contract.js"),clearNavigationPauseState(){},
         driveInboxSyncPromise:null,workbookInboxApplying:false,editingJobId:null,routeOrderSendPromise:null,
         googleInsertionBusy:false,pendingAssumedRouteLocation:null,pendingRemainingReplan:null,jobs:[a],routeHistory:plan,routeIds:plan.google?.routeIds.slice()||[],
         activeRouteSlot:"google",els:{googleDriveInboxStatus:{}},readStops:()=>({stops:f.local.readStops()}),
