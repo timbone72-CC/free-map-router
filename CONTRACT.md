@@ -90,7 +90,7 @@ separate authorization and verification.
 10. Pin placement provides free **Aerial** and **Roads** views, with Aerial
     shown first so the user can identify the physical property.
 11. **Clear Route** is one confirmed whole-route action, not a selected-slot
-    clear. It clears all temporary route work as specified in §7 items 23–24.
+    clear. It clears all temporary route work as specified in §5 items 23–24.
     Cancel changes nothing. Saved addresses, pins, notes, Home, settings and
     independent work records are not deleted.
 12. **Delete All Addresses** requires confirmation and removes all currently
