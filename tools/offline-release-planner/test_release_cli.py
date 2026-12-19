@@ -356,6 +356,28 @@ class CliTests(unittest.TestCase):
             self.invoke(cloud, 'yes')
         self.assertEqual(cloud.writes, [])
 
+    def test_promoted_baseline_preflight_activation_and_rollback(self):
+        for bad in (False, True):
+            with self.subTest(unhealthy=bad):
+                cloud = Inputs()
+                cloud.args.production = cloud.scope['production'] = OLD
+                cloud.args.previous = None
+                preflight = self.invoke(cloud, tty=False)
+                self.assertEqual(preflight['scope'], cloud.scope)
+                self.assertEqual(preflight['plan']['productionRevision'], OLD)
+                self.assertEqual(preflight['plan']['previousCandidate'], OLD)
+                self.assertFalse(preflight['liveExecutionAuthorized'])
+                self.assertEqual(cloud.writes, [])
+                cloud.args.execute = True
+                cloud.args.approved_scope = preflight['approvalScope']
+                cloud.bad_new = bad
+                result = self.invoke(cloud, tty=False)
+                self.assertEqual(result['phase'], 'rolledBack' if bad else 'activated')
+                self.assertEqual(cloud.writes, ['create', NEW, OLD] if bad else ['create', NEW])
+                self.assertEqual(cloud.v2()['traffic'][0]['revision'], OLD)
+                self.assertEqual(cloud.v2()['traffic'][0]['percent'], 100)
+                self.assertEqual(cloud.active, OLD if bad else NEW)
+
     def test_remote_release_requires_exact_preflight_and_preserves_rollback(self):
         for bad in (False, True):
             with self.subTest(unhealthy=bad):

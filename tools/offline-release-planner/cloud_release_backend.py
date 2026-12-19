@@ -82,7 +82,8 @@ class CloudBackend:
                 s['image'] == e['registry']['image'], 'Approval scope mismatch')
         for key in ('production', 'previous', 'candidate'):
             revision_name(s[key])
-        require(len({s[k] for k in ('production', 'previous', 'candidate')}) == 3,
+        require(s['candidate'] not in (s['production'], s['previous']) and
+                ('restoration' not in s or s['production'] != s['previous']),
                 'Approval revisions overlap')
         # Provider must authenticate GitHub provenance and bind owner approval
         # to this exact scope; it is deliberately not a boolean from JSON.

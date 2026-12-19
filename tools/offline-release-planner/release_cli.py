@@ -132,7 +132,8 @@ def scope_and_bundle(args, identity, read):
     scope = dict(account=args.account, commit=commit, buildId=build['id'],
                  production=revision_name(args.production), previous=revision_name(args.previous),
                  candidate=candidate, image=image)
-    require(len({scope[k] for k in ('production', 'previous', 'candidate')}) == 3,
+    require(candidate not in (scope['production'], scope['previous']) and
+            (not getattr(args, 'restoration_receipt', None) or scope['production'] != scope['previous']),
             'Release revisions overlap')
     evidence = dict(schemaVersion=1, target=dict(project=PROJECT, region=REGION, service=SERVICE),
                     commit=commit, build={k: build[k] for k in ('id', 'status', 'commit', 'project')},
