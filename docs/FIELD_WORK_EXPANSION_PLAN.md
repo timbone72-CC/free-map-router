@@ -30,6 +30,8 @@
 
 **Scope fence:** No workbook changes, new infrastructure, APIs, services, permissions, schemas, migrations, timers, recovery buttons, synchronization redesign, route archive, unrelated cleanup or new governance. Use the existing clear, membership transfer, import, recovery and workday owners. Preserve all unrelated behavior. If a wider common-writer change is actually required, identify the specific failing fixture and stop that affected work for scope reconciliation. Do not treat convenience as permission to weaken genuine conflict protection. Record outcome once at closeout; no additional acceptance layers.
 
+**Deferred review — gig record lifecycle:** The owner does not want FRN to serve as a job-history system; the workbook is the intended record owner. After this correction, assess whether one-time completed gigs can be retired once successful workbook receipt is verified, retaining reusable addresses/pins and necessary active or untransferred work. Verify handback completeness and multi-device behavior before proposing removal. This is a deferred review only, not authorization to change record retention, delete gigs, or extend this package.
+
 **Status:** Investigation and two comparison cases complete; contract reconciliation and runtime implementation outstanding. Live laptop interruption remains outstanding. This roadmap-only change is Level 1; review exact diff and required checks. No runtime or release action.
 
 ## Current scope and completion checkpoint — 2026-12-18 Central
