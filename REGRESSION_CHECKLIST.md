@@ -113,12 +113,10 @@ changes.
 - [ ] Manual gigs never receive invented workbook Order IDs and never change the
       workbook inbox. Phase 2E may carry an already-routed exact `Gig_ID` in the
       explicit route-order return only as transient print/route context.
-- [ ] **Clear Manual Gig Work** keeps every gig record, Gig_ID, source, work-order
-      ID, pay, notes, and physical-stop attachment while setting `routeIncluded`
-      false and removing only gig route work from both usable route versions.
-- [ ] Clearing manual gig work keeps a shared ADE+gig stop because workbook Order
-      IDs still need that physical stop, and keeps pre-existing app-only/manual
-      stops that were not added solely by gig inclusion.
+- [ ] **Clear Route** keeps every gig record, Gig_ID, source, work-order ID, pay,
+      notes, dates, completion and physical-stop attachment while setting every
+      `routeIncluded` flag false. No gig remains selected after the clear or
+      reappears on the next workbook route unless explicitly included again.
 
 ## Manual Work Library checks
 
@@ -142,8 +140,8 @@ repeat-schedule, due-alert, or manual-property deletion-protection changes.
       not add it to Google Route or Basic Route.
 - [ ] Sync does not create GIS/DCFS source, workbook Order IDs, route metadata,
       gig pay, or work-order IDs inside the permanent property record.
-- [ ] **Delete Gig**, Build Route **Remove**, Clear Manual Gig Work, and Clear
-      InspectorADE Jobs do not archive or delete the reusable property.
+- [ ] **Delete Gig**, Build Route **Remove**, and **Clear Route** do not archive
+      or delete the reusable property.
 - [ ] **Archive** keeps the property in the library and Drive record and can be
       reversed with **Restore**.
 - [ ] Archive is blocked while a manual gig occurrence still references that
@@ -211,16 +209,16 @@ changes.
 - [ ] Multiple workbook jobs at one physical stop receive the same stop number.
 - [ ] Multiple manual gigs at one physical stop also receive one physical stop
       number rather than duplicate driving stops.
-- [ ] **Clear InspectorADE Jobs** removes workbook Order IDs from both Google and
-      Basic routes, removes ADE-only route stops, and preserves gig-only, shared,
-      and unrelated app-only/manual stops.
-- [ ] Clear InspectorADE Jobs does not delete saved addresses, manual gig
-      records, pins/corrections, Home, or the pending workbook route.
-- [ ] Clear Manual Gig Work removes only gig-managed gig-only route stops; ADE
-      and shared stops remain once and the pending workbook route remains intact.
-- [ ] Source-specific clearing changes an optimizer label to Manually Changed
-      only when visible route membership changes; metadata-only clearing leaves
-      the optimizer status stable.
+- [ ] A single **Clear Route** action offers one confirmation. Cancel leaves
+      all state unchanged. Confirm clears every Day, Google and Basic route,
+      pending workbook route, temporary assignments/completion/schedule/navigation
+      state and all route-inclusion selections, including shared ADE+gig,
+      gig-only and standalone stops. No second bulk clear is needed.
+- [ ] Clear Route preserves saved addresses, pins/corrections, Home/settings,
+      manual gig records, independent library/planning data and recovery backups.
+      Local readback verifies an empty route; shared retirement remains pending
+      until acknowledged. All approved devices converge, and an older export or
+      stale device cannot resurrect the discarded route.
 
 ## Work-item planning checks — Phase 2G protected baseline
 
@@ -364,9 +362,9 @@ Required for Level 3 data changes and any Level 2 import or storage change.
 - [ ] Manual Work Library writes do not change Drive permission, inbox structure,
       route-order JSON structure, workbook data, InspectorADE history, or
       prediction data.
-- [ ] Neither source-specific clear action changes backup schema, Drive
-      permissions, inbox structure, route-order JSON structure, workbook data,
-      InspectorADE history, or prediction data.
+- [ ] Clear Route does not change backup schema, Drive permissions, inbox
+      structure, route-order JSON structure, workbook data, InspectorADE history,
+      or prediction data.
 
 ## Google Maps checks
 
