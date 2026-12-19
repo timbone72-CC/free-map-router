@@ -374,9 +374,9 @@
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:async()=>{
+            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:async({settleOnly=false}={})=>{
                 const deletion=activeRoute?.writerGate.readBoundary?.()?.kind==="compound-address-delete";
-                const result=await controller.resume(deletion?{settleOnly:true}:undefined);
+                const result=await controller.resume(deletion||settleOnly?{settleOnly:true}:undefined);
                 if(activeRoute&&!result.paused&&!result.pending&&
                     activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete"){
                     const route=await activeRoute.refresh();

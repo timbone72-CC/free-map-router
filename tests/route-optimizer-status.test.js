@@ -89,7 +89,7 @@ test("manual route-order controls invalidate an optimizer label", () => {
 test("clearing or completing the final stop resets an empty route", () => {
     assert.match(
         app,
-        /function clearRouteSelection\(\)[\s\S]*persistActiveRoute\("not_optimized"\)/,
+        /function clearEntireLocalRoutePlan\([\s\S]*clearEntireLocalPlan\(/,
     );
     assert.match(
         app,

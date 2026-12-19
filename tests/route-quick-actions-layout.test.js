@@ -33,7 +33,6 @@ test("all route tools retain their original unique IDs inside the same dropdown"
     const ids = [
         "exportRoute", "sendRouteOrder", "checkWorkbookRoute",
         "clearRoute", "downloadGarminGpx",
-        "clearInspectorAdeJobs", "clearManualGigWork",
         "routeMapLinks", "workbookRouteOrderStatus",
         "newRouteAvailable", "newRouteAvailableStatus", "startNewRoute",
     ];

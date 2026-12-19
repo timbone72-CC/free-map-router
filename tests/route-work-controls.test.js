@@ -11,15 +11,9 @@ function scriptIndex(file) {
     return html.indexOf(`src="${file}`);
 }
 
-test("Build Route exposes separate InspectorADE and manual gig clear controls", () => {
-    assert.match(
-        html,
-        /id="clearInspectorAdeJobs"[\s\S]*?>\s*Clear InspectorADE Jobs\s*</,
-    );
-    assert.match(
-        html,
-        /id="clearManualGigWork"[\s\S]*?>\s*Clear Manual Jobs\s*</,
-    );
+test("Build Route exposes one confirmed route clear control", () => {
+    assert.match(html, /id="clearRoute"[\s\S]*?>\s*Clear Route\s*</);
+    assert.doesNotMatch(html, /id="(?:clearInspectorAdeJobs|clearManualGigWork|clearEntireLocalPlan)"/);
 });
 
 test("route work contracts and controls load before app ownership initializes", () => {
@@ -30,26 +24,8 @@ test("route work contracts and controls load before app ownership initializes", 
     assert.ok(scriptIndex("route-work-controls.js") < scriptIndex("app.js"));
 });
 
-test("InspectorADE clear is confirmed and changes only route history", () => {
-    assert.match(controls, /confirm\([\s\S]*Clear InspectorADE jobs/);
-    assert.match(controls, /clearInspectorAdeRouteWork\(/);
-    assert.match(controls, /writeRouteHistory\(/);
-    assert.doesNotMatch(controls, /writeJobs\(/);
-    assert.doesNotMatch(controls, /deleteGig\(/);
-});
-
-test("manual gig clear keeps gig records while turning route inclusion off", () => {
-    assert.match(controls, /Clear manual gig work/);
-    assert.match(controls, /routeIncluded:\s*false/);
-    assert.match(controls, /writeGigs\(/);
-    assert.match(controls, /clearManualGigRouteWork\(/);
-    assert.match(controls, /pay, notes, work-order IDs, and saved addresses will be kept/);
-    assert.doesNotMatch(controls, /writeJobs\(/);
-    assert.doesNotMatch(controls, /deleteGig\(/);
-});
-
-test("manual gig clear reloads only to refresh the gig module's in-memory list", () => {
-    assert.match(controls, /sessionStorage\.setItem\(RETURN_PAGE_KEY, "route"\)/);
-    assert.match(controls, /window\.location\.reload\(\)/);
+test("old source-specific clear handlers are retired; planning initialization remains", () => {
+    assert.doesNotMatch(controls, /clearInspectorAdeJobs|clearManualGigWork|window\.location\.reload/);
+    assert.match(controls, /loadPlanningControls\(/);
     assert.match(controls, /showPage\("route"\)/);
 });

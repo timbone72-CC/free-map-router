@@ -83,11 +83,14 @@
 
     function defaultDayContext(date = new Date(), timeZone = resolvedTimeZone()) {
         const parts = localDateTimeParts(date, timeZone);
+        // At the final minute there is no later same-day Home By value.
+        // Offer a valid fresh planning default instead of equal time fields.
+        const departureTime=parts.departureTime===LATE_DAY_HOME_BY?"08:00":parts.departureTime;
         return {
             routeDate: parts.routeDate,
-            departureTime: parts.departureTime,
+            departureTime,
             preferredFinishTime: DEFAULT_PREFERRED_FINISH,
-            homeByTime: defaultHomeByTime(parts.departureTime),
+            homeByTime: defaultHomeByTime(departureTime),
             timeZone,
         };
     }

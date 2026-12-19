@@ -664,7 +664,6 @@ const els = {
     routeOptimizeFeedback: document.getElementById("routeOptimizeFeedback"),
     routeMapLinks: document.getElementById("routeMapLinks"),
     clearRoute: document.getElementById("clearRoute"),
-    clearEntireLocalPlan: document.getElementById("clearEntireLocalPlan"),
     startRouteNavigation: document.getElementById("startRouteNavigation"),
     pauseRoute: document.getElementById("pauseRoute"),
     routePauseControls: document.getElementById("routePauseControls"),
@@ -712,15 +711,13 @@ function showPage(pageName) {
 //  - Delete Selected: deletes jobs currently selected (checked) with confirmation,
 //    then clears routeIds
 // ============================================================================
-function clearRouteSelection() {
-    if (globalThis.FMRStartup) {
-        if (!rollingBackupController) {
-            if (els.routeStatus) els.routeStatus.textContent = "Shared backup is not ready. Refresh and retry.";
-            return;
-        }
-        return rollingBackupController.clear(activeRouteSlot);
-    }
-    return clearLocalRouteSelection();
+async function clearRouteSelection() {
+    try {
+        const cleared=await clearEntireLocalRoutePlan(true);
+        if(cleared&&sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
+            void (sharedAddressController.resumeFresh?.()??sharedAddressController.resume()).catch(()=>{});
+        return cleared;
+    } catch(error) { alert(error.message); return false; }
 }
 
 function clearLocalRouteSelection() {
@@ -3354,33 +3351,59 @@ function clearEntireLocalRoutePlan(publish=false) {
     if (routeProjectionBusy()) throw Error("Finish the current edit or route operation first.");
     const shared=publish===true&&Boolean(globalThis.FMRLocalWorkWriterGate);
     if(shared&&!globalThis.FMRActiveRouteOwnerEvents)throw Error("Shared route synchronization is not ready.");
-    const before=readRouteHistory(localStorage,savedJobIds());
+    if(publish&&globalThis.FMRDeviceRecovery?.sharedManaged(localStorage)&&!shared)
+        throw Error("Shared route synchronization is not ready.");
+    const gigOwner=globalThis.FMRManualGigs;
+    const readRows=()=>gigOwner?.readSyncGigs?.()??globalThis.FMRGigContract.readGigs(localStorage);
+    const before=readRouteHistory(localStorage,savedJobIds()),beforeGigs=readRows();
     const count=currentProtectedRouteIds(before).size;
-    if (!count&&!shared) return false;
+    if (!count&&!beforeGigs.some(g=>g.routeIncluded)&&!shared) return false;
     const scope=shared?"on all approved devices":"on this device";
-    if (!confirm("Clear the entire route plan "+scope+"? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route. Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
+    if (!confirm("Clear Route "+scope+"? This clears both route versions, all Days, temporary progress, the pending workbook route and all route selections, including manual gigs. Saved addresses, pins, gig records, planning preferences, workbook records and the shared backup are kept.")) return false;
     const finish = expected => {
-        if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(expected))
-            throw Error("The route changed during review. Review it again before clearing.");
-        const validIds=savedJobIds();
+        if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(expected)||
+            JSON.stringify(readRows())!==JSON.stringify(beforeGigs))
+            throw Error("The route or gigs changed during review. Review them again before clearing.");
+        const validIds=savedJobIds(),gate=globalThis.FMRLocalWorkWriterGate;
         const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(expected,validIds);
-        if(!shared)globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
-        const saved=writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
+        const at=new Date().toISOString();
+        const rows=beforeGigs.map(g=>g.routeIncluded?{...g,routeIncluded:false,updatedAt:at}:g);
+        const selected=beforeGigs.some(g=>g.routeIncluded);
+        // Keep the existing journal/action format for simultaneous gig
+        // deselection and route writes, including restart recovery.
+        const event={kind:"route",action:selected?"clear-manual-work":"clear-plan"};
+        const writeRows=()=>{
+            if(gigOwner?.applySyncGigs)gigOwner.applySyncGigs(beforeGigs,rows);
+            else globalThis.FMRGigContract.writeGigs(localStorage,rows,validIds);
+        };
+        if(!shared)gate?.markLocalOnly();
+        if(selected&&gate){
+            const marker=gate.prepareCompound(JSON.stringify(rows),JSON.stringify(cleared),event,{publishWholePlan:shared});
+            gate.finishCompound(marker,{
+                gigs:writeRows,
+                history:()=>writeRouteHistory(localStorage,cleared,validIds)
+            });
+        }else{
+            if(selected)writeRows();
+            writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
+        }
         const persisted=readRouteHistory(localStorage,validIds);
-        if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
-            JSON.stringify(saved)!==JSON.stringify(persisted) ||
-            currentProtectedRouteIds(persisted,[]).size)
-            throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
+        if (JSON.stringify(persisted)!==JSON.stringify(cleared)||
+            JSON.stringify(readRows())!==JSON.stringify(rows)||
+            readRows().some(g=>g.routeIncluded)||currentProtectedRouteIds(persisted,[]).size)
+            throw Error("Route and gig selections could not be verified as cleared.");
         routeHistory=persisted;
         activeRouteSlot="google";
         routeIds=[];
+        clearNavigationPauseState();
         renderAll();
+        if(els.workbookRouteOrderStatus)els.workbookRouteOrderStatus.textContent="";
         if (els.routeStatus) els.routeStatus.textContent=shared
             ?"Route cleared on this device; shared retirement pending."
             :"Entire local route plan cleared. Saved addresses and work records kept.";
         if(shared){
             const message="Route cleared on this device; shared retirement pending.";
-            Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify({kind:"route",action:"clear-plan"})).then(result=>{
+            Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify(event)).then(result=>{
                 if(els.routeStatus?.textContent!==message)return;
                 els.routeStatus.textContent=result?.status==="synced"||result?.status==="unchanged"
                     ?"Shared route retired. Saved addresses and work records kept."
@@ -3394,12 +3417,6 @@ function clearEntireLocalRoutePlan(publish=false) {
     }
     return finish(before);
 }
-els.clearEntireLocalPlan?.addEventListener("click",async()=>{
-    try {
-        if(await clearEntireLocalRoutePlan(true) && sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
-            void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
-    } catch(e) { alert(e.message); }
-});
 
 globalThis.FMRSharedAddressControls = Object.freeze({
     bind(controller, corrections = null) {
@@ -4064,6 +4081,7 @@ async function syncWorkbookInboxFrom(
 ) {
     if (driveInboxSyncPromise) return driveInboxSyncPromise;
 
+    let publishPreview=allowDeletedReaddConfirmation;
     driveInboxSyncPromise = (async () => {
         const rawInbox=await loadInbox();
         let inbox = parseAddressInbox(rawInbox);
@@ -4305,6 +4323,21 @@ async function syncWorkbookInboxFrom(
         // and releases this flag before the deferred synchronization retry.
         workbookInboxApplying = true;
         await saveSharedStopList(imported.stops, expectedJobs, {resumeAfter:false});
+        if(sharedAddressController&&globalThis.FMRLocalWorkWriterGate){
+            if(globalThis.FMRRouteConnection?.isConnected?.()===false){
+                // Keep an offline preview local until its address intent settles.
+                publishPreview=false;
+            }else{
+                const controller=sharedAddressController;
+                const settled=await (controller.resumeAddresses?.({settleOnly:true})??
+                    controller.resume({settleOnly:true}));
+                if(!settled||settled.paused||settled.pending||settled.count)return review();
+                if(globalThis.FMRRouteConnection?.isConnected?.()===false)publishPreview=false;
+                // A receipt may change the local mapping. Never stage stale IDs.
+                imported=applyAddressInbox(jobs,inbox);
+                if(JSON.stringify(imported.stops)!==JSON.stringify(jobs))return review();
+            }
+        }
         const stagedRoute = stageWorkbookRoute(
             routeHistory,
             imported.routeIds,
@@ -4318,7 +4351,7 @@ async function syncWorkbookInboxFrom(
             localStorage,
             stagedRoute.history,
             savedJobIds(),
-            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},
+            publishPreview?{ownerAction:"workbook-pending"}:{localOnly:true},
         );
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
@@ -4345,7 +4378,7 @@ async function syncWorkbookInboxFrom(
         workbookInboxApplying = false;
         driveInboxSyncPromise = null;
         let publicationUnconfirmed=false;
-        if((stagedResult==="newer"||stagedResult==="pending")&&allowDeletedReaddConfirmation&&globalThis.FMRLocalWorkWriterGate){
+        if((stagedResult==="newer"||stagedResult==="pending")&&publishPreview&&globalThis.FMRLocalWorkWriterGate){
             try{
                 const preview=JSON.stringify(routeHistory.pending);
                 const result=await globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"});

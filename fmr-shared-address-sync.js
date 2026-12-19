@@ -1622,9 +1622,26 @@
         // of its disposition or permission to invent a receipt or mapping.
         async function equivalentAddressIntent(state,envelope){
             const op=envelope.operation,base=state.snapshot.record;
-            if(op.epoch!==base.epoch||op.baseRevision!==base.revision||
-                !op.changes.some(c=>c.kind==="create")||
-                !op.changes.some(c=>c.kind==="edit"))return false;
+            if(op.epoch!==base.epoch||op.baseRevision!==base.revision)return false;
+            // An older app may have committed a workbook preview before sending
+            // its exact address batch. Only that committed boundary may retry
+            // an unposted create/source/identity intent. The original signed
+            // operation and server field/generation validation remain in force.
+            const gate=deletionGate(),boundary=gate?.readBoundary?.();
+            let workbookIds=null;
+            if(boundary?.kind==="route-slot"&&boundary.action==="workbook-pending"&&
+                gate.boundaryState(boundary)==="committed"){
+                const pending=JSON.parse(boundary.afterHistory).pending;
+                if(pending?.routeIds?.length&&pending.routeIds.every(id=>
+                    Array.isArray(pending.orderIdsByStopId?.[id])&&pending.orderIdsByStopId[id].length))
+                    workbookIds=new Set(pending.routeIds);
+            }
+            const workbookPending=!!workbookIds&&op.changes.length>0&&op.changes.every(c=>
+                c.kind==="create"?workbookIds.has(c.localId):
+                c.kind==="edit"&&workbookIds.has(findLocal(state,c.id))&&
+                Object.keys(c.fields).every(f=>f==="identity"||f==="source"));
+            if(!workbookPending&&(!op.changes.some(c=>c.kind==="create")||
+                !op.changes.some(c=>c.kind==="edit")))return false;
             const fresh=validateSnapshot(await request("sharedSync"),scope);
             checkProgress(state.snapshot,fresh);checkMappedGenerations(state,fresh);
             const expected=clone(state.applied.stops);
@@ -1637,11 +1654,15 @@
                     const fields=groups(expected[localId]);
                     if(!equal(fields,remoteGroups(prior)))return false;
                     for(const [f,d] of Object.entries(c.fields)){
-                        if(d.baseFieldRevision!==prior[f].revision||!equal(remote[f].value,d.value))return false;
+                        if(d.baseFieldRevision!==prior[f].revision||
+                            (!equal(remote[f].value,d.value)&&!(workbookPending&&
+                                remote[f].revision===d.baseFieldRevision&&equal(remote[f].value,prior[f].value))))return false;
                         fields[f]=d.value;
                     }
                     const next=contract.normalizeStop({id:localId,...flatten(fields)});
-                    if(!next||!equal(groups(next),fields)||!equal(fields,remoteGroups(remote)))return false;
+                    if(!next||!equal(groups(next),fields)||
+                        (!equal(fields,remoteGroups(remote))&&!(workbookPending&&
+                            equal(remoteGroups(prior),remoteGroups(remote)))))return false;
                     expected[localId]=next;touched.add(c.id);
                 }else if(c.kind==="create"){
                     if(Object.hasOwn(expected,c.localId)||Object.hasOwn(state.mapping,c.localId))return false;
@@ -1649,6 +1670,12 @@
                     if(!next||!equal(groups(next),Object.fromEntries(FIELDS.map(f=>[f,c[f]]))))return false;
                     const matches=Object.values(fresh.record.stops).filter(row=>
                         keys(row.identity.value).some(k=>keys(next).includes(k)));
+                    if(workbookPending&&matches.length===0){
+                        if(Object.values(fresh.record.tombstones).some(t=>
+                            t.addressKeys.some(k=>keys(next).includes(k))))return false;
+                        expected[c.localId]=next;
+                        continue;
+                    }
                     if(matches.length!==1)return false;
                     const row=matches[0];
                     if(row.generation!==1||used.has(row.id)||touched.has(row.id)||

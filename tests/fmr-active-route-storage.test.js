@@ -2850,7 +2850,7 @@ function deletionWriterVariant(originate){
     return variant.exports;
 }
 async function stage1AddressCorrectionFixture(mode){
-    const deleting=mode.startsWith("delete"),replacing=mode==="mixed-replacement";
+    const deleting=mode.startsWith("delete"),replacing=mode==="mixed-replacement"||mode.startsWith("dec19-");
     const composed=mode!=="prior-work", scheduled=mode!=="unscheduled", multiDay=mode==="multi-day"||mode==="delete-multi-day";
     const contract=require("../contract.js");
     const {webcrypto}=require("node:crypto");
@@ -2974,7 +2974,8 @@ async function stage1AddressCorrectionFixture(mode){
                     if(replacing)for(const row of stops)ids.add(row.id);
                     return true;
                 },writeHome(next){localHome=next;return true;},writePreference(next){preference=next;return true;},
-                canProject:()=>true,canRemove:()=>true
+                canProject:()=>true,canRemove:()=>true,
+                addressDeletionGate:()=>mounted.writerGate
             };
             if(deleting)Object.assign(local,{
                 canRemove:row=>!readGigs().some(g=>g.stopId===row.id)&&
@@ -3090,6 +3091,161 @@ async function stage1AddressCorrectionFixture(mode){
             changes:[{kind:"edit",id,generation:base.stops[id].generation,fields:{
                 pin:{baseFieldRevision:oldPin.revision,value:{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}}
             }}]};
+        if(mode.startsWith("dec19-")){
+            await a.run(async()=>{
+                const gate=a.mounted.writerGate;
+                const initial=a.readStops();
+                const existing=Array.from({length:10},(_,i)=>contract.normalizeStop({
+                    id:"existing-"+i,address:(500+i)+" Example St",source:"GIS"}));
+                await a.addressController.saveStops([...initial,...existing],initial);
+                assert.equal((await a.addressController.resume({settleOnly:true})).pending,0);
+                const clear=require("../route-work-clear.js");
+                routes.writeRouteHistory(a.storage,clear.clearEntireLocalPlan(a.read(),a.ids),a.ids,{ownerAction:"clear-plan"});
+                const cleared=await a.mounted.events.notify({kind:"route",action:"clear-plan"});
+                assert.equal(cleared.status,"synced",JSON.stringify(cleared));
+                const before=a.readStops(),oldGigs=structuredClone(a.readGigs());
+                assert.equal(before.length,12);
+                if(mode==="dec19-unified-clear"){
+                    assert.ok(oldGigs.every(g=>g.routeIncluded));
+                    const routed=routes.setGigRouteMembership(a.read(),oldGigs[0],true,a.ids);
+                    routes.writeRouteHistory(a.storage,routed,a.ids,{recordRouteSlot:true});
+                    assert.equal((await a.mounted.events.notify({kind:"route",action:"route-slot"})).status,"synced");
+                    const remote=(await a.call("activeRouteRead")).record.payload;
+                    assert.equal(remote.work.gigs.length,1);
+                    assert.equal(remote.independentGigs.length,1);
+                    assert.ok(remote.independentGigs[0].gig.routeIncluded);
+                    const stamp="2026-12-19T05:25:00Z",id=before[2].id;
+                    routes.writeVerifiedPendingWorkbookRoute(a.storage,[id],stamp,a.ids,{[id]:["WO-PREVIEW"]},
+                        {}, "2026-12-19",{localOnly:true});
+                    assert.equal(gate.readBoundary().kind,"local-only");
+                    const source=require("node:fs").readFileSync(require("node:path").join(__dirname,"../app.js"),"utf8");
+                    const slice=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
+                    const prior=a.read(),plans=a.readPlans(),rows=a.readGigs();
+                    let confirmed=false,confirmations=0,pausesCleared=0;
+                    const ctx={els:{routeStatus:{textContent:""}},routeProjectionBusy:()=>false,
+                        readRouteHistory:routes.readRouteHistory,savedJobIds:()=>a.ids,localStorage:a.storage,
+                        confirm:()=>{confirmations++;return confirmed;},FMRRouteWorkClear:clear,
+                        FMRLocalWorkWriterGate:gate,FMRActiveRouteOwnerEvents:a.mounted.events,
+                        FMRGigContract:gigs,FMRManualGigs:{readSyncGigs:a.readGigs,
+                            applySyncGigs:(prev,next)=>{assert.deepEqual(prev,a.readGigs());gigs.writeGigs(a.storage,next,a.ids);}},
+                        writeRouteHistory:routes.writeRouteHistory,routeHistory:a.read(),routeIds:[],
+                        activeRouteSlot:"google",sharedAddressController:null,
+                        clearNavigationPauseState(){pausesCleared++;},renderAll(){},alert:m=>assert.fail(m)};
+                    require("node:vm").runInNewContext(slice("function currentProtectedRouteIds(","function incomingDeletionGigEntries(")+
+                        slice("function clearEntireLocalRoutePlan(","globalThis.FMRSharedAddressControls"),ctx);
+                    assert.equal(await ctx.clearEntireLocalRoutePlan(true),false);
+                    assert.deepEqual(a.read(),prior);
+                    assert.deepEqual(a.readGigs(),rows);
+                    assert.equal(gate.readBoundary().kind,"local-only");
+                    confirmed=true;
+                    assert.equal(await ctx.clearEntireLocalRoutePlan(true),true);
+                    await a.mounted.events.flush();
+                    await new Promise(resolve=>setImmediate(resolve));
+                    assert.equal(confirmations,2);assert.equal(pausesCleared,1);
+                    assert.match(ctx.els.routeStatus.textContent,/Shared route retired/);
+                    assert.equal(a.read().pending,null);
+                    assert.equal(a.read().google?.routeIds.length??0,0);
+                    assert.equal(a.read().basic?.routeIds.length??0,0);
+                    assert.ok(a.readGigs().every(g=>!g.routeIncluded));
+                    assert.deepEqual(a.readGigs().map(g=>({...g,routeIncluded:false,updatedAt:"same"})),
+                        rows.map(g=>({...g,routeIncluded:false,updatedAt:"same"})));
+                    assert.deepEqual(a.readStops(),before);assert.deepEqual(a.readPlans(),plans);
+                    assert.equal(gate.readBoundary(),null);
+                    assert.equal(routes.workbookRouteRelation(a.read(),stamp),"same");
+                    const retired=(await a.call("activeRouteRead")).record.payload;
+                    assert.ok(retired.independentGigs.every(r=>!r.gig.routeIncluded));
+                    assert.equal(retired.independentGigs.length,2);
+                    console.log("UNIFIED CLEAR: pending preview, both variants, routed and independent gig selections removed; permanent rows retained.");
+                    return;
+                }
+                const edited=before.map((r,i)=>i===0?contract.normalizeStop({...r,source:"DCFS"}):
+                    i===1?contract.normalizeStop({...r,addressAliases:["200 Alias St"]}):r);
+                const added=Array.from({length:6},(_,i)=>contract.normalizeStop({
+                    id:"new-"+i,address:(700+i)+" Example St",source:"GIS"}));
+                const intended=[...edited,...added];
+                await a.addressController.saveStops(intended,before);
+                const [entry]=await a.addressController.inspect();
+                const changes=entry.envelope.operation.changes.map(c=>({kind:c.kind,fields:Object.keys(c.fields??{})}));
+                assert.equal(changes.length,8);
+                assert.equal(changes.filter(c=>c.kind==="create").length,6);
+                assert.deepEqual(changes.filter(c=>c.kind==="edit").map(c=>c.fields[0]).sort(),["identity","source"]);
+                assert.equal(entry.intentApplied,true);assert.equal(entry.receipt,null);
+                assert.equal(gate.canWrite(),true);
+                const ids=intended.map(s=>s.id);
+                const orderIds=Object.fromEntries(ids.map((id,i)=>[id,["WO-NEW-"+i]]));
+                if(mode==="dec19-address-first"){
+                    const settled=await a.addressController.resume({settleOnly:true});
+                    assert.equal(settled.pending,0,JSON.stringify(settled));
+                    assert.equal(settled.paused,false,JSON.stringify(settled));
+                    assert.equal(gate.canWrite(),true);
+                    assert.deepEqual(await a.addressController.inspect(),[]);
+                }
+                routes.writeVerifiedPendingWorkbookRoute(a.storage,ids,"2026-12-19T05:25:00Z",
+                    a.ids,orderIds,{},"2026-12-19",{ownerAction:"workbook-pending"});
+                assert.equal(a.read().pending.routeIds.length,18);
+                const recorded=gate.readBoundary();
+                assert.equal(recorded.kind,"route-slot");
+                assert.equal(recorded.action,"workbook-pending");
+                assert.equal(gate.boundaryState(recorded),"committed");
+                const published=await a.mounted.events.notify({kind:"route",action:"workbook-pending"});
+                if(mode==="dec19-address-first"){
+                    assert.equal(published.status,"synced",JSON.stringify(published));
+                    assert.equal(gate.readBoundary(),null);
+                    const started=routes.startPendingRoute(a.read(),a.ids,{...dayContext,routeDate:"2026-12-19"},oldGigs).history;
+                    routes.writeRouteHistory(a.storage,started,a.ids,{ownerAction:"workbook-start"});
+                    const start=await a.mounted.events.notify({kind:"route",action:"workbook-start"});
+                    assert.equal(start.status,"synced",JSON.stringify(start));
+                    assert.equal(gate.canWrite(),true);
+                    assert.equal(a.read().google.routeIds.length,18);
+                    assert.deepEqual(a.readGigs(),oldGigs);
+                    assert.equal(a.read().pending,null);
+                    console.log("ADDRESS FIRST:",JSON.stringify({publication:published,start,writable:gate.canWrite(),stops:a.read().google.routeIds.length}));
+                    return;
+                }
+                assert.equal(published.status,"paused",JSON.stringify(published));
+                assert.equal(published.code,"SYNC_PENDING_REVIEW");
+                assert.equal((await a.runtime.localReviewStatus()).pending,false);
+                const reconcile=await a.addressController.reconcileConfirmedAddressReceipt();
+                assert.equal(reconcile.applied,true,JSON.stringify(reconcile));
+                assert.equal(reconcile.pending,0);
+                const resumed=await a.mounted.refresh();
+                assert.ok(["synced","unchanged"].includes(resumed.status),JSON.stringify(resumed));
+                assert.equal(gate.canWrite(),true);
+                assert.equal(gate.readBoundary(),null);
+                assert.equal(a.read().pending.routeIds.length,18);
+                assert.deepEqual(await a.addressController.inspect(),[]);
+                const started=routes.startPendingRoute(a.read(),a.ids,{...dayContext,routeDate:"2026-12-19"},oldGigs).history;
+                routes.writeRouteHistory(a.storage,started,a.ids,{ownerAction:"workbook-start"});
+                assert.equal((await a.mounted.events.notify({kind:"route",action:"workbook-start"})).status,"synced");
+                assert.equal(a.read().google.routeIds.length,18);
+                assert.deepEqual(a.readGigs(),oldGigs);
+                console.log("RECOVERED: exact mixed batch acknowledged and existing 18-stop preview started.");
+
+            });
+            {
+                for(const receiver of [b,c]){
+                    await receiver.run(async()=>{
+                        const pulled=await receiver.addressController.resume({incomingOnly:true});
+                        assert.equal(pulled.paused,false,JSON.stringify(pulled));
+                        const result=await receiver.mounted.refresh();
+                        assert.equal(result.status,"synced",JSON.stringify(result));
+                        assert.equal(receiver.read().google?.routeIds.length??0,mode==="dec19-unified-clear"?0:18);
+                        if(mode==="dec19-unified-clear"){
+                            assert.equal(receiver.read().basic?.routeIds.length??0,0);
+                            assert.ok(receiver.readGigs().every(g=>!g.routeIncluded));
+                            assert.equal(receiver.readGigs().length,2);
+                        }
+                        assert.equal(receiver.read().activePlan.planId,a.read().activePlan.planId);
+                        assert.equal(receiver.read().pending,null);
+                        assert.equal(receiver.mounted.writerGate.canWrite(),true);
+                        assert.deepEqual(await receiver.runtime.localReviewStatus(),
+                            {joined:true,pending:false,localChanged:false});
+                    });
+                }
+                console.log("CONVERGENCE: both receivers have matching route state and writable gates.");
+            }
+            return;
+        }
         if(replacing){
             const editAndCreate=async d=>{
                 const before=d.readStops();
@@ -3880,14 +4036,17 @@ test("confirmed workbook start publishes from local-only preview to three joined
             const to=source.indexOf("globalThis.FMRSharedAddressControls",from);
             const refsFrom=source.indexOf("function currentProtectedRouteIds(");
             const refsTo=source.indexOf("function incomingDeletionGigEntries(",refsFrom);
-            let click,approved=false,confirmations=0;
-            const ctx={els:{routeStatus:{textContent:""},clearEntireLocalPlan:{addEventListener:(_name,fn)=>{click=fn;}}},
+            let approved=false,confirmations=0;
+            const ctx={els:{routeStatus:{textContent:""}},
                 routeProjectionBusy:()=>false,readRouteHistory:routes.readRouteHistory,savedJobIds:()=>a.ids,
                 localStorage:a.storage,confirm:message=>{assert.match(message,/all approved devices/);confirmations++;return approved;},
                 FMRRouteWorkClear:clear,FMRLocalWorkWriterGate:a.mounted.writerGate,FMRActiveRouteOwnerEvents:a.mounted.events,
+                FMRGigContract:gigs,FMRManualGigs:{readSyncGigs:a.readGigs,
+                    applySyncGigs:(before,after)=>{assert.deepEqual(before,a.readGigs());gigs.writeGigs(a.storage,after,a.ids);}},
                 writeRouteHistory:routes.writeRouteHistory,routeHistory:a.read(),routeIds:[],activeRouteSlot:"google",
-                sharedAddressController:null,renderAll(){},alert:message=>assert.fail(message)};
+                sharedAddressController:null,clearNavigationPauseState(){},renderAll(){},alert:message=>assert.fail(message)};
             require("node:vm").runInNewContext(source.slice(refsFrom,refsTo)+source.slice(from,to),ctx);
+            const click=()=>ctx.clearEntireLocalRoutePlan(true);
             const cancelled=a.checkpoint(),keptGigs=a.readGigs(),keptPlanning=a.readPlans();
             await click();
             assert.deepEqual(a.checkpoint(),cancelled);
@@ -3895,7 +4054,9 @@ test("confirmed workbook start publishes from local-only preview to three joined
             await click();
             assert.equal(confirmations,2);
             await a.mounted.events.flush();
-            assert.deepEqual(a.readGigs(),keptGigs);
+            assert.deepEqual(a.readGigs().map(g=>({...g,routeIncluded:false,updatedAt:"timestamp"})),
+                keptGigs.map(g=>({...g,routeIncluded:false,updatedAt:"timestamp"})));
+            assert.ok(a.readGigs().every(g=>!g.routeIncluded));
             assert.deepEqual(a.readPlans(),keptPlanning);
             assert.equal(a.mounted.writerGate.readBoundary(),null);
             await new Promise(resolve=>setImmediate(resolve));
@@ -3905,6 +4066,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal(cleared.history.pending,null);
         assert.equal(Object.keys(cleared.generations).length,0);
         assert.equal(cleared.independentGigs.find(row=>row.gig.id===gig.id).gig.notes,"keep");
+        assert.ok(cleared.independentGigs.every(row=>!row.gig.routeIncluded));
         assert.equal(f.writes().filter(x=>x===fileId).length,beforeClearWrites+1);
         for(const receiver of [b,c])assert.equal((await receiver.run(()=>receiver.mounted.refresh())).status,"synced");
         await a.run(async()=>{
@@ -4107,3 +4269,9 @@ test("paired disclosure refuses changed shared authority and preserves reservati
         assert.deepEqual(f.writes(),[]);
     }
 });
+
+test("December 19 recovery: settle stranded workbook batch and start existing preview",()=>stage1AddressCorrectionFixture("dec19-pending"));
+
+test("December 19 comparison: settle addresses before publishing workbook pending",()=>stage1AddressCorrectionFixture("dec19-address-first"));
+
+test("December 19 unified clear: retire full plan and both routed and independent checked gigs",()=>stage1AddressCorrectionFixture("dec19-unified-clear"));

@@ -22,7 +22,7 @@ test("all original route tools remain unique, grouped by purpose", () => {
         ['class="plannerToolGroup plannerToolPrimary"', 'class="plannerToolGroup plannerWorkbookTools"', ["optimizeRoute", "googleOptimizeRoute", "routeOptimizeFeedback", "routeAvoidTolls"]],
         ['class="plannerToolGroup plannerWorkbookTools"', '<details id="routeMapTools"', ["sendRouteOrder", "checkWorkbookRoute", "workbookRouteCheckStatus", "newRouteAvailable", "newRouteAvailableStatus", "startNewRoute", "workbookRouteOrderStatus"]],
         ['<details id="routeMapTools"', '</details>', ["exportRoute", "downloadGarminGpx", "routeMapLinks"]],
-        ['<details id="routeClearTools"', '</details>', ["clearRoute", "clearEntireLocalPlan", "clearInspectorAdeJobs", "clearManualGigWork"]],
+        ['<details id="routeClearTools"', '</details>', ["clearRoute"]],
     ];
     for (const [start, end, ids] of groups) {
         const group = section(tools, start, end);
@@ -40,7 +40,7 @@ test("mobile tool groups keep primary actions before collapsed maintenance", () 
     const tools = section(html, '<div class="plannerUtilities">', '<div id="googleRouteSignIn"');
     const ordered = ["optimizeRoute", "googleOptimizeRoute", "checkWorkbookRoute",
         "sendRouteOrder", "workbookRouteCheckStatus", "newRouteAvailable", "exportRoute",
-        "downloadGarminGpx", "routeMapLinks", "clearRoute", "clearInspectorAdeJobs", "clearManualGigWork"];
+        "downloadGarminGpx", "routeMapLinks", "clearRoute"];
     const positions = ordered.map(id => tools.indexOf('id="' + id + '"'));
     assert.ok(positions.every(x => x >= 0));
     for (let i = 1; i < positions.length; i++) assert.ok(positions[i] > positions[i - 1], ordered[i]);
