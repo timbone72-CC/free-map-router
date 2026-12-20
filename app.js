@@ -4108,7 +4108,7 @@ async function syncWorkbookInboxFrom(
         }
         const corrections = await loadPermanentAddressCorrections();
         streetCorrectionRecord = corrections;
-        inbox = applyCorrectionsToInbox(inbox, corrections);
+        inbox = applyCorrectionsToInbox(inbox, corrections, jobs);
 
         const inboxRelation = workbookRouteRelation(
             routeHistory,
