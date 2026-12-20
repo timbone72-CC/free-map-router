@@ -1,10 +1,21 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** DEVELOPMENT HOLD RELEASED — December 19 bounded route-clear and workbook-start correction planned; Phase 2K active. Address/route consistency (#354–355) and manual-gig insertion (#356) implemented and released with bounded field acceptance; manual-gig default (#359) merged, not deployed. Protected-document approval and documentation corrections (#360–362) closed. See the December 19 correction package for the current incident; earlier checkpoints remain historical evidence.
+**Status:** PR #373 candidate active; affected-phone 62-job route recovery accepted. Broader synchronization audit and coordinated simplification remain open; Phase 2K active. See current synchronization checkpoint.
 
 **Updated:** 2026-12-19
 
 **Primary repo:** `timbone72-CC/free-map-router`
+
+## Current synchronization checkpoint — 2026-12-19 Central
+
+**Level 1 documentation reconciliation.** Owner requested recording PR #373 acceptance and continuing the broader audit separately. No workbook/router integration impact. No runtime or release action.
+
+- [PR #373 acceptance evidence](https://github.com/timbone72-CC/free-map-router/pull/373#issuecomment-7881090927): exact-head CI 1496/1496 and independent preservation passed; merged `308c4b7437693633a7b08016def9a84591bb70e0`. Successful build `b18044a4-e9e5-467b-a250-fca455285b40`. Candidate `fmr-route-optimizer-pr373-308c4b7` Ready and tagged; production #356 remains 100%, previous #372 retained.
+- Owner confirmed affected phone recovered from 15 to 62 jobs in exact printed order without clearing, resending or reoptimizing. Bounded live acceptance passed. Release CLI stopped after tag movement because exact revision health evidence was unavailable; subsequent inspection confirmed repeated exact-revision HTTP 200 responses. Original evidence failure cause remains unconfirmed.
+- Synchronization audit finding: two blanket incoming prerequisite restrictions rejected mixed canonical snapshots with unrelated Home, Home By or retirement changes. Their focused removal resolved the observed receiving-device failure. Existing projection validation and writer gate retained. Do not infer all synchronization scenarios are accepted.
+- Broader source audit and remaining live evidence must inform one coordinated simplification plan: incoming prerequisites and route recovery ordering, genuine unsent intent versus received projection, timing derivation, address identity/corrections, queue and reservation scope, and route lifecycle. Preserve exact work identities, deliberate pins, offline intent, revision checks and independent backups. No new recovery engine or storage. Remaining live cases and exact original journal disposition unverified. No further runtime changes or production promotion authorized here.
+
+Earlier checkpoints below remain historical evidence, not current release status.
 
 ## Current correction package — 2026-12-19 Central: one Clear Route and reliable workbook start
 
