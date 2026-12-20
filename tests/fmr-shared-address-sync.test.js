@@ -3233,3 +3233,72 @@ test("paired mapping uses fresh read only for empty online queue; pending and of
     await c.withVerifiedRouteMapping({...options,online:false},m=>m);
     assert.equal(paired,1);assert.equal(f.counts().snapshotReads,reads);
 });
+
+
+test("incoming route recovery pulls new addresses without publishing pending work or changing protected inputs",async()=>{
+    const f=fixture(),a=stop("local-a","1 Example St",{latitude:35,longitude:-99,pinStatus:"manual"});
+    const sid=f.seed(a),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid});
+    const pull=()=>c.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
+    const baseline=()=>[...f.rows].find(([key])=>key.startsWith("address-baseline:"))[1];
+    const original=f.local.readStops();
+    const remoteNew={kind:"create",localId:"new-remote",identity:{address:"2 Example St",addressAliases:[]},
+        pin:{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"},label:"",source:"GIS",notes:""};
+    f.remote([remoteNew]);
+    // A normal address projection is permitted to invalidate protected
+    // timing. A fenced recovery pull may not use that allowance.
+    f.remote([remoteEdit(f.record(),sid,"pin",{latitude:35.2,longitude:-99.2,placeId:"",pinStatus:"manual"})]);
+    f.local.canProject=projection=>
+        !projection.changedLocalIds.includes(a.id)||
+        (projection.verifiedPinOnlyIds??[]).includes(a.id);
+    const blocked=await pull();
+    assert.equal(blocked.code,"SYNC_ROUTE_REVIEW");
+    assert.equal(blocked.paused,true);
+    assert.deepEqual(f.local.readStops(),original);
+    assert.equal(baseline().journal,null);
+    assert.equal(f.calls.length,0);
+
+    // Once the protected input is independently safe, ordinary verified
+    // address projection supplies the missing route identity.
+    f.local.canProject=()=>true;
+    f.failCommit(true);
+    const interrupted=await pull();
+    assert.equal(interrupted.paused,true);
+    assert.ok(baseline().journal);
+    f.failCommit(false);
+    const recovered=await pull();
+    assert.equal(recovered.paused,false);
+    assert.equal(baseline().journal,null);
+    assert.equal(f.local.readStops().length,2);
+    const created=f.local.readStops().find(v=>v.address==="2 Example St");
+    assert.equal(created.pinStatus,"manual");
+    assert.equal(created.latitude,35.1);
+    assert.equal(f.calls.length,0);
+
+    // The new mode is receiving only, even when the device has a queue.
+    f.online(false);
+    const current=f.local.readStops().find(v=>v.id===a.id);
+    await c.saveStop(stop(a.id,a.address,{...current,notes:"pending note"}),current);
+    const pending=await c.inspect();
+    f.online(true);
+    assert.equal((await pull()).pending,1);
+    assert.deepEqual(await c.inspect(),pending);
+    assert.equal(f.calls.length,0);
+});
+
+test("incoming route recovery never projects a canonical retirement or private Home change",async()=>{
+    for(const mode of ["retirement","home"]){
+        const f=fixture(),a=stop("local-a","1 Example St"),sid=f.seed(a),c=f.controller();
+        await c.initialize(f.snapshot(),{[a.id]:sid});
+        if(mode==="retirement")f.remote([{kind:"delete",id:sid,generation:1,baseRecordRevision:f.record().revision}]);
+        else f.remote([{kind:"private",field:"home",baseFieldRevision:f.record().ownerPrivate.home.revision,
+            value:{identity:{address:"New Home",addressAliases:[]},
+                pin:{latitude:35,longitude:-99,pinStatus:"manual",placeId:""}}}]);
+        const result=await c.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
+        assert.equal(result.paused,true,mode);
+        assert.deepEqual(f.local.readStops(),[a]);
+        assert.equal(f.local.readHome(),null);
+        assert.equal([...f.rows].find(([key])=>key.startsWith("address-baseline:"))[1].journal,null);
+        assert.equal(f.calls.length,0);
+    }
+});
