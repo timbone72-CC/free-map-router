@@ -2851,7 +2851,7 @@ function deletionWriterVariant(originate){
 }
 async function stage1AddressCorrectionFixture(mode){
     const deleting=mode.startsWith("delete"),replacing=mode==="mixed-replacement"||mode.startsWith("dec19-");
-    const composed=mode!=="prior-work", scheduled=mode!=="unscheduled", multiDay=mode==="multi-day"||mode==="delete-multi-day";
+    const composed=mode!=="prior-work", scheduled=mode!=="unscheduled"&&mode!=="dec19-receiver", multiDay=mode==="multi-day"||mode==="delete-multi-day";
     const contract=require("../contract.js");
     const {webcrypto}=require("node:crypto");
     const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
@@ -3091,6 +3091,59 @@ async function stage1AddressCorrectionFixture(mode){
             changes:[{kind:"edit",id,generation:base.stops[id].generation,fields:{
                 pin:{baseFieldRevision:oldPin.revision,value:{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}}
             }}]};
+        if(mode==="dec19-receiver"){
+            await a.run(async()=>{
+                routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),ab,a.ids),a.ids,{ownerAction:"map-complete"});
+                const published=await a.mounted.events.notify({kind:"route",action:"map-complete"});
+                assert.equal(published.status,"synced",JSON.stringify(published));
+            });
+            await b.run(async()=>{
+                b.failHistory();
+                const interrupted=await b.mounted.refresh();
+                assert.equal(interrupted.status,"paused",JSON.stringify(interrupted));
+                assert.equal((await b.runtime.localReviewStatus()).recovery,true);
+                assert.equal(b.mounted.writerGate.canWrite(),false);
+                assert.deepEqual(await b.addressController.inspect(),[]);
+            });
+            await a.run(async()=>{
+                const before=a.readStops();
+                const newAddress=contract.normalizeStop({id:"new-receiver-address",address:"900 Receiver Example St",source:"GIS",latitude:35.11,longitude:-99.12,pinStatus:"manual"});
+                await a.addressController.saveStops([...before,newAddress],before);
+                const settled=await a.addressController.resume({settleOnly:true});
+                assert.equal(settled.paused,false,JSON.stringify(settled));
+                routes.writeVerifiedPendingWorkbookRoute(a.storage,[newAddress.id],"2026-12-19T12:00:00Z",
+                    a.ids,{[newAddress.id]:["WO-RECEIVER"]},{},"2026-12-19",{ownerAction:"workbook-pending"});
+                const published=await a.mounted.events.notify({kind:"route",action:"workbook-pending"});
+                assert.equal(published.status,"synced",JSON.stringify(published));
+            });
+            await b.run(async()=>{
+                const localBefore=b.readStops(),gigsBefore=b.readGigs(),plansBefore=b.readPlans();
+                assert.equal(localBefore.length,2);
+                assert.equal(Object.keys((await f.addressStorage.read(f.addressAuth)).record.stops).length,3);
+                const blocked=await b.mounted.refresh();
+                assert.deepEqual(blocked,{status:"paused",code:"ROUTE_DEVICE_GENERATION"});
+                await assert.rejects(b.runtime.inspectSuperseded(),{code:"ROUTE_DEVICE_GENERATION"});
+                assert.deepEqual(await b.addressController.inspect(),[]);
+                assert.equal((await b.runtime.localReviewStatus()).recovery,true);
+                assert.equal(b.mounted.writerGate.canWrite(),false);
+                assert.deepEqual(b.readStops(),localBefore);
+                const pulled=await b.addressController.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
+                assert.equal(pulled.paused,false,JSON.stringify(pulled));
+                assert.equal(b.readStops().length,3);
+                const recovered=await b.mounted.refresh();
+                assert.equal(recovered.status,"synced",JSON.stringify(recovered));
+                assert.equal(b.mounted.writerGate.canWrite(),true);
+                assert.deepEqual(b.readGigs(),gigsBefore);
+                assert.deepEqual(b.readPlans(),plansBefore);
+                assert.deepEqual(await b.addressController.inspect(),[]);
+                assert.equal((await b.runtime.localReviewStatus()).recovery,undefined);
+                const imported=b.readStops().find(s=>s.address==="900 Receiver Example St");
+                assert.equal(imported.pinStatus,"manual");
+                assert.ok(b.read().pending.routeIds.includes(imported.id));
+                assert.deepEqual(b.read().pending.orderIdsByStopId[imported.id],["WO-RECEIVER"]);
+            });
+            return;
+        }
         if(mode.startsWith("dec19-")){
             await a.run(async()=>{
                 const gate=a.mounted.writerGate;
@@ -4275,3 +4328,6 @@ test("December 19 recovery: settle stranded workbook batch and start existing pr
 test("December 19 comparison: settle addresses before publishing workbook pending",()=>stage1AddressCorrectionFixture("dec19-address-first"));
 
 test("December 19 unified clear: retire full plan and both routed and independent checked gigs",()=>stage1AddressCorrectionFixture("dec19-unified-clear"));
+
+
+test("December 19 receiving-side interrupted recovery with missing address",()=>stage1AddressCorrectionFixture("dec19-receiver"));

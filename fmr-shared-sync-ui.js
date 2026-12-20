@@ -520,7 +520,23 @@
                                     if(rememberCooldown())return cooldownState();
                                     if(receipt.paused)return state;
                                 }
-                                await activeRoute.refresh();
+                                const route=await activeRoute.refresh();
+                                // An incoming journal can fence the address pull
+                                // that would establish its missing route identities.
+                                // Repair only this exact receiving-side dependency;
+                                // never drain queued operations or cross a local
+                                // writer boundary. Retry the recorded route once.
+                                if(route?.status==="paused"&&route.code==="ROUTE_DEVICE_GENERATION"&&
+                                    !rememberCooldown()&&connection.isConnected()&&
+                                    activeRoute.writerGate.readBoundary?.()===null&&
+                                    (await activeRoute.runtime?.localReviewStatus?.())?.recovery===true&&
+                                    activeRoute.writerGate.readBoundary?.()===null&&
+                                    activeRoute.writerGate.canWrite()===false){
+                                    state=await controller.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
+                                    if(rememberCooldown())return cooldownState();
+                                    if(state.paused||state.pending||!connection.isConnected())return state;
+                                    await activeRoute.refresh();
+                                }
                             }
                             if(rememberCooldown())return cooldownState();
                             if(activeRoute.writerGate.canWrite()===false)

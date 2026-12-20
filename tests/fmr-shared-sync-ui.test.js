@@ -428,3 +428,70 @@ test("PR354 timing boundary settles recorded address work before route capture",
         assert.equal(gateClosed,false);
     }
 });
+
+
+test("incoming generation recovery pulls verified addresses before retrying the recorded route",async()=>{
+    for(const periodic of [false,true]){
+        const f=fixture({initial:true}),order=[];
+        let gateClosed=true,prerequisites=false;
+        f.controller.resume=async options=>{
+            if(gateClosed){
+                assert.deepEqual(options,{incomingOnly:true,recoveryPrerequisitesOnly:true});
+                order.push("address prerequisites");prerequisites=true;
+                return {pending:0,paused:false,projected:true};
+            }
+            assert.equal(options.recoveryPrerequisitesOnly,undefined);
+            assert.equal(options.incomingOnly,periodic);
+            order.push("normal");return {pending:0,paused:false};
+        };
+        f.controller.reconcileConfirmedAddressReceipt=async()=>assert.fail("No outgoing receipt exists");
+        f.root.FMRStartup={prepareActiveRoute:async()=>({
+            runtime:{localReviewStatus:async()=>({recovery:gateClosed})},
+            writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>null},
+            refresh:async()=>{
+                order.push("route");
+                if(!prerequisites)return {status:"paused",code:"ROUTE_DEVICE_GENERATION"};
+                gateClosed=false;return {status:"synced"};
+            },dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        const result=periodic?await f.root.periodic():await f.root.boundController.resume();
+        assert.equal(result.paused,false);
+        assert.deepEqual(order,["route","address prerequisites","route","normal","route"]);
+        assert.equal(gateClosed,false);
+    }
+});
+
+test("incoming recovery stays fenced for unrelated failures, a local boundary or a pending address queue",async()=>{
+    for(const mode of ["unrelated","boundary","pending","unresolved"]){
+        const f=fixture({initial:true}),order=[];
+        const boundary=mode==="boundary"?{kind:"route-slot"}:null;
+        f.controller.reconcileConfirmedAddressReceipt=async()=>{
+            assert.equal(mode,"boundary");order.push("receipt");return {pending:0,paused:false};
+        };
+        f.controller.resume=async options=>{
+            assert.ok(["pending","unresolved"].includes(mode));
+            assert.deepEqual(options,{incomingOnly:true,recoveryPrerequisitesOnly:true});
+            order.push("address prerequisites");
+            return {pending:mode==="pending"?1:0,paused:false};
+        };
+        f.root.FMRStartup={prepareActiveRoute:async()=>({
+            runtime:{localReviewStatus:async()=>({recovery:true})},
+            writerGate:{canWrite:()=>false,readBoundary:()=>boundary},
+            refresh:async()=>{
+                order.push("route");
+                return {status:"paused",code:mode==="unrelated"?"LOCAL_WORK_TARGET_CHANGED":"ROUTE_DEVICE_GENERATION"};
+            },dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        const result=await f.root.boundController.resume();
+        if(mode==="pending"){
+            assert.equal(result.pending,1);
+            assert.deepEqual(order,["route","address prerequisites"]);
+        }else{
+            assert.equal(result.code,"LOCAL_WORK_PENDING");
+            assert.deepEqual(order,mode==="boundary"?["receipt","route"]:
+                mode==="unresolved"?["route","address prerequisites","route"]:["route"]);
+        }
+    }
+});
