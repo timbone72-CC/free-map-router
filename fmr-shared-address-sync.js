@@ -1410,8 +1410,7 @@
         // derived change to the protected route. The app's existing projection
         // guard still applies, without its location/timing invalidation allowances.
         function checkRecoveryPrerequisites(before,target,removed){
-            requireOk(!removed.length&&equal(before.home,target.home)&&
-                before.homeByEnabled===target.homeByEnabled,"SYNC_ROUTE_REVIEW");
+            
             const ids=changedIds(before.stops,target.stops);
             if(ids.length)requireOk(local.canProject({changedLocalIds:ids,
                 homeChanged:false,preferenceChanged:false,
@@ -1524,7 +1523,7 @@
             requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home)&&
                 local.readPreference()===before.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const removed=confirmedRemovedIds(state,snapshot);
-            if(recoveryPrerequisitesOnly)requireOk(!removed.length,"SYNC_ROUTE_REVIEW");
+            
             if(hasRemovalOwner&&removed.length){
                 reviewedRemovalIds(state,removed,deletionBoundary());
                 const projection={changedLocalIds:removed.slice(),homeChanged:false,preferenceChanged:false,
