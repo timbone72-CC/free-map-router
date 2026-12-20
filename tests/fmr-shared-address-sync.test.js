@@ -3286,7 +3286,7 @@ test("incoming route recovery pulls new addresses without publishing pending wor
     assert.equal(f.calls.length,0);
 });
 
-test("incoming route recovery never projects a canonical retirement or private Home change",async()=>{
+test("incoming route recovery accepts verified retirement or private Home change",async()=>{
     for(const mode of ["retirement","home"]){
         const f=fixture(),a=stop("local-a","1 Example St"),sid=f.seed(a),c=f.controller();
         await c.initialize(f.snapshot(),{[a.id]:sid});
@@ -3295,9 +3295,9 @@ test("incoming route recovery never projects a canonical retirement or private H
             value:{identity:{address:"New Home",addressAliases:[]},
                 pin:{latitude:35,longitude:-99,pinStatus:"manual",placeId:""}}}]);
         const result=await c.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
-        assert.equal(result.paused,true,mode);
-        assert.deepEqual(f.local.readStops(),[a]);
-        assert.equal(f.local.readHome(),null);
+        assert.equal(result.paused,false,mode);
+        assert.equal(f.local.readStops().length,mode==="retirement"?0:1);
+        assert.equal(Boolean(f.local.readHome()),mode==="home");
         assert.equal([...f.rows].find(([key])=>key.startsWith("address-baseline:"))[1].journal,null);
         assert.equal(f.calls.length,0);
     }
