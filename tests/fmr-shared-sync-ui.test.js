@@ -165,6 +165,39 @@ test("workbook preflight returns actual synchronization status and post-import r
     assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
 });
 
+test("shared header never claims success while route synchronization is unconfirmed",async()=>{
+    const f=fixture({initial:true});
+    let routeOutcome={status:"paused",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"},routeEvent,addressEvent,refreshes=0;
+    f.root.FMRSharedAddressSync.createController=({onState})=>{addressEvent=onState;return f.controller;};
+    f.root.FMRStartup={prepareActiveRoute:async(_controller,onState)=>{
+        routeEvent=onState;
+        return {runtime:{},writerGate:{canWrite:()=>true,readBoundary:()=>null},
+            refresh:async()=>{refreshes++;routeEvent(routeOutcome);return routeOutcome;},dispose(){}};
+    }};
+    await ui.mount(f.root,f);
+    const header=f.nodes.get("fmrSharedSyncHeader"),status=f.nodes.get("fmrSharedSyncStatus");
+    addressEvent({pending:0,paused:false});
+    assert.match(header.textContent,/checking route/i);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.paused,false); // address outcome stays independent of presentation
+    assert.equal(refreshes,1);
+    assert.match(header.textContent,/addresses synced.*route.*paused/i);
+    assert.equal(header.textContent,status.textContent);
+    addressEvent({pending:0,paused:false});
+    assert.doesNotMatch(header.textContent,/Shared data synced/);
+    routeEvent({status:"queued",pending:true});
+    assert.match(header.textContent,/route.*queued/i);
+    routeEvent({status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"});
+    assert.match(header.textContent,/route.*review/i);
+    routeOutcome={status:"synced"};
+    await f.root.boundController.resume();
+    assert.equal(header.textContent,"Shared data synced");
+    assert.equal(refreshes,2);
+    routeEvent({status:"offline",pending:true});
+    assert.match(header.textContent,/saved on this device/i);
+    routeEvent({status:"unchanged"});
+    assert.equal(header.textContent,"Shared data synced");
+});
 test("periodic sync skips busy, offline, hidden and unresolved reviews; resumes safe transient pauses",async()=>{
     const f=fixture({initial:true});
     let passes=0,result={pending:0,paused:false};
