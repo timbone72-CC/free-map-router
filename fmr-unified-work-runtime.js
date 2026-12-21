@@ -661,6 +661,18 @@
             return b.event.references.every(ref=>payload.generations[ref.serverId]!==ref.generation&&
                 !(payload.independentGigs??[]).some(row=>row.gig.stopId===ref.serverId&&row.generation===ref.generation));
         }
+        // An unscheduled received timing invalidation needs no extra
+        // writer record when the exact acknowledged local work can be
+        // reconstructed from its existing portable payload.
+        async function verifiedDerivedTiming(s,m,current){
+            try{
+                if(s.payload.timing?.length)return false;
+                const {timing:_timing,...plain}=s.payload;
+                const prior=device.toLocalState(plain,m).history;
+                return routes.onlyDerivedTimingChanged(prior,current.history)&&
+                    await digest({...current,history:prior})===s.localDigest;
+            }catch{return false;}
+        }
         function receiveNewer(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m,observed)=>{
@@ -714,6 +726,16 @@
                     return {status:"synced",projected:true};
                 }
                 const changed=await digest(current)!==s.localDigest;
+                if(!b&&changed&&await verifiedDerivedTiming(s,m,current)){
+                    if(r.base.revision===s.base.revision){
+                        check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+                        await acknowledge(r,m,await digest(current));
+                        return {status:"synced"};
+                    }
+                    const review=await automaticReview(p,s,r,m,current);
+                    await p.apply(review);
+                    return {status:"synced",projected:true};
+                }
                 // Recovery may have committed the new acknowledged plan
                 // before clearing the old same-plan route-slot record.
                 if(b?.kind==="route-slot"&&!changed&&r.base.revision===s.base.revision&&
@@ -1218,7 +1240,9 @@
                         writerGate.clearBoundary(b);
                         return {pending:!!root.pending};
                     }
-                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged;
+                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged||
+                        !root.pending&&!b.localOnlyBefore&&
+                        await verifiedDerivedTiming(root,m,boundaryBefore(b));
                     const verifiedStart=ownerAction==="workbook-start"&&
                         (b.localOnlyBefore||!beforeMatches)&&
                         await acknowledgedWorkbookStart(root,b,m,current,acknowledged);
