@@ -354,9 +354,23 @@
         const panel=doc.getElementById("fmrSharedSyncPanel"),header=doc.getElementById("fmrSharedSyncHeader");
         if(!controls||!status||!sync||!reviewButton||!details||!panel||!header)throw Error("Shared sync controls unavailable.");
         let state={status:"pending",count:0},running=null,runningPeriodic=false,followup=null,disposed=false;
+        let routeOutcome=null;
         const resolve=doc.getElementById("fmrSharedSyncResolve");
         const routePaused=()=>Boolean((state.paused||state.status==="paused")&&state.code==="SYNC_ROUTE_REVIEW");
-        const display=()=>{const message=describe(state,connection.isConnected());
+        const display=()=>{
+            let message=describe(state,connection.isConnected());
+            // Address status still owns retry decisions; route outcomes only
+            // qualify what the operator sees.
+            if(routeOutcome&&!["synced","unchanged"].includes(routeOutcome.status)){
+                const routeMessage={
+                    queued:"Route or gig saves queued.",
+                    offline:"Route or gig changes saved on this device.",
+                    review:"Route or gig sync needs review. Saved work kept.",
+                    paused:"Route or gig sync paused. Saved work kept."
+                }[routeOutcome.status]??"Checking route and gig sync…";
+                if(message==="Shared data synced")message="Addresses synced";
+                message+=" — "+routeMessage;
+            }
             if(status.textContent!==message)status.textContent=message;
             if(header.textContent!==message)header.textContent=message;
             if(resolve&&resolve.hidden===routePaused())resolve.hidden=!routePaused();};
@@ -364,12 +378,19 @@
         const initial=await controller.onboarding();
         async function start(){
             let recoveryControls=null;
+            const showRouteOutcome=event=>{
+                if(event){routeOutcome=event;display();}
+            };
             const activeRoute=await root.FMRStartup
-                ?.prepareActiveRoute?.(controller,event=>
-                    recoveryControls?.stateMessage(event));
+                ?.prepareActiveRoute?.(controller,event=>{
+                    showRouteOutcome(event);
+                    recoveryControls?.stateMessage(event);
+                });
 
-            if(activeRoute)
+            if(activeRoute){
+                routeOutcome??={status:"pending"};
                 recoveryControls=mountRouteRecovery(root,panel,activeRoute.runtime,activeRoute.recoverInterrupted);
+            }
 
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
@@ -568,6 +589,7 @@
                         }
                         if(activeRoute&&connection.isConnected()){
                             const routeResult=await activeRoute.refresh();
+                            showRouteOutcome(routeResult);
                             rememberCooldown();
                             if(routeResult?.projected)
                                 root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
