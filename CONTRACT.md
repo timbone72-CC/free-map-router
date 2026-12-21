@@ -520,8 +520,11 @@ separate authorization and verification.
 3. The required process must match the risk: low-risk work stays light, normal
    features receive focused protection, and high-risk data or deployment work
    receives stronger review and rollback controls.
-4. Protected behavior may not be removed, weakened, bypassed, or silently
-   replaced without approval.
+4. Preserve approved functionality, data integrity, security, and required
+   verification. Internal implementation mechanisms are not inherently protected
+   functionality. Within authorized scope, simplify or remove unnecessary
+   restrictions while preserving required outcomes. Additional safeguards must
+   address a demonstrated defect or an established requirement.
 5. Only files and behavior required for the approved change may be modified.
 6. Experimental behavior may not be written directly to `main`.
 7. The user's approval of a documented Level 1 or Level 2 scope counts once; do
