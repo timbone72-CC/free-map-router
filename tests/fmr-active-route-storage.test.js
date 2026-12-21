@@ -2851,7 +2851,7 @@ function deletionWriterVariant(originate){
 }
 async function stage1AddressCorrectionFixture(mode){
     const deleting=mode.startsWith("delete"),replacing=mode==="mixed-replacement"||mode.startsWith("dec19-");
-    const composed=mode!=="prior-work", scheduled=mode!=="unscheduled", multiDay=mode==="multi-day"||mode==="delete-multi-day";
+    const composed=mode!=="prior-work", scheduled=!mode.endsWith("unscheduled")&&mode!=="dec19-receiver", multiDay=mode==="multi-day"||mode==="delete-multi-day";
     const contract=require("../contract.js");
     const {webcrypto}=require("node:crypto");
     const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
@@ -2904,12 +2904,13 @@ async function stage1AddressCorrectionFixture(mode){
         const mapping={workspaceEpoch:f.addresses.epoch,references:[
             {localId:localIds[0],serverId:f.stopId,generation:1},
             {localId:localIds[1],serverId:second,generation:1}]};
-        let evidence=null,online=true,loseDelete=false,failHistory=false,failClear=false,restartAddress=null;
+        let evidence=null,online=true,loseDelete=false,failHistory=false,failClear=false,failAddressBaseline=false,restartAddress=null;
         const deleteAttempts=[];
         let stops=localIds.map((id,i)=>contract.normalizeStop({id,address:(i+1)+" Example St",
             source:"GIS",latitude:35.2+i/10,longitude:-99.2-i/10,pinStatus:"manual",placeId:""}));
-        const timingContextForDay=(day,work)=>({dayContext:day.dayContext,home,stops,
-            homeByEnabled:true,avoidTolls:true,planning:work.planning,isVerifiedInteriorWorkbookItem:()=>false});
+        let localHome=contract.normalizeHome(home),preference=true;
+        const timingContextForDay=(day,work)=>({dayContext:day.dayContext,home:localHome,stops,
+            homeByEnabled:preference,avoidTolls:true,planning:work.planning,isVerifiedInteriorWorkbookItem:()=>false});
         const records=new Map(),values=new Map();
         const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>{
             if(failHistory&&k===routes.STORAGE_KEY){failHistory=false;throw Error("fixture history interruption");}
@@ -2923,7 +2924,12 @@ async function stage1AddressCorrectionFixture(mode){
         const read=()=>routes.readRouteHistory(storage);
         const readGigs=()=>gigs.readGigs(storage),readPlans=()=>planning.readPlanningRecords(storage);
         const store={read:async k=>structuredClone(records.get(k)??null),
-            replace:async(k,v)=>records.set(k,structuredClone(v)),
+            replace:async(k,v)=>{
+                if(failAddressBaseline&&k.startsWith("address-baseline:")&&v?.journal===null){
+                    failAddressBaseline=false;throw Error("fixture address baseline interruption");
+                }
+                records.set(k,structuredClone(v));
+            },
             replacePair:async(k1,v1,k2,v2)=>{records.set(k1,structuredClone(v1));records.set(k2,structuredClone(v2));}};
         const ctx={actor:{environment:"candidate",...scope},credential:{deviceId:ownScope.deviceId,secret:"fixture"},
             sessionExpiresAt:Date.now()+100000,revalidateSession:async()=>online};
@@ -2949,7 +2955,6 @@ async function stage1AddressCorrectionFixture(mode){
                 applySyncPlanning:(before,after)=>{assert.deepEqual(before,readPlans());planning.writePlanningRecords(storage,after);}}};
         let addressController={withVerifiedRouteMapping:async(o,fn)=>{assert.ok(!o.online||online);return fn(mapping,evidence);}};
         if(composed){
-            let localHome=contract.normalizeHome(home),preference=true;
             const snapshot=async()=>{
                 const {record}=await f.addressStorage.read(f.addressAuth);
                 return {record,proofs:proof.issue(record,ownScope.deviceId)};
@@ -2973,15 +2978,27 @@ async function stage1AddressCorrectionFixture(mode){
                     stops=structuredClone(next);
                     if(replacing)for(const row of stops)ids.add(row.id);
                     return true;
-                },writeHome(next){localHome=next;return true;},writePreference(next){preference=next;return true;},
+                },writeHome(next){
+                    if(["address","latitude","longitude","pinStatus","placeId"].some(k=>localHome?.[k]!==next?.[k]))
+                        routes.invalidateSharedTiming(storage,{homeChanged:true});
+                    localHome=next;return true;
+                },writePreference(next){
+                    if(preference!==next)routes.invalidateSharedTiming(storage,{preferenceChanged:true});
+                    preference=next;return true;
+                },
                 canProject:()=>true,canRemove:()=>true,
                 addressDeletionGate:()=>mounted.writerGate
             };
-            if(deleting)Object.assign(local,{
+            if(deleting||mode.startsWith("dec19-receiver-retirement"))Object.assign(local,{
                 canRemove:row=>!readGigs().some(g=>g.stopId===row.id)&&
                     !read().activePlan?.workItems.some(w=>w.stopId===row.id),
                 addressDeletionGate:()=>mounted.writerGate,
                 applyConfirmedRemovals:(rows,b)=>{
+                    // As in the app, retiring unused addresses has no local work to write.
+                    if(!b&&mode.startsWith("dec19-receiver-retirement")){
+                        assert.ok(rows.every(row=>local.canRemove(row)));
+                        return true;
+                    }
                     assert.deepEqual(rows.map(r=>r.id).sort(),b.event.references.map(r=>r.localId).sort());
                     mounted.writerGate.finishAddressDeletion(b,{
                         gigs:()=>gigs.writeGigs(storage,JSON.parse(b.after.gigs??"[]"),ids),
@@ -3016,8 +3033,9 @@ async function stage1AddressCorrectionFixture(mode){
         return {get mounted(){return mounted;},get runtime(){return mounted.runtime;},
             restartForRollback,run,write,read,readGigs,readPlans,storage,localIds,ids,call,timingContextForDay,
             correctPin:()=>{stops[0]={...stops[0],latitude:35.1,longitude:-99.1};},
-            get addressController(){return addressController;},readStops:()=>structuredClone(stops),
+            get addressController(){return addressController;},readHome:()=>structuredClone(localHome),readPreference:()=>preference,readStops:()=>structuredClone(stops),
             restartAddress,deleteAttempts,loseDelete:v=>{loseDelete=v;},failHistory:()=>{failHistory=true;},failClear:()=>{failClear=true;},
+            failAddressBaseline:()=>{failAddressBaseline=true;},
             online:v=>{online=v;}};
     }
     const a=await device("laptop"),b=await device("phone"),c=replacing?await device("second-phone"):null;
@@ -3091,6 +3109,221 @@ async function stage1AddressCorrectionFixture(mode){
             changes:[{kind:"edit",id,generation:base.stops[id].generation,fields:{
                 pin:{baseFieldRevision:oldPin.revision,value:{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}}
             }}]};
+        if(mode.startsWith("private-")){
+            const homeChange=mode.startsWith("private-home");
+            const privateChange=homeChange?{kind:"private",field:"home",
+                baseFieldRevision:base.ownerPrivate.home.revision,value:{
+                    identity:{address:"Updated Fixture Home",addressAliases:[]},pin:{latitude:35.01,longitude:-99,
+                        pinStatus:"manual",placeId:""}}}:{kind:"private",field:"homeByEnabled",
+                baseFieldRevision:base.ownerPrivate.preferences.homeByEnabled?.revision??0,value:false};
+            await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:base.epoch,
+                baseRevision:base.revision,operationId:randomUUID(),changes:[privateChange]});
+            await b.run(async()=>{
+                const before=b.read();
+                const result=await b.addressController.resume({incomingOnly:true});
+                assert.equal(result.paused,false,JSON.stringify(result));
+                assert.equal(b.read().google.schedule,null);
+                assert.deepEqual(b.read().google.routeIds,before.google.routeIds);
+                assert.deepEqual(b.read().activePlan.workItems,before.activePlan.workItems);
+                if(!homeChange)assert.deepEqual(b.read().basic,before.basic);
+                if(scheduled||homeChange){
+                    const revision=(await b.call("activeRouteRead")).record.revision;
+                    const refreshed=await b.mounted.refresh();
+                    assert.ok(["synced","unchanged"].includes(refreshed.status),JSON.stringify(refreshed));
+                    assert.equal(b.mounted.writerGate.readBoundary(),null);
+                    if(!scheduled)assert.equal((await b.call("activeRouteRead")).record.revision,revision);
+                }
+                routes.writeRouteHistory(b.storage,routes.completeActivePlanStop(b.read(),b.localIds[0],b.ids),b.ids,{ownerAction:"map-complete"});
+                const published=await b.mounted.events.notify({kind:"route",action:"map-complete"});
+                assert.equal(published.status,"synced",JSON.stringify(published));
+                assert.deepEqual(b.read().google.routeIds,[b.localIds[1]]);
+                assert.deepEqual(await b.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+            });
+            await a.run(async()=>{
+                const revision=(await a.call("activeRouteRead")).record.revision;
+                assert.equal((await a.addressController.resume({incomingOnly:true})).paused,false);
+                const refreshed=await a.mounted.refresh();
+                assert.equal(refreshed.status,"synced",JSON.stringify(refreshed));
+                assert.deepEqual(a.read().google.routeIds,[ab]);
+                assert.deepEqual(await a.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+                assert.equal((await a.call("activeRouteRead")).record.revision,revision,
+                    "A received completion must not echo the prior route");
+            });
+            return;
+        }
+        if(mode.startsWith("dec19-receiver")){
+            const retiring=mode.startsWith("dec19-receiver-retirement");
+            const changedHome=mode==="dec19-receiver-home"||mode==="dec19-receiver-retirement-home";
+            const deferredPin=mode.startsWith("dec19-receiver-pin");
+            const staleTiming=mode==="dec19-receiver-pin-timing";
+            const restartPin=mode==="dec19-receiver-pin-restart";
+            let retiredId=null;
+            if(retiring){
+                await a.run(async()=>{
+                    const before=a.readStops();
+                    const unused=contract.normalizeStop({id:"unused-receiver-address",address:"800 Unused Receiver St",source:"GIS"});
+                    await a.addressController.saveStops([...before,unused],before);
+                    const settled=await a.addressController.resume({settleOnly:true});
+                    assert.equal(settled.paused,false,JSON.stringify(settled));
+                });
+                await b.run(async()=>{
+                    const received=await b.addressController.resume({incomingOnly:true});
+                    assert.equal(received.paused,false,JSON.stringify(received));
+                    assert.equal(b.readStops().length,3);
+                });
+                const record=(await f.addressStorage.read(f.addressAuth)).record;
+                retiredId=Object.values(record.stops).find(row=>row.identity.value.address==="800 Unused Receiver St").id;
+            }
+            await a.run(async()=>{
+                if(staleTiming){
+                    routes.writeVerifiedPendingWorkbookRoute(a.storage,[aa],"2026-12-19T11:00:00Z",
+                        a.ids,{[aa]:["WO-INTERMEDIATE"]},{}, "2026-12-19",{ownerAction:"workbook-pending"});
+                    assert.equal((await a.mounted.events.notify({kind:"route",action:"workbook-pending"})).status,"synced");
+                    assert.ok(a.read().google.schedule);
+                }else{
+                    routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),ab,a.ids),a.ids,{ownerAction:"map-complete"});
+                    const published=await a.mounted.events.notify({kind:"route",action:"map-complete"});
+                    assert.equal(published.status,"synced",JSON.stringify(published));
+                }
+            });
+            await b.run(async()=>{
+                b.failHistory();
+                const interrupted=await b.mounted.refresh();
+                assert.equal(interrupted.status,"paused",JSON.stringify(interrupted));
+                assert.equal((await b.runtime.localReviewStatus()).recovery,true);
+                assert.equal(b.mounted.writerGate.canWrite(),false);
+                assert.deepEqual(await b.addressController.inspect(),[]);
+            });
+            await a.run(async()=>{
+                if(deferredPin&&!staleTiming){
+                    const prior=a.readStops()[0],corrected=contract.normalizeStop({...prior,latitude:35.12,longitude:-99.12});
+                    await a.addressController.saveStop(corrected,prior);
+                    const receipt=await a.addressController.resume({settleOnly:true});
+                    assert.equal(receipt.paused,false,JSON.stringify(receipt));
+                    const timing=await a.mounted.refresh();
+                    assert.ok(["synced","unchanged"].includes(timing.status),JSON.stringify(timing));
+                }
+                const before=a.readStops();
+                const newAddress=contract.normalizeStop({id:"new-receiver-address",address:"900 Receiver Example St",source:"GIS",latitude:35.11,longitude:-99.12,pinStatus:"manual"});
+                await a.addressController.saveStops([...before,newAddress],before);
+                const settled=await a.addressController.resume({settleOnly:true});
+                assert.equal(settled.paused,false,JSON.stringify(settled));
+                routes.writeVerifiedPendingWorkbookRoute(a.storage,[newAddress.id],"2026-12-19T12:00:00Z",
+                    a.ids,{[newAddress.id]:["WO-RECEIVER"]},{},"2026-12-19",{ownerAction:"workbook-pending"});
+                const published=await a.mounted.events.notify({kind:"route",action:"workbook-pending"});
+                assert.equal(published.status,"synced",JSON.stringify(published));
+            });
+            if(staleTiming){
+                // The address receipt is authoritative even if its sender's
+                // separate route timing invalidation has not yet published.
+                const record=(await f.addressStorage.read(f.addressAuth)).record;
+                await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:record.epoch,
+                    baseRevision:record.revision,operationId:randomUUID(),changes:[{kind:"edit",
+                        id:f.stopId,generation:record.stops[f.stopId].generation,fields:{pin:{
+                            baseFieldRevision:record.stops[f.stopId].pin.revision,
+                            value:{latitude:35.12,longitude:-99.12,pinStatus:"manual",placeId:""}}}}]});
+                assert.ok((await a.call("activeRouteRead")).record.payload.timing.length);
+            }
+            if(retiring){
+                const record=(await f.addressStorage.read(f.addressAuth)).record;
+                await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:record.epoch,
+                    baseRevision:record.revision,operationId:randomUUID(),changes:[{kind:"delete",
+                        id:retiredId,generation:record.stops[retiredId].generation,baseRecordRevision:record.stops[retiredId].identity.revision}]});
+            }
+            if(changedHome||mode==="dec19-receiver-preference"){
+                const current=(await f.addressStorage.read(f.addressAuth)).record;
+                const change=changedHome?{kind:"private",field:"home",
+                    baseFieldRevision:current.ownerPrivate.home.revision,value:{
+                        identity:{address:"Updated Receiver Home",addressAliases:[]},pin:{latitude:35.01,longitude:-99,
+                            pinStatus:"manual",placeId:""}}}:{kind:"private",field:"homeByEnabled",
+                    baseFieldRevision:current.ownerPrivate.preferences.homeByEnabled?.revision??0,value:false};
+                await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:current.epoch,
+                    baseRevision:current.revision,operationId:randomUUID(),changes:[change]});
+            }
+            await b.run(async()=>{
+                const localBefore=b.readStops(),gigsBefore=b.readGigs(),plansBefore=b.readPlans();
+                const historyBefore=b.read(),homeBefore=b.readHome(),preferenceBefore=b.readPreference();
+                assert.equal(localBefore.length,retiring?3:2);
+                assert.equal(Object.keys((await f.addressStorage.read(f.addressAuth)).record.stops).length,3);
+                const blocked=await b.mounted.refresh();
+                assert.deepEqual(blocked,{status:"paused",code:"ROUTE_DEVICE_GENERATION"});
+                await assert.rejects(b.runtime.inspectSuperseded(),{code:"ROUTE_DEVICE_GENERATION"});
+                assert.deepEqual(await b.addressController.inspect(),[]);
+                assert.equal((await b.runtime.localReviewStatus()).recovery,true);
+                assert.equal(b.mounted.writerGate.canWrite(),false);
+                assert.deepEqual(b.readStops(),localBefore);
+                const options={incomingOnly:true,recoveryPrerequisitesOnly:true};
+                if(restartPin){
+                    b.failAddressBaseline();
+                    const interrupted=await b.addressController.resume(options);
+                    assert.equal(interrupted.paused,true);
+                    assert.equal(b.readStops().length,3);
+                    assert.deepEqual(b.read(),historyBefore);
+                    assert.deepEqual(b.readStops().find(s=>s.id===b.localIds[0]),localBefore[0]);
+                    assert.equal(b.mounted.writerGate.canWrite(),false);
+                }
+                const pulled=await (restartPin?b.restartAddress():b.addressController).resume(options);
+                assert.equal(pulled.paused,false,JSON.stringify(pulled));
+                assert.equal(b.readStops().length,3);
+                if(retiring)assert.ok(!b.readStops().some(row=>row.address==="800 Unused Receiver St"));
+                assert.deepEqual(b.read(),historyBefore);
+                if(deferredPin){
+                    assert.deepEqual(b.readStops().find(s=>s.id===b.localIds[0]),localBefore[0]);
+                    const ordinary=await b.addressController.withVerifiedRouteMapping({online:true,allowUnrelated:true},m=>m);
+                    assert.ok(!ordinary.references.some(r=>r.localId===b.localIds[0]),"Ordinary route mapping must still exclude the deferred pin");
+                }
+                assert.deepEqual(b.readHome(),homeBefore);
+                assert.equal(b.readPreference(),preferenceBefore);
+                assert.equal(b.mounted.writerGate.canWrite(),false);
+                const revision=(await b.call("activeRouteRead")).record.revision;
+                const recovered=await b.mounted.refresh();
+                if(staleTiming){
+                    assert.deepEqual(recovered,{status:"paused",code:"ROUTE_TIMING_STALE"});
+                    assert.equal(b.mounted.writerGate.canWrite(),false);
+                    assert.deepEqual(b.read(),historyBefore);
+                    assert.deepEqual(b.readGigs(),gigsBefore);
+                    assert.deepEqual(b.readPlans(),plansBefore);
+                    assert.equal((await b.call("activeRouteRead")).record.revision,revision);
+                    return;
+                }
+                assert.equal(recovered.status,"synced",JSON.stringify(recovered));
+                assert.equal(b.mounted.writerGate.canWrite(),true);
+                assert.equal((await b.call("activeRouteRead")).record.revision,revision);
+                assert.deepEqual(b.readGigs(),gigsBefore);
+                assert.deepEqual(b.readPlans(),plansBefore);
+                assert.deepEqual(await b.addressController.inspect(),[]);
+                assert.equal((await b.runtime.localReviewStatus()).recovery,undefined);
+                const imported=b.readStops().find(s=>s.address==="900 Receiver Example St");
+                assert.equal(imported.pinStatus,"manual");
+                assert.ok(b.read().pending.routeIds.includes(imported.id));
+                assert.deepEqual(b.read().pending.orderIdsByStopId[imported.id],["WO-RECEIVER"]);
+                const settled=await b.addressController.resume({incomingOnly:true});
+                assert.equal(settled.paused,false,JSON.stringify(settled));
+                if(changedHome)assert.equal(b.readHome().address,"Updated Receiver Home");
+                if(deferredPin&&!staleTiming){
+                    const corrected=b.readStops().find(s=>s.id===b.localIds[0]);
+                    assert.equal(corrected.latitude,35.12);
+                    assert.equal(corrected.longitude,-99.12);
+                    assert.equal(corrected.pinStatus,"manual");
+                    const beforeRevision=(await b.call("activeRouteRead")).record.revision;
+                    routes.writeRouteHistory(b.storage,routes.completeActivePlanStop(b.read(),b.localIds[0],b.ids),b.ids,{ownerAction:"map-complete"});
+                    const completed=await b.mounted.events.notify({kind:"route",action:"map-complete"});
+                    assert.equal(completed.status,"synced",JSON.stringify(completed));
+                    assert.equal((await b.call("activeRouteRead")).record.revision,beforeRevision+1);
+                }
+                if(mode==="dec19-receiver-preference")assert.equal(b.readPreference(),false);
+                assert.deepEqual(b.read().pending.orderIdsByStopId[imported.id],["WO-RECEIVER"]);
+            });
+            if(deferredPin&&!staleTiming)for(const receiver of [a,c])await receiver.run(async()=>{
+                const received=await receiver.addressController.resume({incomingOnly:true});
+                assert.equal(received.paused,false,JSON.stringify(received));
+                assert.equal((await receiver.mounted.refresh()).status,"synced");
+                assert.ok(!receiver.read().google.routeIds.includes(receiver.localIds[0]));
+                assert.equal(receiver.readStops().find(s=>s.id===receiver.localIds[0]).latitude,35.12);
+                assert.equal(receiver.mounted.writerGate.canWrite(),true);
+            });
+            return;
+        }
         if(mode.startsWith("dec19-")){
             await a.run(async()=>{
                 const gate=a.mounted.writerGate;
@@ -3489,6 +3722,10 @@ async function stage1AddressCorrectionFixture(mode){
         });
     }finally{a.mounted.dispose();b.mounted.dispose();c?.mounted.dispose();}
 }
+test("received Home change allows the next completion to synchronize",()=>stage1AddressCorrectionFixture("private-home"));
+test("received Home By change allows the next completion to synchronize",()=>stage1AddressCorrectionFixture("private-preference"));
+test("received unscheduled Home change acknowledges derived timing without publishing",()=>stage1AddressCorrectionFixture("private-home-unscheduled"));
+test("received unscheduled Home By change allows immediate completion without refresh",()=>stage1AddressCorrectionFixture("private-preference-unscheduled"));
 test("PR354 prior-work verification does not reconstruct an obsolete schedule",()=>stage1AddressCorrectionFixture("prior-work"));
 test("PR354 exact recorded pin correction and missed intermediate receiver",()=>stage1AddressCorrectionFixture("online"));
 test("PR354 offline recorded pin correction and completion drain",()=>stage1AddressCorrectionFixture("offline"));
@@ -4275,3 +4512,13 @@ test("December 19 recovery: settle stranded workbook batch and start existing pr
 test("December 19 comparison: settle addresses before publishing workbook pending",()=>stage1AddressCorrectionFixture("dec19-address-first"));
 
 test("December 19 unified clear: retire full plan and both routed and independent checked gigs",()=>stage1AddressCorrectionFixture("dec19-unified-clear"));
+
+
+test("December 19 receiving-side interrupted recovery with missing address",()=>stage1AddressCorrectionFixture("dec19-receiver"));
+test("interrupted incoming recovery with missing address and changed Home",()=>stage1AddressCorrectionFixture("dec19-receiver-home"));
+test("interrupted incoming recovery with missing address and changed Home By",()=>stage1AddressCorrectionFixture("dec19-receiver-preference"));
+test("interrupted incoming recovery with unrelated confirmed retirement",()=>stage1AddressCorrectionFixture("dec19-receiver-retirement"));
+test("interrupted incoming recovery with unrelated confirmed retirement and changed Home",()=>stage1AddressCorrectionFixture("dec19-receiver-retirement-home"));
+test("interrupted incoming recovery with concurrent verified pin change",()=>stage1AddressCorrectionFixture("dec19-receiver-pin"));
+test("interrupted incoming recovery cannot validate timing against a deferred corrected pin",()=>stage1AddressCorrectionFixture("dec19-receiver-pin-timing"));
+test("interrupted incoming recovery resumes exact partial address projection with a deferred pin",()=>stage1AddressCorrectionFixture("dec19-receiver-pin-restart"));

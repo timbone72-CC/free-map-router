@@ -196,7 +196,6 @@ test("address suggestion UI uses correction-aware helper without editing saved s
     assert.match(html, /address-corrections\.js\?v=1\.0\.2/);
     assert.match(html, /app\.js\?v=3\.36\.35/);
 });
-
 test("workbook formatted and raw spellings reuse the corrected saved address despite stale reciprocal memory", () => {
     const { applyAddressInbox, parseAddressInbox } = require("../inbox.js");
     const raw = "3210 SWH AVE, Lawton, OK 73505";

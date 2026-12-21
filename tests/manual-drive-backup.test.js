@@ -65,7 +65,7 @@ test("ordinary app changes do not schedule whole-app Drive backup activity", () 
     );
     assert.match(
         app,
-        /const corrections = await loadPermanentAddressCorrections\(\);[\s\S]*applyCorrectionsToInbox\(inbox, corrections\)/,
+        /const corrections = await loadPermanentAddressCorrections\(\);[\s\S]*applyCorrectionsToInbox\(inbox, corrections, jobs\)/,
     );
 });
 

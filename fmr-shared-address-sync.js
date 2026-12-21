@@ -1020,7 +1020,7 @@
         // keys; the server ID and generation make their meaning portable.
         // Inactive route-sync mapping boundary. Reuse the existing approved
         // mapping and address lock; never infer a match from address text.
-        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false,allowLocationPending=false,readFresh=null},commit){
+        function withVerifiedRouteMapping({online,allowDisplayPending=false,allowUnrelated=false,allowLocationPending=false,recoveryPins=false,readFresh=null},commit){
             return serial(async()=>{
                 const state=await baseline();
                 requireOk(typeof online==="boolean"&&typeof commit==="function"&&
@@ -1105,7 +1105,9 @@
                     equal(current,expected)&&
                     (isolated||Object.keys(state.mapping).length===Object.keys(fresh.record.stops).length),
                     "SYNC_ROUTE_REVIEW");
-                const references=[];
+                const references=[],deferredPins=[];
+                const recoveringPins=recoveryPins===true&&isolated&&!pending.length&&
+                    !deletionBoundary()&&deletionGate()?.canWrite?.()===false;
                 for(const [localId,serverId] of Object.entries(state.mapping)){
                     const stop=current[localId],prior=state.snapshot.record.stops[serverId],
                         next=fresh.record.stops[serverId];
@@ -1117,9 +1119,24 @@
                         [stop,prior&&flatten(remoteGroups(prior)),next&&flatten(remoteGroups(next))]
                             .filter(Boolean).some(row=>keys(row).some(k=>excludedKeys.has(k)))))continue;
                     const verifiedStop=offlineEdits?state.applied.stops[localId]:stop;
-                    const verified=prior&&next&&prior.generation===next.generation&&
+                    let verified=prior&&next&&prior.generation===next.generation&&
                         fields.every(f=>equal(groups(verifiedStop)[f],prior[f].value)&&
                             equal(groups(verifiedStop)[f],next[f].value));
+                    // A confirmed pin correction does not change the identity
+                    // or generation of the journal's work. The recovery owner
+                    // may resolve that work before ordinary pin projection.
+                    // Report any deferred pin so it cannot validate timing.
+                    if(!verified&&recoveringPins&&prior&&next&&prior.generation===next.generation){
+                        const compatible=row=>{
+                            const canonical=contract.normalizeStop({id:localId,...flatten(remoteGroups(row))});
+                            return fields.every(f=>equal(groups(stop)[f],row[f].value))||
+                                verifiedPinOnlyIds({[localId]:stop},{[localId]:canonical},[localId]).length===1;
+                        };
+                        if(compatible(prior)&&compatible(next)){
+                            verified=true;
+                            if(!equal(groups(stop).pin,next.pin.value))deferredPins.push(serverId);
+                        }
+                    }
                     if(isolated&&!verified)continue;
                     requireOk(verified,"SYNC_ROUTE_REVIEW");
                     references.push({localId,serverId,generation:next.generation});
@@ -1137,7 +1154,7 @@
                 // No remap or local deletion is authorized here.
                 return commit(mapping,{retired:Object.values(fresh.record.tombstones).map(t=>({
                     serverId:t.id,generation:t.generation
-                }))});
+                })),...(deferredPins.length?{deferredPins}: {})});
             });
         }
         async function captureRouteIdentity(stops,routes,gigs=[]){
@@ -1404,7 +1421,24 @@
         // The journal is persisted before touching separate localStorage keys.
         // A restart accepts only the exact before or target of each write.
         // No external local edits are overwritten, including during recovery.
-        async function recoverProjection(){
+        // An interrupted incoming route may need address identities that are
+        // not yet on this device. The app's existing projection guard still
+        // applies to address identities, without its location/timing
+        // invalidation allowances. Defer private inputs until ordinary pull.
+        function recoveryPinTarget(before,target){
+            if(deletionGate()?.canWrite?.()!==false)return target;
+            const ids=verifiedPinOnlyIds(before.stops,target.stops,changedIds(before.stops,target.stops));
+            return {...target,stops:{...target.stops,...Object.fromEntries(ids.map(id=>[id,before.stops[id]]))}};
+        }
+        function checkRecoveryPrerequisites(before,target,removed){
+            
+            const ids=changedIds(before.stops,target.stops);
+            if(ids.length)requireOk(local.canProject({changedLocalIds:ids,
+                homeChanged:false,preferenceChanged:false,
+                metadataOnlyIds:metadataOnlyIds(before.stops,target.stops,ids)})===true,
+                "SYNC_ROUTE_REVIEW");
+        }
+        async function recoverProjection({recoveryPrerequisitesOnly=false}={}){
             const state=await baseline();
             if(!state.journal)return state;
             const j=state.journal;
@@ -1430,11 +1464,23 @@
                     equal(groups(v),remoteGroups(j.snapshot.record.stops[j.mapping[k]])))&&
                 equal(homeValue(j.target.home),j.snapshot.record.ownerPrivate.home.value)&&
                 j.target.homeByEnabled===(pref(j.snapshot.record).value??state.applied.homeByEnabled),"SYNC_PROJECTION_REVIEW");
-            const before=state.applied,target=j.target;
+            const before=state.applied;
             const current=byId(local.readStops()),h=local.readHome(),preference=local.readPreference();
-            requireOk(equal(current,before.stops)||equal(current,target.stops),"SYNC_LOCAL_CONFLICT");
-            requireOk(equal(h,before.home)||equal(h,target.home),"SYNC_LOCAL_CONFLICT");
-            requireOk(preference===before.homeByEnabled||preference===target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+            const prerequisite=recoveryPrerequisitesOnly?recoveryPinTarget(before,j.target):j.target;
+            // Accept the deterministic prerequisite target after interrupted
+            // readback, as well as the original and fully applied journal.
+            requireOk(equal(current,before.stops)||equal(current,j.target.stops)||
+                equal(current,prerequisite.stops),"SYNC_LOCAL_CONFLICT");
+            if(recoveryPrerequisitesOnly)checkRecoveryPrerequisites(before,prerequisite,removed);
+            requireOk(equal(h,before.home)||equal(h,j.target.home),"SYNC_LOCAL_CONFLICT");
+            requireOk(preference===before.homeByEnabled||preference===j.target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+            // The interrupted incoming route owns its exact history. Do not
+            // invalidate that history for unrelated private input changes.
+            // Keep the actual private values in the applied baseline; the
+            // normal pull checks them even at the same shared revision.
+            const target=recoveryPrerequisitesOnly&&deletionGate()?.canWrite?.()===false?
+                {...prerequisite,stops:equal(current,j.target.stops)?j.target.stops:prerequisite.stops,
+                    home:h,homeByEnabled:preference}:j.target;
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
             const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
             const pinOnly=verifiedPinOnlyIds(before.stops,target.stops,ids);
@@ -1492,16 +1538,16 @@
                 ...(hasRemovalOwner&&removed.length?{confirmedRemovedIds:removed.slice()}: {})});
             return next;
         }
-        async function pull(recovered=null){
+        async function pull(recovered=null,{recoveryPrerequisitesOnly=false}={}){
             // A quiet pass already recovered and validated this baseline
             // under the same address lock. A sending pass may have changed
             // it through a receipt and must obtain a new baseline.
-            const state=recovered??await recoverProjection();
+            const state=recovered??await recoverProjection({recoveryPrerequisitesOnly});
             if(!isConnected())return {projected:false,code:"OFFLINE"};
             const snapshot=validateSnapshot(await request("sharedSync"),scope);
-            return projectSnapshot(state,snapshot);
+            return projectSnapshot(state,snapshot,{recoveryPrerequisitesOnly});
         }
-        async function projectSnapshot(state,snapshot,{onlyConfirmedRemovals=false}={}){
+        async function projectSnapshot(state,snapshot,{onlyConfirmedRemovals=false,recoveryPrerequisitesOnly=false}={}){
             authorized();
             const unchangedRecord=checkProgress(state.snapshot,snapshot,hasRemovalOwner);
             checkMappedGenerations(state,snapshot,hasRemovalOwner);
@@ -1509,6 +1555,7 @@
             requireOk(equal(byId(current),before.stops)&&equal(local.readHome(),before.home)&&
                 local.readPreference()===before.homeByEnabled,"SYNC_LOCAL_CONFLICT");
             const removed=confirmedRemovedIds(state,snapshot);
+            
             if(hasRemovalOwner&&removed.length){
                 reviewedRemovalIds(state,removed,deletionBoundary());
                 const projection={changedLocalIds:removed.slice(),homeChanged:false,preferenceChanged:false,
@@ -1517,7 +1564,7 @@
                 const {mapping,target}=deletionTarget(state,removed);
                 await persist({...state,journal:{snapshot,mapping,target,deletionsOnly:true}});
                 const next=await recoverProjection();
-                const remaining=onlyConfirmedRemovals||deletionBoundary()?{projected:false}:await projectSnapshot(next,snapshot);
+                const remaining=onlyConfirmedRemovals||deletionBoundary()?{projected:false}:await projectSnapshot(next,snapshot,{recoveryPrerequisitesOnly});
                 return {...remaining,projected:true,changed:removed.length+(remaining.changed||0),
                     deleted:removed.length};
             }
@@ -1579,13 +1626,15 @@
                 if(!equal(state.snapshot,snapshot))await persist({...state,snapshot});
                 return {projected:false};
             }
-            requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged,...privateChanges,
+            if(recoveryPrerequisitesOnly)checkRecoveryPrerequisites(before,recoveryPinTarget(before,target),removed);
+            else requireOk(local.canProject({changedLocalIds:ids,homeChanged,preferenceChanged,...privateChanges,
                 ...(correctionIds.length?{verifiedCorrectionIds:correctionIds}: {}),
                 ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                 ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {})})===true,"SYNC_ROUTE_REVIEW");
             await persist({...state,journal:{snapshot,mapping,target}});
-            await recoverProjection();
-            return {projected:true,changed:ids.length,homeChanged,preferenceChanged};
+            const next=await recoverProjection({recoveryPrerequisitesOnly});
+            return {projected:true,changed:changedIds(before.stops,next.applied.stops).length,homeChanged:!equal(before.home,next.applied.home),
+                preferenceChanged:before.homeByEnabled!==next.applied.homeByEnabled};
         }
         function reviewPending(){
             return serial(async()=>{
@@ -1709,13 +1758,15 @@
                 return queue.reconcileConfirmedAddressReceipt(envelope=>equivalentAddressIntent(state,envelope));
             });
         }
-        function resume({incomingOnly=false,settleOnly=false}={}){
+        function resume({incomingOnly=false,settleOnly=false,recoveryPrerequisitesOnly=false}={}){
             return serial(async()=>{
                 let result={pending:0,paused:false};
                 try{
+                    if(recoveryPrerequisitesOnly)requireOk(incomingOnly&&!settleOnly&&!deletionBoundary(),"SYNC_ROUTE_REVIEW");
                     if(incomingOnly){
                         const pending=await queue.inspect();
                         if(pending.length){
+                            if(recoveryPrerequisitesOnly)return {pending:pending.length,paused:false};
                             const b=deletionBoundary();
                             // Automatic refresh may settle the one exact
                             // authorized deletion already recorded locally.
@@ -1727,7 +1778,7 @@
                             incomingOnly=false;
                         }
                     }
-                    const recovered=await recoverProjection();
+                    const recovered=await recoverProjection({recoveryPrerequisitesOnly});
                     if(!incomingOnly){
                         result=await queue.resume();
                         if(result.code==="FIELD_CONFLICT"&&result.pending===2&&isConnected()&&
@@ -1751,7 +1802,7 @@
                         if(deletionBoundary())return result;
                     }
                     if(settleOnly||result.pending||result.paused||!isConnected())return result;
-                    return {...result,...await pull(incomingOnly?recovered:null)};
+                    return {...result,...await pull(incomingOnly?recovered:null,{recoveryPrerequisitesOnly})};
                 }catch(e){
                     const code=e?.code||"SYNC_PULL_UNCONFIRMED";
                     try{onState({status:"paused",count:result.pending,code});}catch{}

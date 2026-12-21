@@ -39,6 +39,9 @@
             typeof transport.save==="function"&&
             typeof store?.replacePair==="function","UNIFIED_WORK_CONFIG");
         const key="active-route-device:"+JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
+        const journalKey="active-route-local-work:"+JSON.stringify(
+            Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
+        );
         const allowed=()=>{if(outbound)check(canUseLocal()===true,"ROUTE_DEVICE_DENIED");};
         const online=()=>{allowed();if(outbound)check(isConnected()===true,"ROUTE_DEVICE_OFFLINE");};
         const serial=fn=>locks.request("fnr-active-route:"+key,{mode:"exclusive"},async()=>{allowed();return fn();});
@@ -101,6 +104,13 @@
                 if(rows!==undefined)portable.validate(record.payload);
                 projected=device.toLocalState(plain,mapping);
             }else projected=await portable.project(record.payload,mapping,timingContextForDay,crypto);
+            // A recovered work identity can be exact while its corrected pin
+            // is still awaiting ordinary projection. Never validate a timed
+            // Day against the old pin instead of the confirmed shared pin.
+            const deferredPins=mappingEvidence.get(mapping)?.deferredPins;
+            if(deferredPins?.length)check(!record.payload.timing?.some(row=>
+                record.payload.history.activePlan?.days.find(day=>day.dayId===row.dayId)
+                    ?.google?.routeIds.some(id=>deferredPins.includes(id))),"ROUTE_TIMING_STALE");
             const target={...projected,base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
             return {target,base:copy(b),payload:copy(record.payload)};
         }
@@ -383,7 +393,7 @@
                 ...(deletedRouted.length?{deletedRoutedGigs:deletedRouted}:{})};
         }
 
-        function withProjection(fn,connected=true,combined=false,locationPending=false,addressDeletion=false){
+        function withProjection(fn,connected=true,combined=false,locationPending=false,addressDeletion=false,recoveryPins=false){
             return serial(async()=>{
                 if(connected)online();
                 // Single use under the address owner's lock. Later target
@@ -406,8 +416,10 @@
                     observed=pair.route;
                     return pair.shared;
                 }:null;
+                const recoveringPins=recoveryPins&&outbound&&connected&&!boundary()&&await store.read(journalKey)!==null;
                 return addressController.withVerifiedRouteMapping({
                     online:connected,...(outbound&&connected?{allowDisplayPending:true,allowUnrelated:true}:{}),
+                    ...(recoveringPins?{recoveryPins:true}:{}),
                     ...(!connected&&locationPending?{allowLocationPending:true}:{}),
                     ...(readFresh?{readFresh}:{})
                 },async (mapping,evidence)=>{
@@ -661,6 +673,18 @@
             return b.event.references.every(ref=>payload.generations[ref.serverId]!==ref.generation&&
                 !(payload.independentGigs??[]).some(row=>row.gig.stopId===ref.serverId&&row.generation===ref.generation));
         }
+        // An unscheduled received timing invalidation needs no extra
+        // writer record when the exact acknowledged local work can be
+        // reconstructed from its existing portable payload.
+        async function verifiedDerivedTiming(s,m,current){
+            try{
+                if(s.payload.timing?.length)return false;
+                const {timing:_timing,...plain}=s.payload;
+                const prior=device.toLocalState(plain,m).history;
+                return routes.onlyDerivedTimingChanged(prior,current.history)&&
+                    await digest({...current,history:prior})===s.localDigest;
+            }catch{return false;}
+        }
         function receiveNewer(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m,observed)=>{
@@ -714,6 +738,16 @@
                     return {status:"synced",projected:true};
                 }
                 const changed=await digest(current)!==s.localDigest;
+                if(!b&&changed&&await verifiedDerivedTiming(s,m,current)){
+                    if(r.base.revision===s.base.revision){
+                        check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+                        await acknowledge(r,m,await digest(current));
+                        return {status:"synced"};
+                    }
+                    const review=await automaticReview(p,s,r,m,current);
+                    await p.apply(review);
+                    return {status:"synced",projected:true};
+                }
                 // Recovery may have committed the new acknowledged plan
                 // before clearing the old same-plan route-slot record.
                 if(b?.kind==="route-slot"&&!changed&&r.base.revision===s.base.revision&&
@@ -1088,7 +1122,7 @@
                     result=await p.acceptSuperseded(review);
                 }
                 const {snapshot:_snapshot,...status}=result;return status;
-            },true,false,false,true);
+            },true,false,false,true,true);
         }
         function canonicalRoute(current,m){
             return portable.capture(current.history,work.capture(current.history,current.gigs,current.planning),m,timingContextForDay,crypto);
@@ -1218,7 +1252,9 @@
                         writerGate.clearBoundary(b);
                         return {pending:!!root.pending};
                     }
-                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged;
+                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged||
+                        !root.pending&&!b.localOnlyBefore&&
+                        await verifiedDerivedTiming(root,m,boundaryBefore(b));
                     const verifiedStart=ownerAction==="workbook-start"&&
                         (b.localOnlyBefore||!beforeMatches)&&
                         await acknowledgedWorkbookStart(root,b,m,current,acknowledged);
@@ -1743,9 +1779,6 @@
         function localReviewStatus(){
             return serial(async()=>{
                 const s=await state();
-                const journalKey="active-route-local-work:"+JSON.stringify(
-                    Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
-                );
                 if(await store.read(journalKey)!==null)return {recovery:true};
                 const b=boundary();
                 if(!s)return {joined:false,...(b?{boundary:b.kind}:{})};
