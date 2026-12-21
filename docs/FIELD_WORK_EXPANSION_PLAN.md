@@ -1,12 +1,24 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** PR #373 candidate active; affected-phone 62-job route recovery accepted. Broader synchronization audit and coordinated simplification remain open; Phase 2K active. See current synchronization checkpoint.
+**Status:** PR #380 candidate active; Priority 1 synchronization correction package accepted and closed at its bounded device-acceptance checkpoint. Phase 2K remains active; Priority 2 is not yet authorized. See current synchronization checkpoint.
 
-**Updated:** 2026-12-19
+**Updated:** 2026-12-21
 
 **Primary repo:** `timbone72-CC/free-map-router`
 
-## Current synchronization checkpoint — 2026-12-19 Central
+## Current synchronization checkpoint — 2026-12-21 Central: Priority 1 accepted
+
+**Owner-authorized Level 1 documentation closeout.** Priority 1 synchronization simplification is complete at the agreed acceptance boundary. No workbook/router integration impact from this documentation edit.
+
+- Consolidated [PR #380](https://github.com/timbone72-CC/free-map-router/pull/380) includes the merged Priority 1 corrections: [#375](https://github.com/timbone72-CC/free-map-router/pull/375) Home/Home By timing and completion, [#377](https://github.com/timbone72-CC/free-map-router/pull/377) truthful sync status, [#378](https://github.com/timbone72-CC/free-map-router/pull/378) interrupted receipt recovery, [#379](https://github.com/timbone72-CC/free-map-router/pull/379) confirmed retirement continuation, and #380 verified pin-change recovery using the existing address and route owners. [#376](https://github.com/timbone72-CC/free-map-router/pull/376) clarified CONTRACT.md §7 Rule 4 without changing runtime or required protections. Existing writer gate, identity/generation proofs, route history, authorization and stale-timing protection remain.
+- Exact PR #380 head `c33e39e382f74125ace5456014872b543ccfc752`: [GitHub Verify Contract and App](https://github.com/timbone72-CC/free-map-router/actions/runs/50731320657) 1508/1508 passed, zero failures/skips; independent frn/feature-preservation passed. Protected squash merge `e7411026b69ca8b6ed264a5e83ef7c40f2afaf55`. [Cloud Build](https://console.cloud.google.com/cloud-build/builds/87bddb14-f56b-4cff-a3ae-e4d283bf7e75?project=170117881136) SUCCESS. Authenticated read-only preflight exit 0; separately authorized candidate release transaction returned phase activated and exit 0. Candidate `fmr-route-optimizer-pr380-e741102`, immutable image digest `sha256:aea5042808d1225daa6508667b2ce6f33f30f9717619003b15ba2302636c498a`; production `fmr-route-optimizer-pr356-50b0ff6` confirmed 100%, rollback `fmr-route-optimizer-pr373-308c4b7` preserved. No production promotion.
+- **Bounded live acceptance (owner-reported):** asked to check laptop and both phones display the same route and remaining jobs in correct order, without clearing or reoptimizing the existing route; owner replied “Works.” This establishes the agreed three-device route/order acceptance, not independent device traces or separate live verification of every interruption, pin/timing, restart or completion scenario. Latest timed target requiring a deferred pin still refuses stale timing under #380; no further defect is claimed or authorized without evidence.
+- **Preservation amendment review:** four of five post-amendment development changes evaluated against the documented [#375 baseline](https://github.com/timbone72-CC/free-map-router/pull/375#issuecomment-7900798042). Positive trend, provisionally partially effective; no unnecessary independent safeguards, scope violations or final automated regressions identified. Fifth development change not yet recorded; this documentation-only closeout is not a development change in that evaluation. Retain rule as adopted; do not manufacture work to complete the evaluation.
+- **Next checkpoint:** Priority 2 — workbook address identity and correction memory (exact raw/formatted aliases and export/order identity) remains separate and requires owner authorization before implementation. No further Priority 1 development absent a demonstrated defect. Preserve all unrelated accepted features and existing deferments.
+
+**Change record:** roadmap only, baseline `e7411026b69ca8b6ed264a5e83ef7c40f2afaf55`; review the exact documentation diff and existing required checks. No runtime, tests, workflow, data, permission, deployment or promotion changes; rollback via protected revert of this documentation change. Prior checkpoints retained as historical evidence.
+
+## Historical synchronization checkpoint — 2026-12-19 Central
 
 **Level 1 documentation reconciliation.** Owner requested recording PR #373 acceptance and continuing the broader audit separately. No workbook/router integration impact. No runtime or release action.
 
