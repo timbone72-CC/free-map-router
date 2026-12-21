@@ -1537,7 +1537,7 @@
                 const {mapping,target}=deletionTarget(state,removed);
                 await persist({...state,journal:{snapshot,mapping,target,deletionsOnly:true}});
                 const next=await recoverProjection();
-                const remaining=onlyConfirmedRemovals||deletionBoundary()?{projected:false}:await projectSnapshot(next,snapshot);
+                const remaining=onlyConfirmedRemovals||deletionBoundary()?{projected:false}:await projectSnapshot(next,snapshot,{recoveryPrerequisitesOnly});
                 return {...remaining,projected:true,changed:removed.length+(remaining.changed||0),
                     deleted:removed.length};
             }
