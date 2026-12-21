@@ -2851,7 +2851,7 @@ function deletionWriterVariant(originate){
 }
 async function stage1AddressCorrectionFixture(mode){
     const deleting=mode.startsWith("delete"),replacing=mode==="mixed-replacement"||mode.startsWith("dec19-");
-    const composed=mode!=="prior-work", scheduled=mode!=="unscheduled"&&mode!=="dec19-receiver", multiDay=mode==="multi-day"||mode==="delete-multi-day";
+    const composed=mode!=="prior-work", scheduled=!mode.endsWith("unscheduled")&&mode!=="dec19-receiver", multiDay=mode==="multi-day"||mode==="delete-multi-day";
     const contract=require("../contract.js");
     const {webcrypto}=require("node:crypto");
     const {createActiveRouteHttpService}=require("../fmr-active-route-http.js");
@@ -2908,8 +2908,9 @@ async function stage1AddressCorrectionFixture(mode){
         const deleteAttempts=[];
         let stops=localIds.map((id,i)=>contract.normalizeStop({id,address:(i+1)+" Example St",
             source:"GIS",latitude:35.2+i/10,longitude:-99.2-i/10,pinStatus:"manual",placeId:""}));
-        const timingContextForDay=(day,work)=>({dayContext:day.dayContext,home,stops,
-            homeByEnabled:true,avoidTolls:true,planning:work.planning,isVerifiedInteriorWorkbookItem:()=>false});
+        let localHome=contract.normalizeHome(home),preference=true;
+        const timingContextForDay=(day,work)=>({dayContext:day.dayContext,home:localHome,stops,
+            homeByEnabled:preference,avoidTolls:true,planning:work.planning,isVerifiedInteriorWorkbookItem:()=>false});
         const records=new Map(),values=new Map();
         const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>{
             if(failHistory&&k===routes.STORAGE_KEY){failHistory=false;throw Error("fixture history interruption");}
@@ -2949,7 +2950,6 @@ async function stage1AddressCorrectionFixture(mode){
                 applySyncPlanning:(before,after)=>{assert.deepEqual(before,readPlans());planning.writePlanningRecords(storage,after);}}};
         let addressController={withVerifiedRouteMapping:async(o,fn)=>{assert.ok(!o.online||online);return fn(mapping,evidence);}};
         if(composed){
-            let localHome=contract.normalizeHome(home),preference=true;
             const snapshot=async()=>{
                 const {record}=await f.addressStorage.read(f.addressAuth);
                 return {record,proofs:proof.issue(record,ownScope.deviceId)};
@@ -2973,7 +2973,14 @@ async function stage1AddressCorrectionFixture(mode){
                     stops=structuredClone(next);
                     if(replacing)for(const row of stops)ids.add(row.id);
                     return true;
-                },writeHome(next){localHome=next;return true;},writePreference(next){preference=next;return true;},
+                },writeHome(next){
+                    if(["address","latitude","longitude","pinStatus","placeId"].some(k=>localHome?.[k]!==next?.[k]))
+                        routes.invalidateSharedTiming(storage,{homeChanged:true});
+                    localHome=next;return true;
+                },writePreference(next){
+                    if(preference!==next)routes.invalidateSharedTiming(storage,{preferenceChanged:true});
+                    preference=next;return true;
+                },
                 canProject:()=>true,canRemove:()=>true,
                 addressDeletionGate:()=>mounted.writerGate
             };
@@ -3091,6 +3098,48 @@ async function stage1AddressCorrectionFixture(mode){
             changes:[{kind:"edit",id,generation:base.stops[id].generation,fields:{
                 pin:{baseFieldRevision:oldPin.revision,value:{latitude:35.1,longitude:-99.1,placeId:"",pinStatus:"manual"}}
             }}]};
+        if(mode.startsWith("private-")){
+            const homeChange=mode.startsWith("private-home");
+            const privateChange=homeChange?{kind:"private",field:"home",
+                baseFieldRevision:base.ownerPrivate.home.revision,value:{
+                    identity:{address:"Updated Fixture Home",addressAliases:[]},pin:{latitude:35.01,longitude:-99,
+                        pinStatus:"manual",placeId:""}}}:{kind:"private",field:"homeByEnabled",
+                baseFieldRevision:base.ownerPrivate.preferences.homeByEnabled?.revision??0,value:false};
+            await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:base.epoch,
+                baseRevision:base.revision,operationId:randomUUID(),changes:[privateChange]});
+            await b.run(async()=>{
+                const before=b.read();
+                const result=await b.addressController.resume({incomingOnly:true});
+                assert.equal(result.paused,false,JSON.stringify(result));
+                assert.equal(b.read().google.schedule,null);
+                assert.deepEqual(b.read().google.routeIds,before.google.routeIds);
+                assert.deepEqual(b.read().activePlan.workItems,before.activePlan.workItems);
+                if(!homeChange)assert.deepEqual(b.read().basic,before.basic);
+                if(scheduled||homeChange){
+                    const revision=(await b.call("activeRouteRead")).record.revision;
+                    const refreshed=await b.mounted.refresh();
+                    assert.ok(["synced","unchanged"].includes(refreshed.status),JSON.stringify(refreshed));
+                    assert.equal(b.mounted.writerGate.readBoundary(),null);
+                    if(!scheduled)assert.equal((await b.call("activeRouteRead")).record.revision,revision);
+                }
+                routes.writeRouteHistory(b.storage,routes.completeActivePlanStop(b.read(),b.localIds[0],b.ids),b.ids,{ownerAction:"map-complete"});
+                const published=await b.mounted.events.notify({kind:"route",action:"map-complete"});
+                assert.equal(published.status,"synced",JSON.stringify(published));
+                assert.deepEqual(b.read().google.routeIds,[b.localIds[1]]);
+                assert.deepEqual(await b.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+            });
+            await a.run(async()=>{
+                const revision=(await a.call("activeRouteRead")).record.revision;
+                assert.equal((await a.addressController.resume({incomingOnly:true})).paused,false);
+                const refreshed=await a.mounted.refresh();
+                assert.equal(refreshed.status,"synced",JSON.stringify(refreshed));
+                assert.deepEqual(a.read().google.routeIds,[ab]);
+                assert.deepEqual(await a.runtime.localReviewStatus(),{joined:true,pending:false,localChanged:false});
+                assert.equal((await a.call("activeRouteRead")).record.revision,revision,
+                    "A received completion must not echo the prior route");
+            });
+            return;
+        }
         if(mode==="dec19-receiver"){
             await a.run(async()=>{
                 routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),ab,a.ids),a.ids,{ownerAction:"map-complete"});
@@ -3542,6 +3591,10 @@ async function stage1AddressCorrectionFixture(mode){
         });
     }finally{a.mounted.dispose();b.mounted.dispose();c?.mounted.dispose();}
 }
+test("received Home change allows the next completion to synchronize",()=>stage1AddressCorrectionFixture("private-home"));
+test("received Home By change allows the next completion to synchronize",()=>stage1AddressCorrectionFixture("private-preference"));
+test("received unscheduled Home change acknowledges derived timing without publishing",()=>stage1AddressCorrectionFixture("private-home-unscheduled"));
+test("received unscheduled Home By change allows immediate completion without refresh",()=>stage1AddressCorrectionFixture("private-preference-unscheduled"));
 test("PR354 prior-work verification does not reconstruct an obsolete schedule",()=>stage1AddressCorrectionFixture("prior-work"));
 test("PR354 exact recorded pin correction and missed intermediate receiver",()=>stage1AddressCorrectionFixture("online"));
 test("PR354 offline recorded pin correction and completion drain",()=>stage1AddressCorrectionFixture("offline"));
