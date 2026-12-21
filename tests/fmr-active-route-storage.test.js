@@ -2984,11 +2984,16 @@ async function stage1AddressCorrectionFixture(mode){
                 canProject:()=>true,canRemove:()=>true,
                 addressDeletionGate:()=>mounted.writerGate
             };
-            if(deleting)Object.assign(local,{
+            if(deleting||mode.startsWith("dec19-receiver-retirement"))Object.assign(local,{
                 canRemove:row=>!readGigs().some(g=>g.stopId===row.id)&&
                     !read().activePlan?.workItems.some(w=>w.stopId===row.id),
                 addressDeletionGate:()=>mounted.writerGate,
                 applyConfirmedRemovals:(rows,b)=>{
+                    // As in the app, retiring unused addresses has no local work to write.
+                    if(!b&&mode.startsWith("dec19-receiver-retirement")){
+                        assert.ok(rows.every(row=>local.canRemove(row)));
+                        return true;
+                    }
                     assert.deepEqual(rows.map(r=>r.id).sort(),b.event.references.map(r=>r.localId).sort());
                     mounted.writerGate.finishAddressDeletion(b,{
                         gigs:()=>gigs.writeGigs(storage,JSON.parse(b.after.gigs??"[]"),ids),
@@ -3141,6 +3146,25 @@ async function stage1AddressCorrectionFixture(mode){
             return;
         }
         if(mode.startsWith("dec19-receiver")){
+            const retiring=mode.startsWith("dec19-receiver-retirement");
+            const changedHome=mode==="dec19-receiver-home"||mode==="dec19-receiver-retirement-home";
+            let retiredId=null;
+            if(retiring){
+                await a.run(async()=>{
+                    const before=a.readStops();
+                    const unused=contract.normalizeStop({id:"unused-receiver-address",address:"800 Unused Receiver St",source:"GIS"});
+                    await a.addressController.saveStops([...before,unused],before);
+                    const settled=await a.addressController.resume({settleOnly:true});
+                    assert.equal(settled.paused,false,JSON.stringify(settled));
+                });
+                await b.run(async()=>{
+                    const received=await b.addressController.resume({incomingOnly:true});
+                    assert.equal(received.paused,false,JSON.stringify(received));
+                    assert.equal(b.readStops().length,3);
+                });
+                const record=(await f.addressStorage.read(f.addressAuth)).record;
+                retiredId=Object.values(record.stops).find(row=>row.identity.value.address==="800 Unused Receiver St").id;
+            }
             await a.run(async()=>{
                 routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),ab,a.ids),a.ids,{ownerAction:"map-complete"});
                 const published=await a.mounted.events.notify({kind:"route",action:"map-complete"});
@@ -3165,9 +3189,15 @@ async function stage1AddressCorrectionFixture(mode){
                 const published=await a.mounted.events.notify({kind:"route",action:"workbook-pending"});
                 assert.equal(published.status,"synced",JSON.stringify(published));
             });
-            if(mode==="dec19-receiver-home"||mode==="dec19-receiver-preference"){
+            if(retiring){
+                const record=(await f.addressStorage.read(f.addressAuth)).record;
+                await f.addressStorage.save(f.addressAuth,{schemaVersion:1,epoch:record.epoch,
+                    baseRevision:record.revision,operationId:randomUUID(),changes:[{kind:"delete",
+                        id:retiredId,generation:record.stops[retiredId].generation,baseRecordRevision:record.stops[retiredId].identity.revision}]});
+            }
+            if(changedHome||mode==="dec19-receiver-preference"){
                 const current=(await f.addressStorage.read(f.addressAuth)).record;
-                const change=mode==="dec19-receiver-home"?{kind:"private",field:"home",
+                const change=changedHome?{kind:"private",field:"home",
                     baseFieldRevision:current.ownerPrivate.home.revision,value:{
                         identity:{address:"Updated Receiver Home",addressAliases:[]},pin:{latitude:35.01,longitude:-99,
                             pinStatus:"manual",placeId:""}}}:{kind:"private",field:"homeByEnabled",
@@ -3178,7 +3208,7 @@ async function stage1AddressCorrectionFixture(mode){
             await b.run(async()=>{
                 const localBefore=b.readStops(),gigsBefore=b.readGigs(),plansBefore=b.readPlans();
                 const historyBefore=b.read(),homeBefore=b.readHome(),preferenceBefore=b.readPreference();
-                assert.equal(localBefore.length,2);
+                assert.equal(localBefore.length,retiring?3:2);
                 assert.equal(Object.keys((await f.addressStorage.read(f.addressAuth)).record.stops).length,3);
                 const blocked=await b.mounted.refresh();
                 assert.deepEqual(blocked,{status:"paused",code:"ROUTE_DEVICE_GENERATION"});
@@ -3190,6 +3220,7 @@ async function stage1AddressCorrectionFixture(mode){
                 const pulled=await b.addressController.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
                 assert.equal(pulled.paused,false,JSON.stringify(pulled));
                 assert.equal(b.readStops().length,3);
+                if(retiring)assert.ok(!b.readStops().some(row=>row.address==="800 Unused Receiver St"));
                 assert.deepEqual(b.read(),historyBefore);
                 assert.deepEqual(b.readHome(),homeBefore);
                 assert.equal(b.readPreference(),preferenceBefore);
@@ -3207,7 +3238,7 @@ async function stage1AddressCorrectionFixture(mode){
                 assert.deepEqual(b.read().pending.orderIdsByStopId[imported.id],["WO-RECEIVER"]);
                 const settled=await b.addressController.resume({incomingOnly:true});
                 assert.equal(settled.paused,false,JSON.stringify(settled));
-                if(mode==="dec19-receiver-home")assert.equal(b.readHome().address,"Updated Receiver Home");
+                if(changedHome)assert.equal(b.readHome().address,"Updated Receiver Home");
                 if(mode==="dec19-receiver-preference")assert.equal(b.readPreference(),false);
                 assert.deepEqual(b.read().pending.orderIdsByStopId[imported.id],["WO-RECEIVER"]);
             });
@@ -4406,3 +4437,5 @@ test("December 19 unified clear: retire full plan and both routed and independen
 test("December 19 receiving-side interrupted recovery with missing address",()=>stage1AddressCorrectionFixture("dec19-receiver"));
 test("interrupted incoming recovery with missing address and changed Home",()=>stage1AddressCorrectionFixture("dec19-receiver-home"));
 test("interrupted incoming recovery with missing address and changed Home By",()=>stage1AddressCorrectionFixture("dec19-receiver-preference"));
+test("interrupted incoming recovery with unrelated confirmed retirement",()=>stage1AddressCorrectionFixture("dec19-receiver-retirement"));
+test("interrupted incoming recovery with unrelated confirmed retirement and changed Home",()=>stage1AddressCorrectionFixture("dec19-receiver-retirement-home"));
