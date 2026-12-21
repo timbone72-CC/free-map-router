@@ -24,6 +24,16 @@
     const flatten=g=>({...g.identity,...g.pin,label:g.label,source:g.source,notes:g.notes});
     const remoteGroups=s=>Object.fromEntries(FIELDS.map(f=>[f,s[f].value]));
     function keys(s){return [s.address,...(s.addressAliases||[])].map(contract.addressKey);}
+    function matchingHistory(record,stop){
+        const latest=contract.latestAddressTombstones(record);
+        return [...new Set(keys(stop).map(key=>latest.get(key)).filter(Boolean))];
+    }
+    function relevantHistory(record,serverId,stop){
+        const live=record.stops[serverId],liveKeys=live?keys(live.identity.value):[];
+        return Object.values(record.tombstones).filter(t=>t.id===serverId||
+            t.addressKeys.some(k=>keys(stop).includes(k)&&
+                !(live&&liveKeys.includes(k)&&live.identity.revision>t.deletedRevision&&!record.stops[t.id])));
+    }
     // Corrections retain every old key. A route may use an earlier spelling,
     // but never a partially overlapping or unrelated identity.
     function routeIdentityMatches(source,dest){
@@ -381,9 +391,8 @@
                 (!findLocal(state,c.id)||findLocal(state,c.id)===row.id)&&
                 (!Object.hasOwn(state.mapping,row.id)||state.mapping[row.id]===c.id),
                 "SYNC_DELETION_REVIEW");
-            requireOk(!Object.values(snapshot.record.tombstones).some(t=>
-                (t.id!==c.id&&t.addressKeys.some(k=>keys(row).includes(k)))||
-                (t.id===c.id&&t.generation>c.generation))&&
+            requireOk(!matchingHistory(snapshot.record,row).some(t=>t.id!==c.id)&&
+                !Object.values(snapshot.record.tombstones).some(t=>t.id===c.id&&t.generation>c.generation)&&
                 Object.values(snapshot.record.stops).filter(s=>keys(s.identity.value).some(k=>keys(row).includes(k))).length===1,
                 "SYNC_DELETION_REVIEW");
             const before=local.readStops(),current=before.find(s=>s.id===row.id);
@@ -673,8 +682,7 @@
         function verifiedLiveWorkbookGeneration(snapshot,sid,stop,{currentReaddIds=[]}={}){
             const row=snapshot.record.stops[sid];
             if(!row)return false;
-            const tombs=Object.values(snapshot.record.tombstones).filter(t=>t.id===sid||
-                t.addressKeys.some(k=>keys(stop).includes(k)));
+            const tombs=relevantHistory(snapshot.record,sid,stop);
             if(row.generation===1)return tombs.length===0;
             // A current, already mapped, unambiguously live generation is
             // a reference, not resurrection. Never authorize an edit or
@@ -762,8 +770,7 @@
                     remote=fresh.record.stops[sid],applied=state.applied.stops[localId],stopKeys=keys(stop);
                 const currentReadd=Boolean(old&&prior&&remote&&prior.generation===remote.generation&&
                     remote.generation>1&&equal(old,stop)&&verifiedLiveWorkbookGeneration(fresh,sid,stop,{currentReaddIds}));
-                requireOk(!overlapsHead(localId,stop)&&(currentReadd||!Object.values(fresh.record.tombstones).some(t=>t.id===sid||
-                    t.addressKeys.some(k=>stopKeys.includes(k)))),"SYNC_WORKBOOK_REVIEW");
+                requireOk(!overlapsHead(localId,stop)&&(currentReadd||relevantHistory(fresh.record,sid,stop).length===0),"SYNC_WORKBOOK_REVIEW");
                 const matches=Object.values(fresh.record.stops).filter(s=>keys(s.identity.value).some(k=>stopKeys.includes(k)));
                 const queued=tail?.envelope.operation.changes.find(c=>c.kind==="create"?c.localId===localId:c.id===sid);
                 if(queued){
@@ -858,8 +865,8 @@
             const fresh=validateSnapshot(await request("sharedSync"),scope);
             checkProgress(state.snapshot,fresh);checkMappedGenerations(state,fresh);
             requireOk(fresh.record.tombstones[c.id+":"+c.generation]?.deletedRevision===c.deletedRevision&&
-                !Object.values(fresh.record.tombstones).some(t=>
-                    t.id===c.id?t.generation>c.generation:t.addressKeys.some(k=>keys(row).includes(k)))&&
+                !matchingHistory(fresh.record,row).some(t=>t.id!==c.id)&&
+                !Object.values(fresh.record.tombstones).some(t=>t.id===c.id&&t.generation>c.generation)&&
                 !head.envelope.operation.changes.some(x=>x.kind==="edit"&&(x.id===c.id||
                     (x.fields.identity&&keys(x.fields.identity.value).some(k=>keys(row).includes(k)))||
                     (fresh.record.stops[x.id]&&keys(fresh.record.stops[x.id].identity.value).some(k=>keys(row).includes(k))))),
@@ -1226,8 +1233,7 @@
         }
         function deleteStop(stop,reviewedDeletion=null){return deleteStops([stop],reviewedDeletion);}
         function deletedMatch(state,stop){
-            const matching=Object.values(state.snapshot.record.tombstones).filter(t=>
-                t.addressKeys.some(k=>keys(stop).includes(k)));
+            const matching=matchingHistory(state.snapshot.record,stop);
             if(!matching.length)return null;
             requireOk(new Set(matching.map(t=>t.id)).size===1,"SYNC_DELETION_REVIEW");
             const latest=Object.values(state.snapshot.record.tombstones).filter(t=>t.id===matching[0].id)
