@@ -1405,10 +1405,9 @@
         // A restart accepts only the exact before or target of each write.
         // No external local edits are overwritten, including during recovery.
         // An interrupted incoming route may need address identities that are
-        // not yet on this device. Only use ordinary incoming projection where
-        // it cannot retire identities, change private route inputs or require a
-        // derived change to the protected route. The app's existing projection
-        // guard still applies, without its location/timing invalidation allowances.
+        // not yet on this device. The app's existing projection guard still
+        // applies to address identities, without its location/timing
+        // invalidation allowances. Defer private inputs until ordinary pull.
         function checkRecoveryPrerequisites(before,target,removed){
             
             const ids=changedIds(before.stops,target.stops);
@@ -1443,12 +1442,18 @@
                     equal(groups(v),remoteGroups(j.snapshot.record.stops[j.mapping[k]])))&&
                 equal(homeValue(j.target.home),j.snapshot.record.ownerPrivate.home.value)&&
                 j.target.homeByEnabled===(pref(j.snapshot.record).value??state.applied.homeByEnabled),"SYNC_PROJECTION_REVIEW");
-            const before=state.applied,target=j.target;
-            if(recoveryPrerequisitesOnly)checkRecoveryPrerequisites(before,target,removed);
+            const before=state.applied;
+            if(recoveryPrerequisitesOnly)checkRecoveryPrerequisites(before,j.target,removed);
             const current=byId(local.readStops()),h=local.readHome(),preference=local.readPreference();
-            requireOk(equal(current,before.stops)||equal(current,target.stops),"SYNC_LOCAL_CONFLICT");
-            requireOk(equal(h,before.home)||equal(h,target.home),"SYNC_LOCAL_CONFLICT");
-            requireOk(preference===before.homeByEnabled||preference===target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+            requireOk(equal(current,before.stops)||equal(current,j.target.stops),"SYNC_LOCAL_CONFLICT");
+            requireOk(equal(h,before.home)||equal(h,j.target.home),"SYNC_LOCAL_CONFLICT");
+            requireOk(preference===before.homeByEnabled||preference===j.target.homeByEnabled,"SYNC_LOCAL_CONFLICT");
+            // The interrupted incoming route owns its exact history. Do not
+            // invalidate that history for unrelated private input changes.
+            // Keep the actual private values in the applied baseline; the
+            // normal pull checks them even at the same shared revision.
+            const target=recoveryPrerequisitesOnly&&deletionGate()?.canWrite?.()===false?
+                {...j.target,home:h,homeByEnabled:preference}:j.target;
             const ids=changedIds(before.stops,target.stops),homeChanged=!equal(before.home,target.home);
             const displayOnly=metadataOnlyIds(before.stops,target.stops,ids);
             const pinOnly=verifiedPinOnlyIds(before.stops,target.stops,ids);
@@ -1600,8 +1605,9 @@
                 ...(displayOnly.length?{metadataOnlyIds:displayOnly}: {}),
                 ...(pinOnly.length?{verifiedPinOnlyIds:pinOnly}: {})})===true,"SYNC_ROUTE_REVIEW");
             await persist({...state,journal:{snapshot,mapping,target}});
-            await recoverProjection({recoveryPrerequisitesOnly});
-            return {projected:true,changed:ids.length,homeChanged,preferenceChanged};
+            const next=await recoverProjection({recoveryPrerequisitesOnly});
+            return {projected:true,changed:ids.length,homeChanged:!equal(before.home,next.applied.home),
+                preferenceChanged:before.homeByEnabled!==next.applied.homeByEnabled};
         }
         function reviewPending(){
             return serial(async()=>{
