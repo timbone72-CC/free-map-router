@@ -3302,3 +3302,42 @@ test("incoming route recovery accepts verified retirement or private Home change
         assert.equal(f.calls.length,0);
     }
 });
+
+test("deleted duplicate aliases do not strand a surviving property's mixed workbook address batch",async()=>{
+    const f=fixture(),raw="10 SWH Ave, Test, OK 00000",alt="10 S WH Ave, Test, OK 00000";
+    const a=stop("survivor","10 SW H Ave, Test, OK 00000",{latitude:35.1,longitude:-99.1,pinStatus:"manual"});
+    const retired=stop("retired","10 S W H Ave, Test, OK 00000",{addressAliases:[raw,alt]});
+    const b=stop("second","20 S ADDLE ROCK DR, Test, OK 00000");
+    const sid=f.seed(a),rid=f.seed(retired),bid=f.seed(b),c=f.controller();
+    await c.initialize(f.snapshot(),{[a.id]:sid,[retired.id]:rid,[b.id]:bid});
+    await c.deleteStop(retired);assert.equal((await c.resume()).pending,0);
+    const other=await f.otherDevice({[a.id]:sid,[b.id]:bid});
+    const next=stop(a.id,a.address,{...a,addressAliases:[raw,alt]});
+    const second=stop(b.id,b.address,{...b,addressAliases:["20 SADDLE ROCK DR, Test, OK 00000"]});
+    const added=[11,12,13].map(n=>stop("local-"+n,n+" Example St"));
+    const before=f.local.readStops();
+    f.online(false);await c.saveStops([next,second,...added],before);f.online(true);
+    const settled=await c.resume();
+    assert.equal(settled.pending,0);
+    assert.deepEqual(f.record().stops[sid].identity.value.addressAliases,[raw,alt]);
+    assert.equal(f.record().stops[sid].pin.value.pinStatus,"manual");
+    assert.ok(f.record().tombstones[rid+":1"]);
+    assert.equal(Object.keys(f.record().stops).length,5);
+    assert.deepEqual(f.record().stops[bid].identity.value.addressAliases,second.addressAliases);
+    assert.equal(await c.withVerifiedWorkbookReferences(f.local.readStops(),[next.id,second.id,...added.map(s=>s.id)],()=>true),true);
+    await other.controller.resume();
+    assert.equal(other.local.readStops().length,5);
+    assert.deepEqual(other.local.readStops().find(s=>s.id==="other-"+a.id).addressAliases,[raw,alt]);
+    // Retaining both historical records must not make the survivor's next
+    // intentional deletion/re-add ambiguous, nor revive the former duplicate.
+    await c.deleteStop(next);assert.equal((await c.resume()).pending,0);
+    const replacement=stop("replacement",a.address,{addressAliases:[raw,alt]});
+    assert.equal(await c.wasDeleted(replacement),true);
+    await c.readdStop(replacement);assert.equal((await c.resume()).pending,0);
+    assert.equal(f.record().stops[sid].generation,2);
+    assert.ok(f.record().tombstones[rid+":1"]);
+    assert.ok(f.record().tombstones[sid+":1"]);
+    const current=f.local.readStops().find(s=>s.address===a.address);
+    assert.ok(current);
+    assert.equal(await c.withVerifiedWorkbookReferences(f.local.readStops(),[current.id],()=>true,{currentReaddIds:[current.id]}),true);
+});

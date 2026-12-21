@@ -4,7 +4,7 @@
 // the caller must resolve trusted workspace/device context and authorization.
 const { createHash, randomUUID } = require("node:crypto");
 const { isDeepStrictEqual: equal } = require("node:util");
-const { addressKey, normalizeAddress, normalizeAddressAliases } = require("./contract.js");
+const { addressKey, normalizeAddress, normalizeAddressAliases, latestAddressTombstones } = require("./contract.js");
 
 const LIMITS = Object.freeze({ recordBytes: 10 * 1024 * 1024, operationBytes: 64 * 1024,
     changes: 100, stops: 5000, tombstones: 10000, receipts: 10000, aliases: 64 });
@@ -83,8 +83,23 @@ function claims(record) {
     };
     for (const stop of Object.values(record.stops))
         for (const key of keysFor(stop.identity.value)) claim(key, stop.id);
+    // Deleted identities reserve unclaimed keys, not a second live owner.
+    // A later authorized alias edit can own the key without rewriting history.
+    const history = latestAddressTombstones(record);
     for (const tomb of Object.values(record.tombstones))
-        for (const key of tomb.addressKeys) claim(key, tomb.id);
+        for (const key of tomb.addressKeys) {
+            const latest = history.get(key);
+            requireValid(latest.deletedRevision !== tomb.deletedRevision || latest.id === tomb.id,
+                "IDENTITY_CONFLICT");
+        }
+    for (const [key, tomb] of history) {
+        const owner = owners.get(key);
+        if (!owner) owners.set(key, tomb.id);
+        else if (owner !== tomb.id) {
+            requireValid(!record.stops[tomb.id] &&
+                record.stops[owner].identity.revision > tomb.deletedRevision, "IDENTITY_CONFLICT");
+        }
+    }
     return owners;
 }
 function validateRecord(record) {
@@ -249,7 +264,8 @@ function applyOperation(record, op, context) {
             requireValid(matches.size <= 1, "IDENTITY_CONFLICT");
             if (matches.size) {
                 const existingId = [...matches][0], existing = next.stops[existingId];
-                requireValid(!Object.values(next.tombstones).some(t => t.id === existingId &&
+                requireValid(!Object.values(next.tombstones).some(t =>
+                    (t.id === existingId || t.addressKeys.some(k => keysFor(c.identity).includes(k))) &&
                     t.deletedRevision > op.baseRevision), "STALE_DELETION");
                 requireValid(existing && keysFor(c.identity).every(k => keysFor(existing.identity.value).includes(k)),
                     "DELETED_OR_CONFLICTING_IDENTITY");
@@ -278,6 +294,11 @@ function applyOperation(record, op, context) {
             requireValid(!existing && t && t.deletedRevision === c.deletedRevision &&
                 !Object.values(next.tombstones).some(other => other.id === c.id && other.generation > c.generation) &&
                 keysFor(c.identity).some(k => t.addressKeys.includes(k)), "STALE_DELETION");
+            // A former duplicate cannot reappear after one of its exact
+            // keys was adopted by a surviving identity, even if omitted here.
+            const owners = claims(next);
+            requireValid(t.addressKeys.every(k => owners.get(k) === c.id) &&
+                keysFor(c.identity).every(k => !owners.has(k) || owners.get(k) === c.id), "IDENTITY_CONFLICT");
             requireValid(context.canDelete(c.id, c) === true, "PROTECTED_REFERENCE");
             requireValid(positive(c.generation + 1), "SHARED_LIMIT");
             next.stops[c.id] = stopFrom(c, c.id, c.generation + 1, revision);
@@ -294,7 +315,21 @@ function applyOperation(record, op, context) {
         for (const [f, delta] of Object.entries(c.fields)) {
             const old = existing[f];
             if (f === "pin") protectedPin(old.value, delta.value);
-            if (f === "identity") requireValid(keysFor(old.value).every(k => keysFor(delta.value).includes(k)), "ALIAS_HISTORY_REQUIRED");
+            if (f === "identity") {
+                const previous = keysFor(old.value);
+                requireValid(previous.every(k => keysFor(delta.value).includes(k)), "ALIAS_HISTORY_REQUIRED");
+                const history = latestAddressTombstones(next);
+                for (const key of keysFor(delta.value).filter(k => !previous.includes(k))) {
+                    const tomb = history.get(key);
+                    if (!tomb || tomb.id === c.id) continue;
+                    // Only an alias addition to an already live exact property
+                    // may adopt a retired duplicate's key. Never rename into it
+                    // or accept intent that predates the observed deletion.
+                    requireValid(addressKey(old.value.address) === addressKey(delta.value.address) &&
+                        !next.stops[tomb.id], "IDENTITY_CONFLICT");
+                    requireValid(tomb.deletedRevision <= op.baseRevision, "STALE_DELETION");
+                }
+            }
             existing[f] = version(old, delta.baseFieldRevision, delta.value);
         }
         claims(next);
