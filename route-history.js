@@ -1423,20 +1423,20 @@
             });
             Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
             Object.defineProperty(next, EXPECTED_REPLAN_BASIS, { value: JSON.stringify(plan) });
-            // Shared property corrections use one route writer regardless
-            // of whether optimization included a portable schedule. Record
-            // the exact before-image at the point of invalidation.
-            const addressTiming = ids.size > 0;
+            // Keep the existing property correction record. Home changes
+            // also need its exact before-image when discarding a schedule;
+            // unscheduled timing can be verified against acknowledged work.
+            const recordTiming = ids.size > 0 || plan.days.some((day,i)=>
+                day.google?.schedule && !days[i].google?.schedule);
             const gate=root.FMRLocalWorkWriterGate;
-            if(addressTiming && gate?.readBoundary){
+            if(recordTiming && gate?.readBoundary){
                 const b=gate.readBoundary();
                 // Retrying a prepared write is safe only while its exact
                 // original work is still present.
                 if(isTimingInvalidationBoundary(b)&&
                     gate.boundaryState(b)==="prepared")gate.clearBoundary(b);
             }
-            const saved = writeRouteHistory(storage, next, null,
-                addressTiming ? {recordRouteSlot:true} : {});
+            const saved = writeRouteHistory(storage, next, null, {recordRouteSlot:recordTiming});
             if (JSON.stringify(saved.activePlan) !== JSON.stringify(next.activePlan) ||
                 JSON.stringify(readRouteHistory(storage)) !== JSON.stringify(saved))
                 throw new Error("Route timing invalidation could not be verified. Shared change not saved.");
@@ -2584,6 +2584,7 @@
             invalidateStopPinTiming,
             invalidateSharedTiming,
             isTimingInvalidationBoundary,
+            onlyDerivedTimingChanged,
             prepareRemainingReplan,
             completeActivePlanStop,
             STORAGE_KEY,
