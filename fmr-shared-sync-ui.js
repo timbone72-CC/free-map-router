@@ -210,6 +210,21 @@
                 pending:history?.pending??null
             };
         }
+        function showRouteReview(label,history){
+            const summary=historySummary(history),plan=summary.activePlan;
+            const count=(n,word)=>n+" "+word+(n===1?"":"s");
+            const stops=snapshot=>Array.isArray(snapshot?.routeIds)?count(snapshot.routeIds.length,"stop"):"not set";
+            const parts=[plan?count(summary.days,"planned day"):"no active plan"];
+            const index=plan?.days?.findIndex(day=>day.dayId===plan.activeDayId)??-1;
+            if(index>=0){
+                const day=plan.days[index],date=day.dayContext?.routeDate;
+                parts.push("active Day "+(index+1)+(date?" ("+date+")":""),
+                    "Google: "+stops(day.google),"Basic: "+stops(day.basic));
+            }
+            parts.push(summary.pending?"pending workbook preview: "+stops(summary.pending):"no pending workbook preview");
+            addLine(doc,details,label+": "+parts.join("; ")+".");
+            show(label,summary);
+        }
         function reviewButton(label,inspect,accept,mode){
             const b=addButton(controls,label,()=>run(async()=>{
                 invalidate();
@@ -227,8 +242,8 @@
                         show("Exact queued operations",review.queuedOperations);
                     }
                 }
-                show("Current route",historySummary(current.history));
-                show("Shared route",historySummary(projection.target.history));
+                showRouteReview("Current route",current.history);
+                showRouteReview("Shared route",projection.target.history);
                 if(mode==="superseded"){
                     show("Current work records",{gigs:current.gigs,planning:current.planning});
                     show("Proposed work records",{gigs:review.proposed.gigs,planning:review.proposed.planning});
