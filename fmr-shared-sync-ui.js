@@ -54,6 +54,9 @@
             const message=storageMessage(state);if(message)return message;
             if(["SYNC_ROUTE_REVIEW","SYNC_PROTECTED_REFERENCE"].includes(state.code))
                 return "Sync waiting for route or work review. Saved work kept.";
+            if(state.code==="IDENTITY_CONFLICT"||state.code==="FIELD_CONFLICT")
+                return (state.code==="IDENTITY_CONFLICT"?"Address conflict":"Shared data conflict")+
+                    " — Settings > Review pending changes. Saved work kept.";
             return "Sync needs review. Saved work kept.";
         }
         const count=state.pending??state.count??0;

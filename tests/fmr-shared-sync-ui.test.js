@@ -241,6 +241,26 @@ test("shared header never claims success while route synchronization is unconfir
     routeEvent({status:"unchanged"});
     assert.equal(header.textContent,"Shared data synced");
 });
+test("address conflict status directs the operator to the existing pending review",async()=>{
+    const f=fixture({initial:true});
+    let result={pending:1,paused:true,code:"IDENTITY_CONFLICT"},reviews=0;
+    f.controller.resume=async()=>result;
+    f.controller.reviewPending=async()=>{reviews++;return {entries:[],resolvable:false};};
+    await ui.mount(f.root,f);
+    const header=f.nodes.get("fmrSharedSyncHeader"),status=f.nodes.get("fmrSharedSyncStatus");
+    assert.equal(await f.root.boundController.resume(),result);
+    assert.equal(header.textContent,"Address conflict — Settings > Review pending changes. Saved work kept.");
+    assert.equal(status.textContent,header.textContent);
+    assert.equal(reviews,0);
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    assert.equal(reviews,1);
+    result={pending:1,paused:true,code:"FIELD_CONFLICT"};
+    assert.equal(await f.root.boundController.resume(),result);
+    assert.equal(header.textContent,"Shared data conflict — Settings > Review pending changes. Saved work kept.");
+    result={pending:0,paused:false};
+    await f.root.boundController.resume();
+    assert.equal(header.textContent,"Shared data synced");
+});
 test("periodic sync skips busy, offline, hidden and unresolved reviews; resumes safe transient pauses",async()=>{
     const f=fixture({initial:true});
     let passes=0,result={pending:0,paused:false};
