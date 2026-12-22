@@ -64,6 +64,32 @@
     function addLine(doc,container,text){
         const p=doc.createElement("p");p.textContent=text;container.appendChild(p);
     }
+    function addressIdentity(v){
+        return v&&typeof v==="object"&&Object.keys(v).length===2&&
+            typeof v.address==="string"&&Array.isArray(v.addressAliases)&&
+            v.addressAliases.every(alias=>typeof alias==="string");
+    }
+    function showPendingField(doc,container,f){
+        const evidence=f.field+": This device: "+format(f.local)+" | Shared: "+format(f.shared);
+        if(f.field!=="identity"||!addressIdentity(f.local)||!addressIdentity(f.shared)){
+            addLine(doc,container,evidence);
+            return;
+        }
+        if(f.local.address===f.shared.address)
+            addLine(doc,container,"Saved address: matches ("+f.local.address+")");
+        else{
+            addLine(doc,container,"This device — saved address: "+f.local.address);
+            addLine(doc,container,"Shared — saved address: "+f.shared.address);
+        }
+        const aliases=v=>v.addressAliases.length?v.addressAliases.join("; "):"None";
+        addLine(doc,container,"This device — alternate spellings: "+aliases(f.local));
+        addLine(doc,container,"Shared — alternate spellings: "+aliases(f.shared));
+        const diagnostic=doc.createElement("details"),summary=doc.createElement("summary");
+        summary.textContent="Technical identity details";
+        diagnostic.appendChild(summary);
+        addLine(doc,diagnostic,evidence);
+        container.appendChild(diagnostic);
+    }
     function showDifferences(doc,container,review){
         container.replaceChildren();
         addLine(doc,container,review.localCount+" local addresses; "+review.sharedCount+" shared addresses.");
@@ -437,13 +463,14 @@
                     const review=await controller.reviewPending();
                     if(Number.isInteger(review.localCount)&&Number.isInteger(review.sharedCount))
                         addLine(doc,details,review.localCount+" local addresses; "+review.sharedCount+" shared addresses.");
-                    if(state.code)addLine(doc,details,"Sync status: "+state.code);
+                    if(state.code)addLine(doc,details,state.code==="IDENTITY_CONFLICT"?
+                        "Address identity needs review (IDENTITY_CONFLICT)":"Sync status: "+state.code);
                     if(!review.entries.length){addLine(doc,details,"No pending address operations. If sync is deferred, finish the protected route or edit, then Sync now.");return;}
                     for(const e of review.entries){
                         addLine(doc,details,(e.confirmed?"Confirmed, awaiting local application":"Pending")+" — "+e.operationId);
                         for(const c of e.changes){
                             addLine(doc,details,(c.address??c.kind));
-                            for(const f of c.fields??[])addLine(doc,details,f.field+": This device: "+format(f.local)+" | Shared: "+format(f.shared));
+                            for(const f of c.fields??[])showPendingField(doc,details,f);
                         }
                     }
                     if(review.resolvable){
