@@ -2011,7 +2011,7 @@
             return next;
         }
 
-        function workbookRouteRelation(history, sourceUpdatedAt) {
+        function workbookRouteRelation(history, sourceUpdatedAt, routeAddition = null) {
             const normalized = normalizeRouteHistory(history);
             const incomingTimestamp = normalizedTimestamp(sourceUpdatedAt);
             if (!incomingTimestamp) {
@@ -2032,6 +2032,11 @@
                 return "newer";
             }
             if (incomingTimestamp < latestTimestamp) return "older";
+            // A verified addition may correct a replacement preview of the
+            // exact same export, but never an active or newer route.
+            if (routeAddition && normalized.pending?.sourceUpdatedAt === incomingTimestamp &&
+                !normalized.pending.routeAddition && activeWorkbookSource(normalized) === routeAddition &&
+                routeAddition < incomingTimestamp) return "newer";
             return normalized.pending?.sourceUpdatedAt === incomingTimestamp
                 ? "pending"
                 : "same";
@@ -2057,6 +2062,7 @@
             const result = workbookRouteRelation(
                 normalized,
                 sourceUpdatedAt,
+                routeAddition,
             );
             if (result !== "newer") {
                 return { history: normalized, result };

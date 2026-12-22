@@ -471,3 +471,50 @@ test("acknowledge an already assigned workbook resend without changing route con
     assert.equal(result.history.activePlan.planId, active.activePlan.planId);
     assert.equal(stageWorkbookRoute(result.history, [], updated, null, {}, {}, null, updated).result, "same");
 });
+
+test("verified same-export addition corrects a replacement preview without reviving removed work", () => {
+    const api = require("../route-history.js");
+    const { parseAddressInbox, selectWorkbookAddition } = require("../inbox.js");
+    const base = "2026-12-21T12:00:00.000Z";
+    const first = "2026-12-21T13:00:00.000Z";
+    const now = "2026-12-21T14:00:00.000Z";
+    const ids = ["done", "a", "b", "removed", "resend"];
+    const valid = new Set(ids);
+    const orders = Object.fromEntries(ids.map(id => [id, [id.toUpperCase()]]));
+    const rows = ids.map((id, index) => ({
+        address: (100 + index) + " Example St, Clinton, OK 73601", orderIds: orders[id],
+        expectedPay: 10, expectedPayComplete: true,
+    }));
+    const raw = JSON.stringify({ app: "free-map-router", inboxVersion: 1,
+        source: "InspectorADE Repeat Job Predictor - LIVE", updatedAt: now, addresses: rows,
+        routeAddition: { baseUpdatedAt: base, batches: [
+            { sourceUpdatedAt: first, orderIds: ["RESEND"] },
+            { sourceUpdatedAt: now, orderIds: ["RESEND"], resendAddresses: [rows[4]] },
+        ] },
+    });
+    const started = api.startPendingRoute(api.stageWorkbookRoute(null, ["done", "a", "b"], first,
+        valid, orders).history, valid).history;
+    const active = api.completeActivePlanStop(started, "done", valid, "2026-12-21T13:05:00Z");
+    const wrong = api.stageWorkbookRoute(active, ids, now, valid, orders).history;
+    const inbox = parseAddressInbox(raw);
+    const source = api.activeWorkbookSource(wrong);
+    const selected = selectWorkbookAddition(raw, inbox, source, [], active.activePlan.workItems.map(w => w.workItemId));
+    assert.deepEqual(selected.addresses.flatMap(row => row.orderIds), ["RESEND"]);
+    assert.equal(api.workbookRouteRelation(wrong, now), "pending");
+    assert.equal(api.workbookRouteRelation(wrong, now, base), "pending");
+    assert.equal(api.workbookRouteRelation(wrong, now, source), "newer");
+    const storage = memoryStorage();
+    api.writeRouteHistory(storage, wrong, valid);
+    const corrected = api.writeVerifiedPendingWorkbookRoute(storage, ["resend"], now, valid,
+        { resend: ["RESEND"] }, { resend: { expectedPay: 10, expectedPayComplete: true } }, null, {}, source);
+    assert.equal(corrected.result, "newer");
+    assert.deepEqual(corrected.history.pending.routeIds, ["resend"]);
+    assert.equal(corrected.history.pending.routeAddition, first);
+    assert.deepEqual(corrected.history.activePlan, active.activePlan);
+    assert.deepEqual(api.readRouteHistory(storage, valid), corrected.history);
+    assert.throws(() => api.startPendingRoute(corrected.history), /Use Find Best Position/);
+    assert.equal(api.stageWorkbookRoute(corrected.history, ["resend"], now, valid,
+        orders, null, null, source).result, "pending");
+    assert.equal(api.stageWorkbookRoute(corrected.history, ["removed"], first, valid,
+        orders, null, null, source).result, "older");
+});
