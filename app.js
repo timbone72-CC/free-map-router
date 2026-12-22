@@ -4178,13 +4178,14 @@ async function syncWorkbookInboxFrom(
         }
         const corrections = await loadPermanentAddressCorrections();
         streetCorrectionRecord = corrections;
+        if (inbox.routeAddition) additionBase = globalThis.FMRRouteHistory.activeWorkbookSource(routeHistory);
         const inboxRelation = workbookRouteRelation(
             routeHistory,
             inbox.updatedAt,
+            additionBase,
         );
         if (inbox.routeAddition && (inboxRelation === "older" || inboxRelation === "same")) return inboxRelation;
         if (inbox.routeAddition) {
-            additionBase = globalThis.FMRRouteHistory.activeWorkbookSource(routeHistory);
             const pending = routeHistory.pending?.routeAddition ? routeHistory.pending : null;
             inbox = selectWorkbookAddition(rawInbox, inbox, additionBase,
                 Object.values(pending?.orderIdsByStopId || {}).flat(),
@@ -4311,7 +4312,7 @@ async function syncWorkbookInboxFrom(
                         if ((verifiedStops?JSON.stringify(jobs)!==JSON.stringify(verifiedStops):jobs!==expectedJobs) || routeProjectionBusyReason() ||
                             (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) ||
                             (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count()) ||
-                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt)!=="newer")
+                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt,additionBase)!=="newer")
                             return review();
                         // Rebuild exact Order IDs against the acknowledged
                         // local identities, including interrupted creates.
