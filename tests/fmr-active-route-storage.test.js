@@ -4040,7 +4040,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
         homeByTime:"17:00",timeZone:"America/Chicago"};
     async function startThroughActualHandler(d,approved=true){
         const source=require("node:fs").readFileSync(require("node:path").join(__dirname,"../app.js"),"utf8");
-        const from=source.indexOf("if (els.startNewRoute) {");
+        const from=source.indexOf("\nif (els.startNewRoute) {\n    els.startNewRoute.addEventListener(");
         const to=source.indexOf("function openGoogleInsertionCityPicker",from);
         assert.ok(from>=0&&to>from);
         let click;

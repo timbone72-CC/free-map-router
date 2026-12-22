@@ -815,6 +815,7 @@ test("manual workbook check uses shared session and existing import owner, not b
         updatedAt: "2026-11-29T12:00:00Z", planningDate: "2026-12-01", addresses: [{ address: "100 Main St, Elk City, OK" }] };
     let applied;
     const context = {
+        routeHistory: { pending: null },
         FMRStartup: {}, FMRRouteConnection: { async request(kind) { assert.equal(kind, "workbookInbox"); return inbox; } },
         els: { checkWorkbookRoute: { disabled: false }, workbookRouteCheckStatus: { textContent: "" } },
         requestDriveToken() { assert.fail("legacy token requested"); },

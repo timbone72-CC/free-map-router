@@ -59,6 +59,7 @@ test("checking workbook updates adjacent check status rather than route-driving 
     const checkStatus = { textContent: "" };
     const drivingStatus = { textContent: "Driving to the next stop" };
     const sandbox = {
+        routeHistory: { pending: null },
         els: {
             checkWorkbookRoute: { disabled: false },
             workbookRouteCheckStatus: checkStatus,
