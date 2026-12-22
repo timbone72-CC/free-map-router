@@ -146,6 +146,49 @@ test("protected Home pin review identifies the exact head and requires confirmat
     f.root.confirm=msg=>{assert.match(msg,/Other pending address saves are kept and retried/);return true;};
     await button.events.click();assert.deepEqual(accepted,["home"]);
 });
+test("pending identity review shows exact addresses and aliases in readable form",async()=>{
+    const f=fixture({initial:true}),accepted=[];
+    const local={address:"100 Example Ave",addressAliases:["100 EXAMPLE AVE","100 Example Avenue"]};
+    const shared={address:"100 Example Ave",addressAliases:[]};
+    f.controller.resume=async()=>({pending:1,paused:true,code:"IDENTITY_CONFLICT"});
+    f.controller.reviewPending=async()=>({resolvable:true,entries:[{operationId:"identity-op",changes:[
+        {kind:"edit",address:shared.address,fields:[{field:"identity",local,shared}]}]}]});
+    f.controller.acceptSharedReview=async id=>accepted.push(id);
+    await ui.mount(f.root,f);
+    await f.root.boundController.resume();
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    const details=f.nodes.get("fmrSharedSyncDetails");
+    const lines=details.children.map(e=>e.textContent);
+    assert.ok(lines.includes("Address identity needs review (IDENTITY_CONFLICT)"));
+    assert.ok(lines.includes("Saved address: matches (100 Example Ave)"));
+    assert.ok(lines.includes("This device — alternate spellings: 100 EXAMPLE AVE; 100 Example Avenue"));
+    assert.ok(lines.includes("Shared — alternate spellings: None"));
+    const diagnostic=details.children.find(e=>e.children.some(c=>c.textContent==="Technical identity details"));
+    assert.ok(diagnostic);
+    assert.ok(diagnostic.children.some(c=>c.textContent.includes(JSON.stringify(local))&&c.textContent.includes(JSON.stringify(shared))));
+    const button=details.children.find(e=>e.textContent==="Use shared values");
+    assert.ok(button);
+    f.root.confirm=()=>false;await button.events.click();assert.deepEqual(accepted,[]);
+    f.root.confirm=()=>true;await button.events.click();assert.deepEqual(accepted,["identity-op"]);
+});
+test("pending identity review distinguishes changed addresses and preserves unknown evidence",async()=>{
+    const f=fixture({initial:true});
+    f.controller.reviewPending=async()=>({resolvable:false,entries:[{operationId:"other-op",changes:[
+        {kind:"edit",address:"200 Example St",fields:[
+            {field:"identity",local:{address:"100 Example Ave",addressAliases:[]},shared:{address:"200 Example St",addressAliases:["200 Example Street"]}},
+            {field:"identity",local:{unrecognized:"value"},shared:null},
+            {field:"notes",local:"local note",shared:"shared note"}]},
+        {kind:"create",address:"300 Example St"}]}]});
+    await ui.mount(f.root,f);
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    const lines=f.nodes.get("fmrSharedSyncDetails").children.map(e=>e.textContent);
+    assert.ok(lines.includes("This device — saved address: 100 Example Ave"));
+    assert.ok(lines.includes("Shared — saved address: 200 Example St"));
+    assert.ok(lines.includes('identity: This device: {"unrecognized":"value"} | Shared: Not set'));
+    assert.ok(lines.includes("notes: This device: local note | Shared: shared note"));
+    assert.ok(lines.includes("300 Example St"));
+    assert.ok(!lines.includes("Use shared values"));
+});
 test("workbook preflight returns actual synchronization status and post-import retry waits for a fresh pass",async()=>{
     const f=fixture({initial:true});
     let release,passes=0;
