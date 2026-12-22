@@ -1,12 +1,25 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** PR #380 candidate active; Priority 1 synchronization correction package accepted and closed at its bounded device-acceptance checkpoint. Phase 2K remains active; Priority 2 is not yet authorized. See current synchronization checkpoint.
+**Status:** PR #382 candidate active; 38-job workbook route recovery accepted on both phones. Priority 1 remains closed at its bounded acceptance checkpoint; Priority 2 receiver and workbook exporter released, with correction-memory field acceptance still bounded to observed evidence. Phase 2K remains active.
 
 **Updated:** 2026-12-21
 
 **Primary repo:** `timbone72-CC/free-map-router`
 
-## Current synchronization checkpoint — 2026-12-21 Central: Priority 1 accepted
+## Current synchronization checkpoint — 2026-12-21 Central: 38-job route recovery accepted
+
+**Owner-authorized Level 1 documentation closeout.** Record the successful recovery without altering runtime, work data, workbook handoff, or release pins.
+
+- Priority 2 consolidated batch: [FRN PR #371](https://github.com/timbone72-CC/free-map-router/pull/371), merge `57260b176a6af5e161cf2cfb3d536d98029abf34`, and [workbook PR #60](https://github.com/timbone72-CC/inspectorade-drop-forecast-workbook-audit/pull/60), merge `a872caae23f5964cf253c70b3abccaa02b11c032`. Corrected exact raw/formatted alias resolution and order-dependent loss of the existing workbook originalAddress field. Exact-head automated checks 1512/1512 FRN and 562/562 workbook, plus independent preservation passed; existing simulated producer/receiver workflow preserved ID, manual pin, both work orders, pay and repeat-import idempotence. FRN candidate `fmr-route-optimizer-pr371-57260b1` activated first; authorized workbook Apps Script push followed, all 49 files verified against the merged source. No new storage or writer gate bypass.
+- The owner reported a persistent synchronization failure beginning before Priority 2 deployment: no device received the new route. Read-only inbox inspection confirmed 38 work orders for Dec 22 and a stale active route; UI showed SYNC_PENDING_REVIEW, then IDENTITY_CONFLICT (486 local / 483 shared addresses), two pending identity edits and three additions. Shared revision 108 confirmed two aliases of a surviving manual-pinned address were still claimed by another, retired duplicate's generation-1 and generation-2 tombstones (deletion revisions 100 and 108); exact pending envelope base and original introducing commit were not established.
+- [PR #382](https://github.com/timbone72-CC/free-map-router/pull/382) corrects that evidenced conflict in existing shared-address ownership: verified current alias adoption without deleting history, reviving the retired duplicate, changing the writer gate, or weakening live-identity, stale-intent and generation checks. 145/145 focused tests passed, including two-device mixed batch settlement and later legitimate deletion/re-add. Exact head `824430afcd58f460ff6be1710f717becf9adcbed`: [GitHub verification](https://github.com/timbone72-CC/free-map-router/actions/runs/50927278187) 1514/1514 passed, zero failures/skips; independent frn/feature-preservation passed. Protected merge `b548f5c501fa7d2fd20c9b3a3533c529fa1f4e5e`.
+- [Cloud Build](https://console.cloud.google.com/cloud-build/builds/9a55175c-10cc-45f2-8079-c1ca7e2d6e5d?project=170117881136) SUCCESS; read-only preflight and separately authorized activation exit 0. Candidate `fmr-route-optimizer-pr382-b548f5c`, image digest `sha256:7424225493d56d413e1c992eec867d5e3e828666b9f3f140e0935011099f04b5`. Production `fmr-route-optimizer-pr356-50b0ff6` remains 100%; previous candidate `fmr-route-optimizer-pr371-57260b1` retained for immediate rollback, earlier #380 and #373 retained. No production promotion or additional workbook deployment.
+- **Bounded live acceptance:** after the owner retried synchronization, the laptop showed “Addresses synced” and “New Route Available — 38 jobs”; route/gig sync still reported review at that point. Directed the owner to Start New Route and check both phones; the owner replied “works on both.” The 38-job recovery and two-phone synchronization are accepted, not a separately traced receipt or proof of every pin, corrected-address, route-order, restart, or deletion scenario. No clearing or artificial test route requested. Priority 1 remains accepted; no further recovery development authorized absent evidence.
+- **Next checkpoint:** ordinary field use and observation of previously corrected addresses/pins on the next normal workbook import. No new test route, safeguard, monitoring system, infrastructure, or further deployment authorized. Priority 2 broader correction-memory acceptance is not inferred solely from this recovered route.
+
+**Change record:** roadmap only, baseline `b548f5c501fa7d2fd20c9b3a3533c529fa1f4e5e`; existing required PR checks and protected merge apply. No runtime, data, tests, workflow, permissions, release or promotion changes; rollback via protected revert. Earlier checkpoints remain historical evidence.
+
+## Historical synchronization checkpoint — 2026-12-21 Central: Priority 1 accepted
 
 **Owner-authorized Level 1 documentation closeout.** Priority 1 synchronization simplification is complete at the agreed acceptance boundary. No workbook/router integration impact from this documentation edit.
 
