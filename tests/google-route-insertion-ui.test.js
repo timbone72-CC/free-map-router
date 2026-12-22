@@ -932,3 +932,31 @@ test("actual gig placement uses default and explicit durations without saving pl
     assert.deepEqual(result.google.gigIdsByStopId, current.google.gigIdsByStopId);
     assert.deepEqual(result.basic, current.basic);
 });
+
+test("existing Workbook panel shows the added address and Find Best Position, then disappears on acceptance", () => {
+    const vm = require("node:vm");
+    const fragment = app.slice(app.indexOf("function renderNewRouteAvailable()"), app.indexOf("async function addPendingWorkbookJob()"));
+    const h = setup();
+    const current = h.current();
+    const sourceUpdatedAt = "2026-11-20T16:00:00.000Z";
+    const staged = RouteHistory.stageWorkbookRoute(current, ["new"], sourceUpdatedAt, ids,
+        { new: ["NEW-ORDER"] }, { new: { expectedPay: 10, expectedPayComplete: true } },
+        null, current.google.sourceUpdatedAt).history;
+    RouteHistory.writeRouteHistory(h.storage, staged, ids);
+    const context = { routeHistory: h.current(), googleInsertionBusy: false,
+        jobs: [{ id: "new", address: "150 New Ave" }], FMRRouteHistory: RouteHistory,
+        els: { newRouteAvailable: {}, newRouteAvailableStatus: {}, startNewRoute: {} } };
+    vm.runInNewContext(fragment + "\nthis.render = renderNewRouteAvailable;", context);
+    context.render();
+    assert.equal(context.els.newRouteAvailable.hidden, false);
+    assert.equal(context.els.newRouteAvailableStatus.textContent, "New Job Available — 150 New Ave");
+    assert.equal(context.els.startNewRoute.textContent, "Find Best Position");
+    assert.equal(context.els.startNewRoute.disabled, false);
+    const pending = h.current();
+    context.routeHistory = RouteHistory.commitGoogleInsertion(h.storage, {
+        ...h.insertion(), planRevision: pending.activePlan.revision,
+    }, ids);
+    context.render();
+    assert.equal(context.els.newRouteAvailable.hidden, true);
+    assert.equal(context.els.startNewRoute.textContent, "Start New Route");
+});

@@ -500,7 +500,9 @@
         }
         dayContext = validation.dayContext;
 
-        const projection = planningRuntime.projectRoute(googleSnapshot);
+        const additionSnapshot = snapshot.insertion && routeHistoryContract.googleInsertionWorkbookSnapshot?.(
+            history, snapshot.insertion.newStopId);
+        const projection = planningRuntime.projectRoute(additionSnapshot || googleSnapshot);
         if (!projection?.complete) {
             throw new GoogleRouteBrowserError(
                 "MISSING_SERVICE_DURATION",

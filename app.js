@@ -91,6 +91,7 @@ const {
     formatInboxImportStatus,
     isAddressInboxExportedToday,
     parseAddressInbox,
+    selectWorkbookAddition,
 } = globalThis.FMRInbox;
 const {
     addStreetCorrectionRule,
@@ -1890,7 +1891,8 @@ function googleInsertionCandidates(current = readRouteHistory(localStorage, save
     if (!current.google?.routeIds?.length) return [];
     const routeApi = globalThis.FMRRouteHistory;
     return jobs
-        .filter((job) => routeApi.canInsertSavedStop(current, job.id, { repositionGig: true }))
+        .filter((job) => routeApi.canInsertSavedStop(current, job.id, { repositionGig: true }) &&
+            !(current.google.routeIds.includes(job.id) && routeApi.workbookAdditionForStop(current, job.id)))
         .map((job) => ({
             id: job.id,
             address: job.address,
@@ -1961,7 +1963,8 @@ function renderGoogleInsertionChoices() {
         const option = document.createElement("option");
         option.value = candidate.id;
         option.textContent = candidate.address +
-            (current.google.routeIds.includes(candidate.id) ? " — Manual Job (move)" : "");
+            (globalThis.FMRRouteHistory.workbookAdditionForStop(current, candidate.id) ? " — Workbook Job (add)" :
+                current.google.routeIds.includes(candidate.id) ? " — Manual Job (move)" : "");
         select.appendChild(option);
     }
     select.value = candidates.some((entry) => entry.id === selected)
@@ -2139,11 +2142,73 @@ function renderNewRouteAvailable() {
     const pending = routeHistory.pending;
     const hasPending = Boolean(pending?.routeIds.length);
     els.newRouteAvailable.hidden = !hasPending;
+    if (pending?.routeAddition && hasPending) {
+        const stopId = pending.routeIds.find(id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id)) || pending.routeIds[0];
+        const address = jobs.find(job => job.id === stopId)?.address || "Saved address";
+        const eligible = globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, stopId);
+        if (els.newRouteAvailableStatus) els.newRouteAvailableStatus.textContent =
+            "New Job Available — " + address + (eligible ? "" : " — needs route review");
+        if (els.startNewRoute) {
+            els.startNewRoute.textContent = "Find Best Position";
+            els.startNewRoute.disabled = !eligible || googleInsertionBusy;
+        }
+        return;
+    }
+    if (els.startNewRoute) els.startNewRoute.textContent = "Start New Route";
     if (els.startNewRoute) els.startNewRoute.disabled = !hasPending;
     if (els.newRouteAvailableStatus) {
         els.newRouteAvailableStatus.textContent = hasPending
             ? `New Route Available — ${pending.routeIds.length} job${pending.routeIds.length === 1 ? "" : "s"}.`
             : "";
+    }
+}
+
+async function addPendingWorkbookJob() {
+    const stopId = routeHistory.pending?.routeAddition && routeHistory.pending.routeIds.find(
+        id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+    if (!stopId || googleInsertionBusy) return;
+    const status = els.workbookRouteCheckStatus || els.routeStatus;
+    try {
+        // A background-only preview does not authorize a shared route write.
+        // Use the existing explicit workbook check to publish it first.
+        if (globalThis.FMRLocalWorkWriterGate?.readBoundary()?.kind === "local-only") {
+            const result = await checkWorkbookRouteFromDrive();
+            if (!["newer", "pending"].includes(result)) return;
+        }
+        const history = readRouteHistory(localStorage, savedJobIds());
+        if (!globalThis.FMRRouteHistory.workbookAdditionForStop(history, stopId)) {
+            throw new Error("The added job changed or needs route review. Existing route kept.");
+        }
+        if (activeRouteSlot !== "google") throw new Error("Choose Google Route to find the best position.");
+        if (history.google.routeIds.includes(stopId)) {
+            // A new assignment at a remaining stop requires no road lookup
+            // or repositioning. Commit the exact job through the same owner.
+            const expected = googleInsertionContext(stopId);
+            routeHistory = globalThis.FMRRouteHistory.commitGoogleInsertion(localStorage, {
+                ...expected, orderedIds: expected.originalIds,
+            }, savedJobIds(), { ownerAction: "google-insert" });
+            routeIds = routeHistory.google.routeIds.slice();
+            renderAll();
+            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
+            catch { /* keep accepted local work */ }
+            if (status) status.textContent = "Workbook job added at its existing stop. Route order kept.";
+            return;
+        }
+        if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = "";
+        if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
+        if (els.googleInsertStopCounty) els.googleInsertStopCounty.value = "All";
+        const select = els.googleInsertStopChoice;
+        renderGoogleInsertionChoices();
+        if (!select || !Array.from(select.options).some(option => option.value === stopId)) {
+            throw new Error("The added job is not available for insertion. Existing route kept.");
+        }
+        select.value = stopId;
+        renderGoogleInsertionChoices();
+        select.dispatchEvent(new Event("change"));
+        if (!els.googleInsertStop || els.googleInsertStop.disabled) throw new Error("Find Best Position is not ready. Check the Google connection and Home location.");
+        els.googleInsertStop.click();
+    } catch (error) {
+        if (status) status.textContent = error?.message || "The added job could not be inserted. Existing route kept.";
     }
 }
 
@@ -2262,6 +2327,10 @@ els.reverseRoute?.addEventListener("click", reverseSelectedRoute);
 
 if (els.startNewRoute) {
     els.startNewRoute.addEventListener("click", () => {
+        if (routeHistory.pending?.routeAddition) {
+            void addPendingWorkbookJob();
+            return;
+        }
         const pendingCount = routeHistory.pending?.routeIds.length || 0;
         if (pendingCount === 0) return;
         if (
@@ -4085,6 +4154,7 @@ async function syncWorkbookInboxFrom(
     driveInboxSyncPromise = (async () => {
         const rawInbox=await loadInbox();
         let inbox = parseAddressInbox(rawInbox);
+        let additionBase = null;
         // Recover shared operations first. A known unrelated review may
         // permit a strictly read-only, independently verified route stage.
         let isolatedReview = false;
@@ -4108,12 +4178,19 @@ async function syncWorkbookInboxFrom(
         }
         const corrections = await loadPermanentAddressCorrections();
         streetCorrectionRecord = corrections;
-        inbox = applyCorrectionsToInbox(inbox, corrections, jobs);
-
         const inboxRelation = workbookRouteRelation(
             routeHistory,
             inbox.updatedAt,
         );
+        if (inbox.routeAddition && (inboxRelation === "older" || inboxRelation === "same")) return inboxRelation;
+        if (inbox.routeAddition) {
+            additionBase = globalThis.FMRRouteHistory.activeWorkbookSource(routeHistory);
+            const pending = routeHistory.pending?.routeAddition ? routeHistory.pending : null;
+            inbox = selectWorkbookAddition(rawInbox, inbox, additionBase,
+                Object.values(pending?.orderIdsByStopId || {}).flat(),
+                (routeHistory.activePlan?.workItems || []).filter(item => item.kind === "workbook").map(item => item.workItemId));
+        }
+        inbox = applyCorrectionsToInbox(inbox, corrections, jobs);
 
         const exportedToday = isAddressInboxExportedToday(inbox);
         const importApproved =
@@ -4126,7 +4203,8 @@ async function syncWorkbookInboxFrom(
                 confirm(
                     `This workbook inbox was exported on ${new Date(inbox.updatedAt).toLocaleString()}, not today. ` +
                     `It contains ${inbox.addresses.length} job${inbox.addresses.length === 1 ? "" : "s"}. ` +
-                    "Loading it will save the jobs as New Route Available without replacing your Google or Basic route. Load it anyway?",
+                    (inbox.routeAddition ? "Loading it will stage added jobs without replacing your current route. Load it anyway?" :
+                        "Loading it will save the jobs as New Route Available without replacing your Google or Basic route. Load it anyway?"),
                 ));
 
         if (inbox.addresses.length > 0 && inboxRelation === "older") {
@@ -4230,7 +4308,7 @@ async function syncWorkbookInboxFrom(
                         const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
                             localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
                             accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null,
-                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true});
+                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},additionBase);
                         if(staged.result!=="newer")return review();
                         routeHistory=staged.history;
                         routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
@@ -4238,7 +4316,7 @@ async function syncWorkbookInboxFrom(
                         // draft or unrelated editor awaiting review.
                         renderNewRouteAvailable();
                         if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
-                            formatInboxImportStatus(inbox,accepted.importedCount)+" New Route Available. Existing routes kept; unrelated shared data still needs review.";
+                            formatInboxImportStatus(inbox,accepted.importedCount)+(inbox.routeAddition?" New Job Available.":" New Route Available.")+" Existing routes kept; unrelated shared data still needs review.";
                         return staged.result;
                     };
                 if(needsWrite){
@@ -4346,6 +4424,7 @@ async function syncWorkbookInboxFrom(
             imported.orderIdsByStopId,
             imported.workbookPayByStopId,
             inbox.planningDate || null,
+            additionBase,
         );
         routeHistory = writeRouteHistory(
             localStorage,
@@ -4363,7 +4442,8 @@ async function syncWorkbookInboxFrom(
                 ) + " " +
                 (stagedRoute.result === "newer" ||
                 stagedRoute.result === "pending"
-                    ? "New Route Available. Google Route and Basic Route were kept until Start New Route. Saved addresses were kept."
+                    ? (inbox.routeAddition ? "New Job Available. Existing route kept until Find Best Position." :
+                        "New Route Available. Google Route and Basic Route were kept until Start New Route. Saved addresses were kept.")
                     : "Workbook route is already loaded. Google Route and Basic Route were kept. Saved addresses were kept.");
         }
         return stagedRoute.result;
@@ -4425,7 +4505,7 @@ async function checkWorkbookRouteFromDrive() {
         if (checkStatus) {
             if (result === "newer" || result === "pending") {
                 checkStatus.textContent =
-                    "New Route Available — tap Start New Route.";
+                    routeHistory.pending?.routeAddition ? "New Job Available — tap Find Best Position." : "New Route Available — tap Start New Route.";
             } else if (result === "local-pending") {
                 checkStatus.textContent = "Workbook route checked. Shared publication not confirmed; check Shared data.";
             } else if (result === "older") {
@@ -4935,6 +5015,7 @@ globalThis.FMRRouteBridge = Object.freeze({
     setGoogleInsertionBusy(value) {
         googleInsertionBusy = Boolean(value);
         renderGoogleInsertionChoices();
+        renderNewRouteAvailable();
     },
 
     async applyWorkbookInboxFromBackend(
