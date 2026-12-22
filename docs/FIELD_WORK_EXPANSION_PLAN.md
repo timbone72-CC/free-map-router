@@ -1,12 +1,29 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** PR #387 candidate active and workbook PR #61 deployed; adding an individual workbook job to the existing route is accepted on the laptop and both phones. Priority 1 remains closed; Priority 2 correction-memory acceptance remains bounded to observed evidence. Phase 2K remains active.
+**Status:** PR #389 candidate active and workbook PR #63 deployed; deliberate re-add of a removed unfinished workbook job accepted by the owner. Priority 1 remains closed; Priority 2 correction-memory acceptance remains bounded to observed evidence. Phase 2K production release closeout resumes; canonical production is not promoted.
 
-**Updated:** 2026-12-21
+**Updated:** 2026-12-22
 
 **Primary repo:** `timbone72-CC/free-map-router`
 
-## Current field acceptance — 2026-12-21 Central: add workbook job to current route
+## Current field acceptance — 2026-12-22 Central: deliberate removed-job re-add
+
+**Accepted / closed at the agreed correction boundary.** The owner reported that an unfinished job removed from the active route could not be deliberately resent via Add to Current Route: the workbook still rejected its previously exported Source ID. This is a correction to the previously accepted workbook insertion feature, not a new workflow.
+
+- [FRN PR #389](https://github.com/timbone72-CC/free-map-router/pull/389), protected merge `0a868116e6d5cd80eecc5099918f63192d75864f`, and [workbook PR #63](https://github.com/timbone72-CC/inspectorade-drop-forecast-workbook-audit/pull/63), merge `b80020fc49c5270480a91014a5fa18011593dad6` on the governed LIVE source branch `audit/fix-codex-findings`. Reuse the existing timestamped inbox batch and Find Best Position owner: optional exact per-job resend records allow intentional re-add of removed unfinished work without duplicating historical membership or pay. Active/completed/other-Day work, late replay, existing relative route order, exact identities, writer gate and return validation remain protected. The existing isolated producer/inbox/receiver/removal/resend/insertion/return fixture passed, including grouped-job pay and active-duplicate cases. Exact FRN head `2c0ca698e989991667d7fe6805aaf0b658c6e5ef`: [GitHub verification](https://github.com/timbone72-CC/free-map-router/actions/runs/51044628725) and independent frn/feature-preservation passed. [Workbook exact-head CI](https://github.com/timbone72-CC/inspectorade-drop-forecast-workbook-audit/actions/runs/51044669913) passed.
+- [Cloud Build](https://console.cloud.google.com/cloud-build/builds/62cc7597-6e94-4d56-8d3b-9107a78ba12a?project=170117881136) SUCCESS; coordinated read-only preflight and separately authorized receiver-first activation exit 0. Candidate `fmr-route-optimizer-pr389-0a86811`, image digest `sha256:6e326f272bc2f1891e6c53c65211d8299e4faed9202d954069cc723e52209a9a`. At activation production `fmr-route-optimizer-pr356-50b0ff6` remained 100%; previous candidate `fmr-route-optimizer-pr387-f3bd7fc` retained for rollback. No canonical production promotion.
+- [Workbook PR #62](https://github.com/timbone72-CC/inspectorade-drop-forecast-workbook-audit/pull/62), merge `2bf08e8abf6d5a1905e45e98f21f9550406bc24a`, previously deployed a guidance-only correction to stale route-order rejection. No timestamp/identity validation relaxation; the initiating historical live mismatch was not proven. Following explicit owner authorization for #63, the LIVE workbook deployment preflight and push completed exit 0; 563/563 tests passed and 49/49 files matched both the previous source and the new merged source after push. Previous source snapshot retained. No job-row, route-data or FRN routing mutations by the release operator.
+- **Bounded live acceptance:** after deployment the owner was asked to retry the previously removed job through workbook Add to Current Route, Check for New Jobs and Find Best Position, with no duplicate or change to the existing stops' relative order. The owner replied “Works.” This records operator acceptance of the deliberate re-add workflow, not an independently traced three-device test, a fresh end-to-end workbook return/print acceptance, or evidence of every synchronization and correction-memory case. Preserve historical #387 cross-device insertion acceptance separately.
+
+### Production release readiness — resume existing closeout
+
+- The accepted candidate and coordinated LIVE workbook source are established by the records above. Credit the existing protected verification, isolated cross-system evidence, prior Priority 1 device acceptance and current re-add acceptance; no additional development or repeat test is requested by this record.
+- Broader correction-memory observation and any still-outstanding ordinary active-Day workbook return/print, field-use, authentication and recovery evidence retain their existing status and accepted deferments. Do not infer these from the re-add confirmation or manufacture a new route to obtain evidence.
+- Canonical production remains unpromoted: the recorded 100% production revision is #356 and the accepted zero-percent candidate is #389; these are recorded release facts, not a fresh Cloud inspection. The existing candidate-release guide explicitly excludes production promotion. Next, reconcile the remaining existing final authentication/production cutover requirements against the accepted candidate and prepare the exact production decision using the established release protections; obtain separate authorization before any production traffic or configuration change. Preserve rollback compatibility with the deployed workbook and refresh exact pins/configuration at the authorized release step. No new gate, infrastructure, release tool or runtime work is authorized here.
+
+**Change record:** Level 1, this roadmap only; baseline `0a868116e6d5cd80eecc5099918f63192d75864f`. No workbook/router integration impact from this documentation edit. Exact documentation diff and mandatory protected PR checks apply; no additional local tests or live verification. No runtime, test, data, permission, workflow, deployment or promotion change; rollback via protected revert.
+
+## Historical field acceptance — 2026-12-21 Central: add workbook job to current route
 
 **Accepted / closed at the agreed feature boundary.** The owner requested one choice in the existing workbook Send action, one optional inbox field, and reuse of Find Best Position without reordering existing stops.
 
