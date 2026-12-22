@@ -1,12 +1,23 @@
 # Field Route Navigator (FRN) — Field Work Expansion Roadmap
 
-**Status:** PR #382 candidate active; 38-job workbook route recovery accepted on both phones. Priority 1 remains closed at its bounded acceptance checkpoint; Priority 2 receiver and workbook exporter released, with correction-memory field acceptance still bounded to observed evidence. Phase 2K remains active.
+**Status:** PR #387 candidate active and workbook PR #61 deployed; adding an individual workbook job to the existing route is accepted on the laptop and both phones. Priority 1 remains closed; Priority 2 correction-memory acceptance remains bounded to observed evidence. Phase 2K remains active.
 
 **Updated:** 2026-12-21
 
 **Primary repo:** `timbone72-CC/free-map-router`
 
-## Current synchronization checkpoint — 2026-12-21 Central: 38-job route recovery accepted
+## Current field acceptance — 2026-12-21 Central: add workbook job to current route
+
+**Accepted / closed at the agreed feature boundary.** The owner requested one choice in the existing workbook Send action, one optional inbox field, and reuse of Find Best Position without reordering existing stops.
+
+- [FRN PR #387](https://github.com/timbone72-CC/free-map-router/pull/387), protected merge `f3bd7fc0d5988253fc018a9f8255d5b7d5e45f99`, and [workbook PR #61](https://github.com/timbone72-CC/inspectorade-drop-forecast-workbook-audit/pull/61), merge `0842d5f9b9fd5ffaa48d7fbaba95f023876da3d1` on `audit/fix-codex-findings`. Existing v1 inbox carries optional routeAddition; the receiver stages the added assignment and uses the existing insertion owner. Normal new-route behavior, exact work identities, existing writer gate and return validation retained. Isolated producer/inbox/consumer/return fixture passed. Final FRN head `f93fba7317883f2f2471340258a11ab76a86ef7d`: [full verification](https://github.com/timbone72-CC/free-map-router/actions/runs/50977890386) 1522/1522 and independent preservation passed; [workbook CI](https://github.com/timbone72-CC/inspectorade-drop-forecast-workbook-audit/actions/runs/50977405850) passed. Twelve initial verification failures were resolved with four test-fixture-only corrections; runtime unchanged by those corrections.
+- [Cloud Build](https://console.cloud.google.com/cloud-build/builds/f5ebea35-5b9f-48fc-8d33-a60b2593a90a?project=170117881136) successful; authenticated preflight and separately authorized activation exit 0. Candidate `fmr-route-optimizer-pr387-f3bd7fc`, image digest `sha256:3984341e98d9ebb29349fed4d5754e8f2e575a379987f4364b70ef4647f6e4f5`. Production `fmr-route-optimizer-pr356-50b0ff6` remained 100%, previous candidate `fmr-route-optimizer-pr386-009a97c` preserved for rollback. Owner confirmed receiver opened normally before authorizing workbook deployment. LIVE workbook predeploy and clasp push succeeded; 49/49 source files matched before (PR #60) and after (PR #61), with prior source backed up. No production promotion, job-row edits or route-data changes by the release operator.
+- **Live acceptance:** owner screenshots showed the new Duncan job available with Find Best Position while the existing Google route remained optimized; before insertion, the settings page showed route/gig review (ROUTE_DEVICE_LOCAL_BOUNDARY) despite successful import. After insertion, the route showed the job at stop 27, 38 work items/stops, five-minute service and “Workbook route is up to date.” Owner reported synchronization to both phones and replied “Works” when asked whether existing stops retained their relative order. This is operator-confirmed acceptance of the new insertion workflow, not an independent trace of every device, confirmation that every review status cleared, or separate live proof of workbook return/print, multiple additions, restart or every rollback scenario.
+- **Next checkpoint:** ordinary field use and existing release-completion roadmap; do not reopen this accepted insertion feature or introduce further runtime work without evidence and authorization. Retain previously accepted synchronization and correction-memory scope and outstanding unrelated acceptance/deferments.
+
+**Change record:** Level 1, this roadmap only; baseline `f3bd7fc0d5988253fc018a9f8255d5b7d5e45f99`. No workbook/router integration impact from this documentation edit. Existing mandatory protected checks and merge requirements apply. No runtime, tests, data, workflow, permission, deployment or promotion change; rollback via protected revert.
+
+## Historical synchronization checkpoint — 2026-12-21 Central: 38-job route recovery accepted
 
 **Owner-authorized Level 1 documentation closeout.** Record the successful recovery without altering runtime, work data, workbook handoff, or release pins.
 
