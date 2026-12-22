@@ -3432,6 +3432,18 @@ async function stage1AddressCorrectionFixture(mode){
                     assert.equal(a.read().google.routeIds.length,18);
                     assert.deepEqual(a.readGigs(),oldGigs);
                     assert.equal(a.read().pending,null);
+                    const beforeResend = a.read();
+                    const resendStamp = "2026-12-19T05:26:00.000Z";
+                    const acknowledged = routes.stageWorkbookRoute(beforeResend, [], resendStamp, a.ids,
+                        {}, {}, null, routes.activeWorkbookSource(beforeResend));
+                    routes.writeRouteHistory(a.storage, acknowledged.history, a.ids, {ownerAction:"workbook-pending"});
+                    assert.equal(gate.readBoundary().action,"workbook-pending");
+                    const resendReceipt = await a.mounted.events.notify({kind:"route",action:"workbook-pending"});
+                    assert.equal(resendReceipt.status,"synced",JSON.stringify(resendReceipt));
+                    assert.equal(gate.readBoundary(),null);
+                    assert.deepEqual(a.read().google.routeIds,beforeResend.google.routeIds);
+                    assert.deepEqual(a.read().activePlan.workItems,beforeResend.activePlan.workItems);
+                    assert.equal(routes.activeWorkbookSource(a.read()),resendStamp);
                     console.log("ADDRESS FIRST:",JSON.stringify({publication:published,start,writable:gate.canWrite(),stops:a.read().google.routeIds.length}));
                     return;
                 }

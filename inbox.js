@@ -254,28 +254,46 @@
                 !Array.isArray(addition.batches) || !addition.batches.length) invalid();
             let time = addition.baseUpdatedAt;
             const marked = new Set();
+            const resends = new Set();
+            const sourceIds = new Set(parsed.addresses.flatMap(row => row?.orderIds || []));
             for (const batch of addition.batches) {
                 if (!batch || !validTime(batch.sourceUpdatedAt) || batch.sourceUpdatedAt <= time ||
-                    !Array.isArray(batch.orderIds) || !batch.orderIds.length) invalid();
+                    !Array.isArray(batch.orderIds) || !batch.orderIds.length ||
+                    new Set(batch.orderIds).size !== batch.orderIds.length) invalid();
+                const repeated = new Set();
+                if (Object.hasOwn(batch, "resendAddresses")) {
+                    if (!Array.isArray(batch.resendAddresses) || !batch.resendAddresses.length) invalid();
+                    for (const row of batch.resendAddresses) {
+                        const ids = row?.orderIds;
+                        if (!Array.isArray(ids) || ids.length !== 1 || !validId(ids[0]) ||
+                            !batch.orderIds.includes(ids[0]) || !sourceIds.has(ids[0]) ||
+                            repeated.has(ids[0]) || !normalizeStop(row)) invalid();
+                        repeated.add(ids[0]);
+                        resends.add(ids[0]);
+                    }
+                }
                 for (const id of batch.orderIds) {
-                    if (!validId(id) || marked.has(id)) invalid();
+                    if (!validId(id) || !sourceIds.has(id)) invalid();
+                    if (repeated.has(id)) continue;
+                    if (marked.has(id) || resends.has(id)) invalid();
                     marked.add(id);
                 }
                 time = batch.sourceUpdatedAt;
             }
             if (time !== updatedAt.toISOString()) invalid();
-            const seen = new Set();
+            const seen = new Set(), tracked = new Set([...marked, ...resends]);
             for (const row of parsed.addresses) {
                 const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
-                if (!ids.some(id => marked.has(id))) continue;
-                if (!ids.every(id => marked.has(id) && !seen.has(id)) ||
-                    !normalizeStop(row)) invalid();
+                if (!ids.some(id => tracked.has(id))) continue;
+                if (!normalizeStop(row) || (ids.some(id => marked.has(id)) &&
+                    !ids.every(id => marked.has(id)))) invalid();
                 for (const id of ids) {
+                    if (!tracked.has(id)) continue;
                     if (seen.has(id)) invalid();
                     seen.add(id);
                 }
             }
-            if (seen.size !== marked.size) invalid();
+            if (seen.size !== tracked.size) invalid();
         }
 
         function selectWorkbookAddition(rawText, inbox, activeSource, pendingIds = [], knownIds = []) {
@@ -292,9 +310,30 @@
             if ([...known].some(id => !sourceIds.has(id))) {
                 throw new Error("The workbook addition is missing current route work. Existing route kept.");
             }
-            const rows = rawRows.filter(row => Array.isArray(row?.orderIds) && row.orderIds.some(id => wanted.has(id)));
-            if (rows.some(row => !row.orderIds.every(id => wanted.has(id)))) {
-                throw new Error("The added jobs overlap with previously assigned work. Existing route kept.");
+            // A resend supplies exact single-job data, even when the historical
+            // row grouped several assignments at one address. Never count both.
+            const resendRows = new Map();
+            for (const batch of addition.batches) {
+                for (const row of batch.resendAddresses || []) {
+                    resendRows.set(row.orderIds[0], row);
+                }
+            }
+            const rows = [];
+            for (const row of rawRows) {
+                const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
+                const selected = ids.filter(id => wanted.has(id));
+                if (!selected.length) continue;
+                if (selected.length === ids.length && selected.some(id => !resendRows.has(id))) {
+                    rows.push(row);
+                    for (const id of selected) wanted.delete(id);
+                } else if (selected.some(id => !resendRows.has(id))) {
+                    throw new Error("The added jobs overlap with previously assigned work. Existing route kept.");
+                }
+            }
+            for (const id of wanted) {
+                const row = resendRows.get(id);
+                if (!row) throw new Error("The added jobs overlap with previously assigned work. Existing route kept.");
+                rows.push(row);
             }
             return { ...inbox, addresses: normalizeInboxAddresses(rows) };
         }

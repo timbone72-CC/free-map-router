@@ -4225,6 +4225,18 @@ async function syncWorkbookInboxFrom(
             }
             return "not-approved";
         }
+        if (inbox.routeAddition && inbox.addresses.length === 0 &&
+            inboxRelation === "newer" && allowDeletedReaddConfirmation && !isolatedReview &&
+            !routeHistory.pending && !globalThis.FMRLocalWorkWriterGate?.readBoundary()) {
+            const staged = stageWorkbookRoute(routeHistory, [], inbox.updatedAt, savedJobIds(),
+                {}, {}, inbox.planningDate || null, additionBase);
+            routeHistory = writeRouteHistory(localStorage, staged.history, savedJobIds(),
+                {ownerAction:"workbook-pending"});
+            renderAll();
+            if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                "Workbook jobs already assigned. Route order kept.";
+            return staged.result;
+        }
         if (inbox.addresses.length === 0) {
             if (els.googleDriveInboxStatus) {
                 els.googleDriveInboxStatus.textContent =
