@@ -604,7 +604,24 @@
                     }
                 }
                 if(semantic(target.pending,pending))return true;
-                if(!replacement)return false;
+                if(!replacement){
+                    // A same-plan addition may already have been inserted or
+                    // completed remotely. Only the acknowledged preview may
+                    // be retired; receive the authoritative plan, never insert it again.
+                    const plan=current.history.activePlan;
+                    const day=target.activePlan?.days.find(d=>d.dayId===plan?.activeDayId);
+                    if(!pending.routeAddition||target.pending!==null||!plan||
+                        target.activePlan?.planId!==plan.planId||
+                        day?.google?.sourceUpdatedAt!==pending.sourceUpdatedAt)return false;
+                    const history=routes.normalizeRouteHistory(current.history);
+                    return pending.routeIds.every(stopId=>{
+                        const addition=routes.workbookAdditionForStop(history,stopId);
+                        return addition&&addition.ids.every(id=>
+                            (day.google.orderIdsByStopId[stopId]??[]).includes(id)||
+                            (day.completedWorkItems??[]).some(w=>
+                                w.kind==="workbook"&&w.workItemId===id&&w.stopId===stopId));
+                    });
+                }
                 const day=target.activePlan?.days?.[0];
                 if(target.pending!==null||target.activePlan?.days.length!==1||!day||
                     (pending.planningDate&&day.dayContext?.routeDate!==pending.planningDate))return false;

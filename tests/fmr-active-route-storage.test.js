@@ -4360,6 +4360,65 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.deepEqual(c.readGigs(),independentBefore.gigs);
         assert.deepEqual(c.readPlans(),independentBefore.planning);
         assert.equal(f.writes().filter(x=>x===fileId).length,beforeReceive,"receiver did not publish retired journal");
+        // Both phones can miss the publication of an additive preview and
+        // first see the same plan after the laptop has consumed the preview.
+        const additionBase="2026-12-13T12:00:00.000Z",additionStamp="2026-12-13T13:00:00.000Z";
+        await a.run(async()=>{
+            routes.writeVerifiedPendingWorkbookRoute(a.storage,[aa],additionBase,a.ids,
+                {[aa]:["WO-BASE"]},null,null,{localOnly:true});
+            routes.writeRouteHistory(a.storage,a.read(),a.ids,{ownerAction:"workbook-pending"});
+            assert.equal((await a.mounted.events.notify({kind:"route",action:"workbook-pending"})).status,"synced");
+            assert.match((await startThroughActualHandler(a)).final,/Shared route confirmed/);
+        });
+        for(const receiver of [b,c,d])
+            assert.equal((await receiver.run(()=>receiver.mounted.refresh())).status,"synced");
+        const additionPlan=a.read().activePlan.planId;
+        for(const receiver of [a,b,c,d])await receiver.run(()=>{
+            const id=receiver.localIds[1];
+            assert.equal(routes.activeWorkbookSource(receiver.read()),additionBase,receiver.localIds[0]);
+            routes.writeVerifiedPendingWorkbookRoute(receiver.storage,[id],additionStamp,receiver.ids,
+                {[id]:[receiver===d?"WO-DIFFERENT":"WO-ADD"]},null,null,{localOnly:true},additionBase);
+            assert.equal(receiver.mounted.writerGate.readBoundary().kind,"local-only");
+        });
+        const cleanPreview=b.checkpoint();
+        await b.run(()=>b.write(routes.setRouteOptimizationStatus(b.read(),"google","manually_changed",b.ids)));
+        const changedPreview=b.checkpoint();
+        await a.run(async()=>{
+            routes.writeRouteHistory(a.storage,a.read(),a.ids,{ownerAction:"workbook-pending"});
+            assert.equal((await a.mounted.events.notify({kind:"route",action:"workbook-pending"})).status,"synced");
+            const h=a.read();
+            routes.commitGoogleInsertion(a.storage,{planId:h.activePlan.planId,planRevision:h.activePlan.revision,
+                dayId:h.activePlan.activeDayId,originalIds:h.google.routeIds,newStopId:ab,orderedIds:[aa,ab]},
+                a.ids,{ownerAction:"google-insert"});
+            assert.equal((await a.mounted.events.notify({kind:"route",action:"google-insert"})).status,"synced");
+        });
+        const addedPayload=(await a.call("activeRouteRead")).record.payload;
+        assert.equal(addedPayload.history.activePlan.planId,additionPlan);
+        assert.equal(addedPayload.history.pending,null);
+        const additionWrites=f.writes().length;
+        assert.equal((await b.run(()=>b.mounted.refresh())).code,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+        assert.deepEqual(b.checkpoint(),changedPreview,"real local route edit remains protected");
+        const differentPreview=d.checkpoint();
+        assert.equal((await d.run(()=>d.mounted.refresh())).code,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+        assert.deepEqual(d.checkpoint(),differentPreview,"different workbook identity remains protected");
+        b.restoreFixtureCheckpoint(cleanPreview);
+        assert.deepEqual(await b.run(()=>b.mounted.refresh()),{status:"synced",projected:true});
+        assert.deepEqual(b.read().google.routeIds,b.localIds);
+        assert.equal(b.read().pending,null);
+        assert.equal(b.mounted.writerGate.readBoundary(),null);
+        assert.equal(b.read().activePlan.workItems.filter(w=>w.workItemId==="WO-ADD").length,1);
+        assert.equal(f.writes().length,additionWrites,"receipt is read-only");
+        await a.run(async()=>{
+            routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),ab,a.ids,
+                "2026-12-13T14:00:00Z"),a.ids,{ownerAction:"complete-stop"});
+            assert.equal((await a.mounted.events.notify({kind:"route",action:"complete-stop"})).status,"synced");
+        });
+        assert.deepEqual(await c.run(()=>c.mounted.refresh()),{status:"synced",projected:true});
+        assert.equal(c.read().pending,null);
+        assert.equal(c.mounted.writerGate.readBoundary(),null);
+        assert.deepEqual(c.read().google.routeIds,[c.localIds[0]]);
+        assert.deepEqual(c.read().activePlan.days[0].completedWorkItems.map(w=>w.workItemId),["WO-ADD"]);
+        assert.equal(f.writes().length,additionWrites+1,"completed added job was not resurrected or republished");
         f.backupUnchanged();
     }finally{a.mounted.dispose();b.mounted.dispose();c.mounted.dispose();d.mounted.dispose();}
 });
