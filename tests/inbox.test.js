@@ -377,3 +377,29 @@ test("additive workbook inbox selects exact unaccepted rows, not prior route job
     value.routeAddition.batches[1].orderIds = ["MISSING"];
     assert.throws(() => parseAddressInbox(JSON.stringify(value)), /invalid added-job information/);
 });
+
+test("explicit resend selects one previously removed assignment without replay or combined pay", () => {
+    const { selectWorkbookAddition } = require("../inbox.js");
+    const base = "2026-12-21T12:00:00.000Z";
+    const first = "2026-12-21T13:00:00.000Z";
+    const second = "2026-12-21T14:00:00.000Z";
+    const value = JSON.parse(inboxText([
+        { address: "100 Main St, Clinton, OK 73601", orderIds: ["OLD", "REMOVED"], expectedPay: 45, expectedPayComplete: true },
+        { address: "200 Main St, Clinton, OK 73601", orderIds: ["FIRST"], expectedPay: 30, expectedPayComplete: true },
+    ]));
+    value.updatedAt = second;
+    value.routeAddition = { baseUpdatedAt: base, batches: [
+        { sourceUpdatedAt: first, orderIds: ["FIRST"] },
+        { sourceUpdatedAt: second, orderIds: ["REMOVED"], resendAddresses: [
+            { address: "100 Main St, Clinton, OK 73601", orderIds: ["REMOVED"], expectedPay: 25, expectedPayComplete: true },
+        ] },
+    ] };
+    const raw = JSON.stringify(value), parsed = parseAddressInbox(raw);
+    const selected = selectWorkbookAddition(raw, parsed, first, [], ["OLD"]);
+    assert.deepEqual(selected.addresses.flatMap(x => x.orderIds), ["REMOVED"]);
+    assert.equal(selected.addresses[0].expectedPay, 25);
+    assert.deepEqual(selectWorkbookAddition(raw, parsed, first, [], ["OLD", "REMOVED"]).addresses, []);
+    assert.deepEqual(selectWorkbookAddition(raw, parsed, second, [], ["OLD"]).addresses, []);
+    value.routeAddition.batches[1].resendAddresses[0].orderIds = ["OLD"];
+    assert.throws(() => parseAddressInbox(JSON.stringify(value)), /invalid added-job information/);
+});

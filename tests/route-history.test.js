@@ -454,3 +454,20 @@ test("addition targeting a completed physical stop is not eligible for insertion
     assert.equal(api.canInsertSavedStop(staged, "done"), false);
     assert.deepEqual(staged.activePlan, completed.activePlan);
 });
+
+test("acknowledge an already assigned workbook resend without changing route content", () => {
+    const source = "2026-08-10T13:00:00.000Z";
+    const updated = "2026-08-10T14:00:00.000Z";
+    const before = readRouteHistory(memoryStorage());
+    const active = startPendingRoute(stageWorkbookRoute(before, ["a", "b"], source,
+        null, {a:["A"], b:["B"]}).history).history;
+    const result = stageWorkbookRoute(active, [], updated, null, {}, {}, null, source);
+    assert.equal(result.result, "newer");
+    assert.equal(result.history.pending, null);
+    for (const slot of ["google", "basic"]) {
+        assert.deepEqual(result.history[slot], {...active[slot], sourceUpdatedAt: updated});
+    }
+    assert.deepEqual(result.history.activePlan.workItems, active.activePlan.workItems);
+    assert.equal(result.history.activePlan.planId, active.activePlan.planId);
+    assert.equal(stageWorkbookRoute(result.history, [], updated, null, {}, {}, null, updated).result, "same");
+});

@@ -2064,6 +2064,24 @@
             if (routeAddition && activeWorkbookSource(normalized) !== routeAddition) {
                 throw new Error("The active workbook route changed. Added jobs were not staged.");
             }
+            // An explicit resend of already assigned work has no insertion.
+            // Acknowledge only its workbook export provenance; never alter
+            // membership, completed work, route order or saved timing.
+            if (routeAddition && !routeIds.length && !normalized.pending) {
+                const plan = normalized.activePlan;
+                const timestamp = nextTimestamp();
+                const update = snapshot => snapshot?.sourceUpdatedAt
+                    ? { ...snapshot, sourceUpdatedAt } : snapshot;
+                const days = plan.days.map(day => {
+                    const google = update(day.google), basic = update(day.basic);
+                    if (samePlanContent(day.google, google) && samePlanContent(day.basic, basic)) return day;
+                    return { ...day, google, basic, revision: day.revision + 1, updatedAt: timestamp };
+                });
+                return { history: attachCompatibility({
+                    activePlan: normalizeRoutePlan({ ...plan, days, revision: plan.revision + 1, updatedAt: timestamp }),
+                    pending: null,
+                }), result };
+            }
             const validPlanningDate = planningDate === null || planningDate === undefined
                 ? null
                 : normalizedLocalDate(planningDate);
