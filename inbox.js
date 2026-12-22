@@ -232,11 +232,71 @@
                 );
             }
 
+            if (Object.hasOwn(parsed, "routeAddition")) validateRouteAddition(parsed, updatedAt);
+
             return {
                 ...parsed,
                 updatedAt: updatedAt ? updatedAt.toISOString() : null,
                 addresses: normalizeInboxAddresses(parsed.addresses),
             };
+        }
+
+        // The exporter retains the full inbox for the unchanged workbook
+        // route-order return. Each explicit addition has its own export
+        // boundary; only unaccepted added rows are eligible for insertion.
+        function validateRouteAddition(parsed, updatedAt) {
+            const addition = parsed.routeAddition;
+            const validTime = value => typeof value === "string" &&
+                Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+            const validId = value => typeof value === "string" && value.length > 0 && value === value.trim();
+            const invalid = () => { throw new Error("The workbook inbox contains invalid added-job information."); };
+            if (!addition || !validTime(addition.baseUpdatedAt) || !updatedAt ||
+                !Array.isArray(addition.batches) || !addition.batches.length) invalid();
+            let time = addition.baseUpdatedAt;
+            const marked = new Set();
+            for (const batch of addition.batches) {
+                if (!batch || !validTime(batch.sourceUpdatedAt) || batch.sourceUpdatedAt <= time ||
+                    !Array.isArray(batch.orderIds) || !batch.orderIds.length) invalid();
+                for (const id of batch.orderIds) {
+                    if (!validId(id) || marked.has(id)) invalid();
+                    marked.add(id);
+                }
+                time = batch.sourceUpdatedAt;
+            }
+            if (time !== updatedAt.toISOString()) invalid();
+            const seen = new Set();
+            for (const row of parsed.addresses) {
+                const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
+                if (!ids.some(id => marked.has(id))) continue;
+                if (!ids.every(id => marked.has(id) && !seen.has(id)) ||
+                    !normalizeStop(row)) invalid();
+                for (const id of ids) {
+                    if (seen.has(id)) invalid();
+                    seen.add(id);
+                }
+            }
+            if (seen.size !== marked.size) invalid();
+        }
+
+        function selectWorkbookAddition(rawText, inbox, activeSource, pendingIds = [], knownIds = []) {
+            const addition = inbox.routeAddition;
+            const times = [addition.baseUpdatedAt, ...addition.batches.map(batch => batch.sourceUpdatedAt)];
+            const index = times.indexOf(activeSource);
+            if (index < 0) throw new Error("These added jobs belong to a different workbook route. Existing route kept.");
+            const known = new Set(knownIds);
+            const allAdded = new Set(addition.batches.flatMap(batch => batch.orderIds));
+            const wanted = new Set([...pendingIds.filter(id => allAdded.has(id)),
+                ...addition.batches.slice(index).flatMap(batch => batch.orderIds)].filter(id => !known.has(id)));
+            const rawRows = JSON.parse(rawText).addresses;
+            const sourceIds = new Set(rawRows.flatMap(row => Array.isArray(row?.orderIds) ? row.orderIds : []));
+            if ([...known].some(id => !sourceIds.has(id))) {
+                throw new Error("The workbook addition is missing current route work. Existing route kept.");
+            }
+            const rows = rawRows.filter(row => Array.isArray(row?.orderIds) && row.orderIds.some(id => wanted.has(id)));
+            if (rows.some(row => !row.orderIds.every(id => wanted.has(id)))) {
+                throw new Error("The added jobs overlap with previously assigned work. Existing route kept.");
+            }
+            return { ...inbox, addresses: normalizeInboxAddresses(rows) };
         }
 
         function isAddressInboxExportedToday(inbox, now = new Date()) {
@@ -410,6 +470,7 @@
             isAddressInboxExportedToday,
             normalizeInboxAddresses,
             parseAddressInbox,
+            selectWorkbookAddition,
         });
     },
 );

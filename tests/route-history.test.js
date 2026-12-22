@@ -387,3 +387,70 @@ test("older workbook export is rejected against every Day, not just the selected
     assert.deepEqual(accepted.history.activePlan,before.activePlan);
     assert.deepEqual(accepted.history.pending.orderIdsByStopId,{a:["NEW"]});
 });
+
+test("workbook additions use exact pending work in the existing Google insertion owner", () => {
+    const api = require("../route-history.js");
+    const storage = memoryStorage();
+    const base = "2026-12-21T12:00:00.000Z";
+    const addedAt = "2026-12-21T13:00:00.000Z";
+    const valid = new Set(["done", "a", "b", "new"]);
+    const started = api.startPendingRoute(api.stageWorkbookRoute(null, ["done", "a", "b"], base, valid,
+        { done: ["DONE"], a: ["A"], b: ["B"] }, {
+            done: { expectedPay: 10, expectedPayComplete: true },
+            a: { expectedPay: 20, expectedPayComplete: true },
+            b: { expectedPay: 15, expectedPayComplete: true },
+        }).history, valid).history;
+    const completed = api.completeActivePlanStop(started, "done", valid, "2026-12-21T12:05:00.000Z");
+    api.writeRouteHistory(storage, completed, valid);
+    const staged = api.stageWorkbookRoute(completed, ["new", "a"], addedAt, valid,
+        { new: ["NEW"], a: ["NEW-A"] }, {
+            new: { expectedPay: 30, expectedPayComplete: true },
+            a: { expectedPay: 12, expectedPayComplete: true },
+        }, null, base).history;
+    assert.deepEqual(staged.activePlan, completed.activePlan);
+    assert.throws(() => api.startPendingRoute(staged), /Use Find Best Position/);
+    api.writeRouteHistory(storage, staged, valid);
+    const before = api.readRouteHistory(storage, valid);
+    assert.deepEqual(before.activePlan, completed.activePlan);
+    assert.equal(before.pending.routeAddition, base);
+    const preview = api.googleInsertionWorkbookSnapshot(before, "new");
+    assert.deepEqual(preview.orderIdsByStopId.new, ["NEW"]);
+    assert.equal(preview.workbookPayByStopId.new.expectedPay, 30);
+    const insert = (current, id, order) => api.commitGoogleInsertion(storage, {
+        planId: current.activePlan.planId, planRevision: current.activePlan.revision,
+        dayId: current.activePlan.activeDayId, originalIds: current.google.routeIds,
+        newStopId: id, orderedIds: order,
+    }, valid);
+    assert.throws(() => insert(before, "new", ["b", "new", "a"]), /changed existing stop order/);
+    assert.deepEqual(api.readRouteHistory(storage, valid), before);
+    const inserted = insert(before, "new", ["a", "new", "b"]);
+    assert.deepEqual(inserted.google.routeIds, ["a", "new", "b"]);
+    assert.deepEqual(inserted.google.orderIdsByStopId, { a: ["A"], b: ["B"], new: ["NEW"] });
+    assert.deepEqual(inserted.basic.routeIds, completed.basic.routeIds);
+    assert.deepEqual(inserted.activePlan.days[0].completedWorkItems, completed.activePlan.days[0].completedWorkItems);
+    assert.equal(inserted.google.sourceUpdatedAt, addedAt);
+    assert.equal(inserted.basic.sourceUpdatedAt, addedAt);
+    assert.deepEqual(inserted.pending.routeIds, ["a"]);
+    assert.throws(() => insert(inserted, "a", ["new", "b", "a"]), /changed existing stop order/);
+    const attached = insert(inserted, "a", ["a", "new", "b"]);
+    assert.deepEqual(attached.google.routeIds, inserted.google.routeIds);
+    assert.deepEqual(attached.google.orderIdsByStopId.a, ["A", "NEW-A"]);
+    assert.deepEqual(attached.google.workbookPayByStopId.a, { expectedPay: 32, expectedPayComplete: true });
+    assert.equal(attached.pending, null);
+    assert.equal(api.workbookRouteRelation(attached, addedAt), "same");
+    assert.deepEqual(attached.activePlan.days[0].completedWorkItems, completed.activePlan.days[0].completedWorkItems);
+    assert.equal(attached.activePlan.planId, completed.activePlan.planId);
+});
+
+test("addition targeting a completed physical stop is not eligible for insertion", () => {
+    const api = require("../route-history.js");
+    const base = "2026-12-21T12:00:00.000Z";
+    const valid = new Set(["done", "a"]);
+    const started = api.startPendingRoute(api.stageWorkbookRoute(null, ["done", "a"], base, valid,
+        { done: ["DONE"], a: ["A"] }).history, valid).history;
+    const completed = api.completeActivePlanStop(started, "done", valid, "2026-12-21T12:05:00.000Z");
+    const staged = api.stageWorkbookRoute(completed, ["done"], "2026-12-21T13:00:00.000Z", valid,
+        { done: ["NEW"] }, null, null, base).history;
+    assert.equal(api.canInsertSavedStop(staged, "done"), false);
+    assert.deepEqual(staged.activePlan, completed.activePlan);
+});

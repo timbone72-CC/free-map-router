@@ -62,6 +62,7 @@ function setup() {
             FMRAddressFilters: filters,
             FMRRouteHistory: {
                 canInsertSavedStop(_history, id) { return id !== "already"; },
+                workbookAdditionForStop: require("../route-history.js").workbookAdditionForStop,
             },
         },
     };

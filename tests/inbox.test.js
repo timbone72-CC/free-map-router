@@ -349,3 +349,31 @@ test("all original aliases migrate into one corrected saved stop", () => {
     assert.equal(result.stops[0].latitude, 34.5958677);
     assert.equal(result.stops[0].longitude, -98.4000154);
 });
+
+test("additive workbook inbox selects exact unaccepted rows, not prior route jobs or removed additions", () => {
+    const { selectWorkbookAddition } = require("../inbox.js");
+    const base = "2026-12-21T12:00:00.000Z";
+    const first = "2026-12-21T13:00:00.000Z";
+    const second = "2026-12-21T14:00:00.000Z";
+    const value = JSON.parse(inboxText([
+        { address: "100 Main St, Clinton, OK 73601", orderIds: ["OLD"], expectedPay: 20, expectedPayComplete: true },
+        { address: "200 Main St, Clinton, OK 73601", orderIds: ["FIRST"], expectedPay: 30, expectedPayComplete: true },
+        { address: "100 Main St, Clinton, OK 73601", orderIds: ["SECOND"], expectedPay: 12, expectedPayComplete: true },
+    ]));
+    value.updatedAt = second;
+    value.routeAddition = { baseUpdatedAt: base, batches: [
+        { sourceUpdatedAt: first, orderIds: ["FIRST"] },
+        { sourceUpdatedAt: second, orderIds: ["SECOND"] },
+    ] };
+    const raw = JSON.stringify(value);
+    const parsed = parseAddressInbox(raw);
+    const selected = selectWorkbookAddition(raw, parsed, first, [], ["OLD"]);
+    assert.deepEqual(selected.addresses.flatMap(x => x.orderIds), ["SECOND"]);
+    assert.equal(selected.addresses[0].expectedPay, 12);
+    const unaccepted = selectWorkbookAddition(raw, parsed, first, ["FIRST"], ["OLD"]);
+    assert.deepEqual(unaccepted.addresses.flatMap(x => x.orderIds), ["FIRST", "SECOND"]);
+    assert.throws(() => selectWorkbookAddition(raw, parsed, "2026-12-20T12:00:00.000Z"), /different workbook route/);
+    assert.throws(() => selectWorkbookAddition(raw, parsed, first, [], ["ABSENT"]), /missing current route work/);
+    value.routeAddition.batches[1].orderIds = ["MISSING"];
+    assert.throws(() => parseAddressInbox(JSON.stringify(value)), /invalid added-job information/);
+});
