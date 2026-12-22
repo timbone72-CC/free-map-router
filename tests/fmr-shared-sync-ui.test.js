@@ -344,6 +344,8 @@ test("opt-in route recovery requires exact review and explicit confirmation",asy
     const details=tools.children.at(-1);
     assert.deepEqual(calls,[]);
     await review.events.click();
+    assert.ok(find(details,"Current route: no active plan; no pending workbook preview."));
+    assert.ok(find(details,"Shared route: no active plan; no pending workbook preview."));
     const approve=find(details,"Apply reviewed shared work");
     await approve.events.click();
     assert.deepEqual(calls,["inspect"]);
@@ -364,6 +366,30 @@ test("opt-in route recovery requires exact review and explicit confirmation",asy
     assert.equal(calls.length,6);
 });
 
+test("route recovery shows current and shared active Day and pending preview before exact records",async()=>{
+    const f=fixture({initial:true}),container=f.root.document.createElement("div");
+    const local={activePlan:{activeDayId:"day2",days:[
+        {dayId:"day1",dayContext:{routeDate:"2026-12-21"},google:{routeIds:["a"]},basic:{routeIds:["a"]}},
+        {dayId:"day2",dayContext:{routeDate:"2026-12-22"},google:{routeIds:["b","c"]},basic:null}
+    ]},pending:{routeIds:["d","e","f"]}};
+    const shared={activePlan:{activeDayId:"day3",days:[
+        {dayId:"day3",dayContext:{routeDate:"2026-12-23"},google:{routeIds:["d"]},basic:{routeIds:["d","e"]}}
+    ]},pending:null};
+    const reviewed={current:{history:local},projection:{target:{history:shared,base:{revision:7}},differences:[]}};
+    const runtime={inspectOperator:async()=>reviewed,apply:async()=>assert.fail("review must not apply")};
+    ui.mountRouteRecovery(f.root,container,runtime);
+    const tools=container.children[0].children.at(-1),buttons=tools.children[1],details=tools.children.at(-1);
+    await buttons.children.find(e=>e.textContent==="Review shared route").events.click();
+    const lines=details.children.map(e=>e.textContent);
+    assert.ok(lines.includes("Current route: 2 planned days; active Day 2 (2026-12-22); Google: 2 stops; Basic: not set; pending workbook preview: 3 stops."));
+    assert.ok(lines.includes("Shared route: 1 planned day; active Day 1 (2026-12-23); Google: 1 stop; Basic: 2 stops; no pending workbook preview."));
+    const current=details.children.find(e=>e.children[0]?.textContent==="Current route");
+    const remote=details.children.find(e=>e.children[0]?.textContent==="Shared route");
+    assert.deepEqual(JSON.parse(current.children[1].textContent).activePlan,local.activePlan);
+    assert.deepEqual(JSON.parse(remote.children[1].textContent).activePlan,shared.activePlan);
+    assert.deepEqual(JSON.parse(current.children[1].textContent).pending,local.pending);
+    assert.ok(details.children.some(e=>e.textContent==="Apply reviewed shared work"));
+});
 test("manual recovery reports local outcome and protects review controls while busy",async()=>{
     const f=fixture({initial:true}),container=f.root.document.createElement("div");
     let state={joined:true,boundary:"compound-gig"},finish,started=0;
