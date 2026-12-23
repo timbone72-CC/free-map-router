@@ -166,7 +166,7 @@ function createWorkspacePasskeys({ environment, hostEnvironment = environment, f
         if (committed !== true) throw deny();
         return true;
     }
-    return Object.freeze({ registrationOptions, verifyRegistration, authenticationOptions, verifyAssertion, verifyNewAssertion });
+    return Object.freeze({ rpID, registrationOptions, verifyRegistration, authenticationOptions, verifyAssertion, verifyNewAssertion });
 }
 
 // One active passkey per named administrator for initial rollout. No public
