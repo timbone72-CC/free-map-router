@@ -189,3 +189,20 @@ test("Google cannot insert, omit, or duplicate a selected stop", () => {
         /Expected 3 ordered stops but received 2/,
     );
 });
+
+test("one bulk Google tour locks only the old stop chain and leaves both new stops free", () => {
+    const input = backendRequest();
+    input.stops.push({ id: "new-1", latitude: 35.4, longitude: -99.4 },
+        { id: "new-2", latitude: 35.5, longitude: -99.5 });
+    input.insertion = { newStopIds: ["new-1", "new-2"] };
+    const google = buildGoogleOptimizeToursRequest(input);
+    assert.equal(google.model.vehicles.length, 1);
+    assert.equal(google.model.shipments.length, 5);
+    assert.deepEqual(google.model.precedenceRules.map(rule => [rule.firstIndex, rule.secondIndex]), [[0, 1], [1, 2]]);
+    const order = ["new-2", "job-a", "job-b", "new-1", "job-c"];
+    const response = { routes: [{ visits: order.map(shipmentLabel => ({ shipmentLabel })) }] };
+    assert.deepEqual(interpretGoogleOptimizeToursResponse(input, response).orderedStopIds, order);
+    assert.throws(() => interpretGoogleOptimizeToursResponse(input, {
+        routes: [{ visits: ["job-b", "new-2", "job-a", "new-1", "job-c"].map(shipmentLabel => ({ shipmentLabel })) }],
+    }), /changed the order/);
+});

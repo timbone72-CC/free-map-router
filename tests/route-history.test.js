@@ -518,3 +518,49 @@ test("verified same-export addition corrects a replacement preview without reviv
     assert.equal(api.stageWorkbookRoute(corrected.history, ["removed"], first, valid,
         orders, null, null, source).result, "older");
 });
+
+test("bulk workbook insertion commits new stops and same-address jobs together without reviving completed work", () => {
+    const api = require("../route-history.js");
+    const storage = memoryStorage();
+    const valid = new Set(["done", "a", "b", "new", "new2"]);
+    const base = "2026-12-21T12:00:00.000Z", addedAt = "2026-12-21T13:00:00.000Z";
+    const started = api.startPendingRoute(api.stageWorkbookRoute(null, ["done", "a", "b"], base, valid,
+        { done: ["DONE"], a: ["A"], b: ["B"] }, { a: { expectedPay: 20, expectedPayComplete: true } }).history, valid).history;
+    const completed = api.completeActivePlanStop(started, "done", valid, "2026-12-21T12:05:00Z");
+    api.writeRouteHistory(storage, completed, valid);
+    const added = ["new", "a", "new2"];
+    const stage = api.stageWorkbookRoute(completed, added, addedAt, valid,
+        { new: ["N1"], a: ["N-A"], new2: ["N2"] },
+        { a: { expectedPay: 12, expectedPayComplete: true }, new: { expectedPay: 30, expectedPayComplete: true } }, null, base).history;
+    api.writeRouteHistory(storage, stage, valid);
+    const before = api.readRouteHistory(storage, valid);
+    const raw = storage.getItem(api.STORAGE_KEY);
+    const input = { planId: before.activePlan.planId, planRevision: before.activePlan.revision, dayId: before.activePlan.activeDayId,
+        originalIds: before.google.routeIds, newStopId: added, orderedIds: ["new2", "a", "new", "b"] };
+    const projection = api.googleInsertionWorkbookSnapshot(before, added);
+    assert.deepEqual(projection.orderIdsByStopId, { a: ["A", "N-A"], b: ["B"], new: ["N1"], new2: ["N2"] });
+    assert.equal(projection.workbookPayByStopId.a.expectedPay, 32);
+    for (const changes of [
+        { orderedIds: ["b", "new", "a", "new2"] },
+        { orderedIds: ["new2", "a", "new2", "b"] },
+        { newStopId: ["new", "a", "done"] },
+        { newStopId: ["a", "new", "new"] },
+    ]) {
+        assert.throws(() => api.commitGoogleInsertion(storage, { ...input, ...changes }, valid));
+        assert.equal(storage.getItem(api.STORAGE_KEY), raw);
+    }
+    let writes = 0;
+    const set = storage.setItem;
+    storage.setItem = (...args) => { writes++; set(...args); };
+    const result = api.commitGoogleInsertion(storage, input, valid);
+    assert.equal(writes, 1);
+    assert.deepEqual(result.google.routeIds, input.orderedIds);
+    assert.deepEqual(result.google.orderIdsByStopId, projection.orderIdsByStopId);
+    assert.deepEqual(result.basic.routeIds, completed.basic.routeIds);
+    assert.deepEqual(result.activePlan.days[0].completedWorkItems, completed.activePlan.days[0].completedWorkItems);
+    assert.equal(result.activePlan.planId, completed.activePlan.planId);
+    assert.equal(result.pending, null);
+    assert.equal(result.google.sourceUpdatedAt, addedAt);
+    assert.throws(() => api.commitGoogleInsertion(storage, input, valid), /changed during calculation/);
+    assert.equal(writes, 1);
+});

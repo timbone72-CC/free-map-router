@@ -41,14 +41,13 @@
     }
 
     function buildGoogleInsertionPreview(snapshot, orderedIds, newStopId, assumedStopId, routingApi) {
+        const newIds = Array.isArray(newStopId) ? newStopId : [newStopId];
         const originalIds = (snapshot?.stops || [])
             .map((stop) => stop.id)
-            .filter((id) => id !== newStopId);
+            .filter(id => !newIds.includes(id));
         const proposedIds = Array.isArray(orderedIds) ? orderedIds : [];
-        const insertionIndex = proposedIds.indexOf(newStopId);
-        if (insertionIndex < 0 ||
-            proposedIds.filter((id) => id === newStopId).length !== 1 ||
-            !sameIds(proposedIds.filter((id) => id !== newStopId), originalIds)) {
+        if (!newIds.length || newIds.some(id => proposedIds.filter(value => value === id).length !== 1) ||
+            !sameIds(proposedIds.filter(id => !newIds.includes(id)), originalIds)) {
             throw new GoogleRouteBrowserError(
                 "INVALID_INSERTION",
                 "Google did not preserve the existing stop order. Nothing was inserted.",
@@ -62,36 +61,35 @@
                 "Google returned an unknown stop. Nothing was inserted.",
             );
         }
-        const newStop = stopsById.get(newStopId);
-        const before = insertionIndex === 0
-            ? (snapshot.origin || snapshot.home)
-            : proposedStops[insertionIndex - 1];
-        const after = insertionIndex === proposedStops.length - 1
-            ? snapshot.home
-            : proposedStops[insertionIndex + 1];
         const sections = routingApi?.buildGoogleMapsRouteSections?.(
             snapshot.home, proposedStops, 9, snapshot.origin || snapshot.home, { avoidTolls: snapshot.avoidTolls },
         ) || [];
-        // A boundary stop may also be the following map's origin. Identify the
-        // map where the driver ARRIVES at the inserted stop, not the next one.
-        const section = sections.find((item) =>
-            item.destination?.id === newStopId ||
-            item.waypoints?.some((stop) => stop.id === newStopId),
-        );
         const assumedIndex = proposedIds.indexOf(assumedStopId);
-        const backtracking = assumedIndex < 0 ? null : insertionIndex <= assumedIndex;
+        const descriptions = newIds.map(id => {
+            const index = proposedIds.indexOf(id);
+            const before = index === 0 ? (snapshot.origin || snapshot.home) : proposedStops[index - 1];
+            const after = index === proposedStops.length - 1 ? snapshot.home : proposedStops[index + 1];
+            // Use the map where the driver arrives, not a following map starting at this stop.
+            const section = sections.find(item => item.destination?.id === id || item.waypoints?.some(stop => stop.id === id));
+            return {
+                address: stopsById.get(id).address,
+                position: `After: ${index === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}`,
+                map: section ? `Proposed Map ${section.number} of ${section.total}` : "Proposed map section unavailable",
+            };
+        });
+        const attached = (snapshot.workbookAdditionIds || []).filter(id => !newIds.includes(id));
+        const backtracking = assumedIndex < 0 ? null : newIds.some(id => proposedIds.indexOf(id) <= assumedIndex);
+        const multiple = descriptions.length > 1;
         return {
-            address: newStop.address,
-            position: `After: ${insertionIndex === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}` +
+            address: [...descriptions.map(item => item.address), ...attached.map(id => stopsById.get(id).address + " (existing stop)")].join("; "),
+            position: descriptions.map(item => (multiple ? item.address + "\n" : "") + item.position).join("\n\n") +
                 (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") + " • End: Home" : ""),
-            mapSection: section
-                ? `Proposed Map ${section.number} of ${section.total}`
-                : "Proposed map section unavailable",
+            mapSection: descriptions.map(item => (multiple ? item.address + ": " : "") + item.map).join("; "),
             backtrackingMessage: backtracking === null
                 ? "Backtracking check unavailable: use Set My Location on a Google-route stop to set your assumed position."
                 : backtracking
-                    ? "Possible backtracking: Google placed this stop before your selected location in route order. This is not a GPS check."
-                    : "This stop is after your selected location in route order. This is not a GPS check.",
+                    ? "Possible backtracking: Google placed " + (multiple ? "a new stop" : "this stop") + " before your selected location in route order. This is not a GPS check."
+                    : (multiple ? "All new stops are" : "This stop is") + " after your selected location in route order. This is not a GPS check.",
             backtracking,
         };
     }
@@ -462,11 +460,13 @@
             ? await bridge.prepareGoogleInsertionSnapshot(options.insertionStopId, options.fieldOrigin)
             : await prepareSnapshotForGoogle(bridge);
         const stopIds = (snapshot.stops || []).map((stop) => String(stop.id || ""));
-        const existingIds = snapshot.insertion ? stopIds.slice(0, -1) : stopIds;
+        const newIds = snapshot.insertion
+            ? snapshot.insertion.newStopIds || [snapshot.insertion.newStopId] : [];
+        const existingIds = newIds.length ? stopIds.slice(0, -newIds.length) : stopIds;
         let history = routeHistoryContract.readRouteHistory(storage);
         const googleSnapshot = history.google;
         const currentIds = snapshot.insertion
-            ? googleSnapshot?.routeIds.filter(id => id !== snapshot.insertion.newStopId)
+            ? googleSnapshot?.routeIds.filter(id => !newIds.includes(id))
             : googleSnapshot?.routeIds;
         if (!googleSnapshot || !sameIds(currentIds, existingIds)) {
             throw new GoogleRouteBrowserError(
@@ -501,7 +501,10 @@
         dayContext = validation.dayContext;
 
         const additionSnapshot = snapshot.insertion && routeHistoryContract.googleInsertionWorkbookSnapshot?.(
-            history, snapshot.insertion.newStopId);
+            history, snapshot.workbookAdditionIds || snapshot.insertion.newStopId);
+        if (snapshot.workbookAdditionIds && !additionSnapshot) {
+            throw new GoogleRouteBrowserError("STALE_ROUTE", "The added workbook jobs changed. Nothing was inserted.");
+        }
         const projection = planningRuntime.projectRoute(additionSnapshot || googleSnapshot);
         if (!projection?.complete) {
             throw new GoogleRouteBrowserError(
@@ -555,6 +558,7 @@
                 ...(snapshot.origin ? { origin: snapshot.origin } : {}),
                 ...(timing ? { timing } : {}),
                 ...(snapshot.insertion ? { insertion: snapshot.insertion } : {}),
+                ...(snapshot.workbookAdditionIds ? { workbookAdditionIds: snapshot.workbookAdditionIds } : {}),
                 stops: snapshot.stops.map((stop) => ({
                     ...stop,
                     serviceDurationSeconds: serviceByStopId[stop.id] ?? 0,
@@ -1242,8 +1246,7 @@
             newStopSelect.addEventListener("change", () => {
                 newStopButton.disabled = !authorized() || !newStopSelect.value || newStopSelect.disabled;
             });
-            newStopButton.addEventListener("click", async () => {
-                const newStopId = String(newStopSelect.value || "").trim();
+            async function findBestPosition(newStopId) {
                 if (!authorized() || !newStopId) {
                     setInsertionStatus(
                         !authorized()
@@ -1317,7 +1320,7 @@
                     const preview = buildGoogleInsertionPreview(
                         prepared.snapshot,
                         validated.orderedStopIds,
-                        newStopId,
+                        result.request.insertion.newStopIds || result.request.insertion.newStopId,
                         expected.originalIds.includes(assumed?.stopId) ? assumed.stopId : "",
                         runtimeRoot.FMRRouting,
                     );
@@ -1351,9 +1354,11 @@
                     catch { /* keep the accepted local result */ }
                     const metrics = formatMetrics(result.response);
                     setInsertionStatus(
-                        (expected.originalIds.includes(newStopId)
-                            ? "Manual job positioned. All other stops kept their order."
-                            : "New stop inserted. All previous stops kept their order.") +
+                        (Array.isArray(newStopId) && newStopId.length > 1
+                            ? "Workbook jobs inserted. All previous stops kept their order."
+                            : expected.originalIds.includes(newStopId)
+                                ? "Manual job positioned. All other stops kept their order."
+                                : "New stop inserted. All previous stops kept their order.") +
                             (metrics ? ` ${metrics}.` : "") +
                             (prepared.context.enforceHomeBy
                                 ? formatScheduleOutcome(result.response, prepared.context)
@@ -1371,7 +1376,9 @@
                         !authorized() || !newStopSelect.value || newStopSelect.disabled;
                     optimizeButton.disabled = !authorized();
                 }
-            });
+            }
+            newStopButton.addEventListener("click", () => findBestPosition(String(newStopSelect.value || "").trim()));
+            if (runtimeRoot.FMRGoogleRouteBrowser) runtimeRoot.FMRGoogleRouteBrowser.findBestPosition = findBestPosition;
         }
 
         runtimeRoot.addEventListener?.("focus", refreshBackendWorkbookInboxOnReturn);

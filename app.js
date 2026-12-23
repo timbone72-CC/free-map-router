@@ -1991,13 +1991,17 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
     }
     const fieldStart = history.google?.fieldStart === true;
     if (!fieldStart && fieldOrigin) throw new Error("The route starting mode changed. Nothing was inserted.");
-    if (!routeApi.canInsertSavedStop(history, newStopId, { repositionGig: true })) {
+    const batch = Array.isArray(newStopId);
+    const selectedIds = batch ? newStopId : [newStopId];
+    if (!selectedIds.length || (batch && !routeApi.googleInsertionWorkbookSnapshot(history, selectedIds)) ||
+        selectedIds.some(id => !routeApi.canInsertSavedStop(history, id, { repositionGig: !batch }))) {
         throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
     }
     const currentHome = readHome(localStorage);
     const saved = readStops(localStorage).stops;
     const originalIds = history.google.routeIds.slice();
-    const ids = [...originalIds.filter(id => id !== newStopId), newStopId];
+    const movingIds = batch ? selectedIds.filter(id => !originalIds.includes(id)) : selectedIds;
+    const ids = [...originalIds.filter(id => !movingIds.includes(id)), ...movingIds];
     const savedStops = ids.map((id) => saved.find((item) => item.id === id));
     const displayedStops = ids.map((id) => jobs.find((item) => item.id === id));
     if (!currentHome || !savedStops.every(Boolean) ||
@@ -2026,6 +2030,7 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
         dayId: history.activePlan.activeDayId,
         originalIds,
         newStopId,
+        movingIds,
         fieldStart, fieldOrigin, heading,
         guard: JSON.stringify({
             activePlan: history.activePlan,
@@ -2095,12 +2100,14 @@ function prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
     if (home?.latitude == null || home?.longitude == null) {
         throw new Error("Verify the Home location before inserting a stop.");
     }
-    const ids = [...context.originalIds.filter(id => id !== newStopId), newStopId];
+    const movingIds = context.movingIds;
+    const ids = [...context.originalIds.filter(id => !movingIds.includes(id)), ...movingIds];
     return {
         home: { ...home },
         ...(fieldOrigin ? { origin: { ...fieldOrigin.origin } } : {}),
         stops: ids.map((id) => ({ ...jobs.find((job) => job.id === id) })),
-        insertion: { newStopId },
+        insertion: movingIds.length === 1 ? { newStopId: movingIds[0] } : { newStopIds: movingIds },
+        ...(Array.isArray(newStopId) ? { workbookAdditionIds: newStopId } : {}),
     };
 }
 
@@ -2143,14 +2150,17 @@ function renderNewRouteAvailable() {
     const hasPending = Boolean(pending?.routeIds.length);
     els.newRouteAvailable.hidden = !hasPending;
     if (pending?.routeAddition && hasPending) {
-        const stopId = pending.routeIds.find(id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id)) || pending.routeIds[0];
+        const eligibleIds = pending.routeIds.filter(id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+        const stopId = eligibleIds[0] || pending.routeIds[0];
         const address = jobs.find(job => job.id === stopId)?.address || "Saved address";
-        const eligible = globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, stopId);
+        const jobCount = pending.routeIds.reduce((count, id) => count + (pending.orderIdsByStopId[id] || []).length, 0);
         if (els.newRouteAvailableStatus) els.newRouteAvailableStatus.textContent =
-            "New Job Available — " + address + (eligible ? "" : " — needs route review");
+            (jobCount > 1 ? `New Jobs Available — ${jobCount} jobs at ${pending.routeIds.length} stop${pending.routeIds.length === 1 ? "" : "s"}`
+                : "New Job Available — " + address) +
+            (eligibleIds.length < pending.routeIds.length ? " — some work needs route review" : "");
         if (els.startNewRoute) {
             els.startNewRoute.textContent = "Find Best Position";
-            els.startNewRoute.disabled = !eligible || googleInsertionBusy;
+            els.startNewRoute.disabled = !eligibleIds.length || googleInsertionBusy;
         }
         return;
     }
@@ -2164,9 +2174,10 @@ function renderNewRouteAvailable() {
 }
 
 async function addPendingWorkbookJob() {
-    const stopId = routeHistory.pending?.routeAddition && routeHistory.pending.routeIds.find(
+    if (!routeHistory.pending?.routeAddition || googleInsertionBusy) return;
+    const stopIds = routeHistory.pending.routeIds.filter(
         id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
-    if (!stopId || googleInsertionBusy) return;
+    if (!stopIds.length) return;
     const status = els.workbookRouteCheckStatus || els.routeStatus;
     try {
         // A background-only preview does not authorize a shared route write.
@@ -2176,14 +2187,13 @@ async function addPendingWorkbookJob() {
             if (!["newer", "pending"].includes(result)) return;
         }
         const history = readRouteHistory(localStorage, savedJobIds());
-        if (!globalThis.FMRRouteHistory.workbookAdditionForStop(history, stopId)) {
-            throw new Error("The added job changed or needs route review. Existing route kept.");
+        if (!stopIds.every(id => globalThis.FMRRouteHistory.workbookAdditionForStop(history, id))) {
+            throw new Error("The added jobs changed or need route review. Existing route kept.");
         }
         if (activeRouteSlot !== "google") throw new Error("Choose Google Route to find the best position.");
-        if (history.google.routeIds.includes(stopId)) {
-            // A new assignment at a remaining stop requires no road lookup
-            // or repositioning. Commit the exact job through the same owner.
-            const expected = googleInsertionContext(stopId);
+        if (stopIds.every(id => history.google.routeIds.includes(id))) {
+            // New assignments at remaining stops require no road lookup.
+            const expected = googleInsertionContext(stopIds);
             routeHistory = globalThis.FMRRouteHistory.commitGoogleInsertion(localStorage, {
                 ...expected, orderedIds: expected.originalIds,
             }, savedJobIds(), { ownerAction: "google-insert" });
@@ -2191,22 +2201,13 @@ async function addPendingWorkbookJob() {
             renderAll();
             try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
             catch { /* keep accepted local work */ }
-            if (status) status.textContent = "Workbook job added at its existing stop. Route order kept.";
+            if (status) status.textContent = stopIds.length === 1
+                ? "Workbook job added at its existing stop. Route order kept."
+                : "Workbook jobs added at existing stops. Route order kept.";
             return;
         }
-        if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = "";
-        if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
-        if (els.googleInsertStopCounty) els.googleInsertStopCounty.value = "All";
-        const select = els.googleInsertStopChoice;
-        renderGoogleInsertionChoices();
-        if (!select || !Array.from(select.options).some(option => option.value === stopId)) {
-            throw new Error("The added job is not available for insertion. Existing route kept.");
-        }
-        select.value = stopId;
-        renderGoogleInsertionChoices();
-        select.dispatchEvent(new Event("change"));
-        if (!els.googleInsertStop || els.googleInsertStop.disabled) throw new Error("Find Best Position is not ready. Check the Google connection and Home location.");
-        els.googleInsertStop.click();
+        if (!globalThis.FMRGoogleRouteBrowser?.findBestPosition) throw new Error("Find Best Position is not ready. Check the Google connection and Home location.");
+        await globalThis.FMRGoogleRouteBrowser.findBestPosition(stopIds);
     } catch (error) {
         if (status) status.textContent = error?.message || "The added job could not be inserted. Existing route kept.";
     }
@@ -4989,8 +4990,9 @@ globalThis.FMRRouteBridge = Object.freeze({
                 request,
                 response,
             );
-        if (!request.insertion ||
-            request.insertion.newStopId !== expected.newStopId) {
+        const movingIds = current.movingIds;
+        const insertion = movingIds.length === 1 ? { newStopId: movingIds[0] } : { newStopIds: movingIds };
+        if (JSON.stringify(request.insertion) !== JSON.stringify(insertion)) {
             throw new Error("The Google insertion request does not match the chosen address.");
         }
         const expectedOrigin = expected.fieldOrigin
