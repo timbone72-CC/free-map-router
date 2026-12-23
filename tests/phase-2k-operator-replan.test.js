@@ -165,7 +165,13 @@ test("actual Basic controls: open, request GPS, preview without writes, then app
     assert.equal(origin.latitude, 35.9);
     assert.equal(new URL(Routing.buildGoogleMapsDirectionsUrl(home, s.selectedRouteJobs(), origin)).searchParams.get("origin"), "35.9,-99");
     const raw = h.localStorage.getItem(Routes.STORAGE_KEY);
-    assert.equal(raw.includes("35.9"), false, "GPS coordinates must not be persisted in route history");
+    // Inspect actual JSON values, not substrings of unrelated timestamps.
+    const gpsValues = new Set([origin.latitude, origin.longitude,
+        String(origin.latitude), String(origin.longitude), `${origin.latitude},${origin.longitude}`]);
+    JSON.parse(raw, (_key, value) => {
+        assert.equal(gpsValues.has(value), false, "GPS coordinates must not be persisted in route history");
+        return value;
+    });
     const saved = Backup.createBackup({home, stops: jobs, gigs: [], planning: [], routes: after});
     const restored = Backup.parseBackup(JSON.stringify(saved));
     assert.equal(restored.routes.basic.fieldStart, true);
