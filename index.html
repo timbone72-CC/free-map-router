@@ -508,6 +508,10 @@
                             </p>
                             <div id="newRouteAvailable" class="plannerNotice" hidden>
                                 <p id="newRouteAvailableStatus" class="tiny"></p>
+                                <fieldset id="pendingWorkbookSelections" hidden style="border:0; padding:0; margin:0 0 0.5rem;">
+                                    <legend class="tiny">Choose stops to add</legend>
+                                    <div id="pendingWorkbookStopChoices" style="max-height:12rem; overflow:auto;"></div>
+                                </fieldset>
                                 <button id="startNewRoute" type="button" class="btn btnSmall">
                                     Start New Route
                                 </button>
@@ -829,8 +833,11 @@
             <dialog id="googleInsertionPreviewDialog" class="panel" aria-labelledby="googleInsertionPreviewTitle" aria-describedby="googleInsertionPreviewBacktrack" style="max-width: min(480px, 90vw); border-radius: 12px;">
                 <h3 id="googleInsertionPreviewTitle">Review Stop Placement</h3>
                 <p id="googleInsertionPreviewAddress"></p>
-                <p id="googleInsertionPreviewPosition" class="tiny" style="white-space: pre-line;"></p>
-                <p id="googleInsertionPreviewMap" class="tiny"></p>
+                <details id="googleInsertionPreviewDetails" open>
+                    <summary id="googleInsertionPreviewDetailsSummary">Placement details</summary>
+                    <p id="googleInsertionPreviewPosition" class="tiny" style="white-space: pre-line;"></p>
+                    <p id="googleInsertionPreviewMap" class="tiny"></p>
+                </details>
                 <p id="googleInsertionPreviewBacktrack" class="tiny" role="status" aria-live="polite"></p>
                 <p class="tiny muted">This is a proposed route position, not live GPS. Your saved route stays unchanged until Add to Route.</p>
                 <div class="btnRow">

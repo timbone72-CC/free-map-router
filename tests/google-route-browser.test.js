@@ -24,6 +24,11 @@ test("workbook refresh status distinguishes pending, refused, older, and empty r
         formatWorkbookRefreshStatus("pending", 1),
         "New Route Available — 1 address",
     );
+    const addition = { routeAddition: "base", routeIds: ["a", "b"], orderIdsByStopId: { a: ["1", "2"], b: ["3"] } };
+    assert.equal(formatWorkbookRefreshStatus("pending", 59, addition), "New Jobs Available — 3 jobs at 2 stops");
+    assert.equal(formatWorkbookRefreshStatus("newer", 59, { routeIds: ["a"] }), "New Route Available — 1 address");
+    assert.equal(formatWorkbookRefreshStatus("pending", 59, null), "Workbook route is up to date.");
+    assert.match(formatWorkbookRefreshStatus("local-pending", 59), /Shared publication not confirmed/);
     assert.equal(
         formatWorkbookRefreshStatus("not-approved", 2),
         "Workbook route was not loaded.",

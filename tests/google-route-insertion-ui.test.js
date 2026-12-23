@@ -285,6 +285,8 @@ async function runAuthenticatedInsertion({
                 position: elements.googleInsertionPreviewPosition.textContent,
                 map: elements.googleInsertionPreviewMap.textContent,
                 backtrack: elements.googleInsertionPreviewBacktrack.textContent,
+                detailsOpen: elements.googleInsertionPreviewDetails.open,
+                detailsSummaryHidden: elements.googleInsertionPreviewDetailsSummary.hidden,
             };
             assert.equal(applied, null, "opening the preview must not commit a route");
             if (changeDuringPreview) guard = "changed";
@@ -309,6 +311,8 @@ async function runAuthenticatedInsertion({
         manualRouteInsertionStatus: { set textContent(value) { localMessages.push(value); } },
         googleInsertionPreviewDialog: previewDialog,
         googleInsertionPreviewAddress: { textContent: "" },
+        googleInsertionPreviewDetails: { open: true },
+        googleInsertionPreviewDetailsSummary: { hidden: false },
         googleInsertionPreviewPosition: { textContent: "" },
         googleInsertionPreviewMap: { textContent: "" },
         googleInsertionPreviewBacktrack: { textContent: "", dataset: {} },
@@ -982,8 +986,12 @@ test("bulk workbook action submits one request, reviews all new positions, and a
         [["s1", 600], ["s2", 300], ["new", 300], ["new2", 300]]);
     assert.deepEqual(result.applied.response.orderedStopIds, ["new2", "s1", "new", "s2"]);
     assert.deepEqual(result.applied.expected.newStopId, ["s1", "new", "new2"]);
-    assert.match(result.preview.address, /150 New Ave.*250 New Ave.*100 Main St \(existing stop\)/);
-    assert.match(result.preview.position, /150 New Ave[\s\S]*250 New Ave/);
+    assert.equal(result.preview.address, "2 new stops · Work added at 1 existing stop. Existing stop order preserved.");
+    assert.equal(result.preview.detailsOpen, false);
+    assert.equal(result.preview.detailsSummaryHidden, false);
+    assert.match(result.preview.position, /150 New Ave[\s\S]*250 New Ave[\s\S]*100 Main St \(existing stop\)/);
+    assert.match(result.preview.position, /Proposed Map/);
+    assert.equal(result.preview.map, "");
     assert.match(result.status, /Workbook jobs inserted/);
     for (const options of [{ decision: "cancel" }, { changeDuringCalculation: true }, { changeDuringPreview: true }]) {
         const rejected = await runAuthenticatedInsertion({ bulk: true, ...options });
@@ -1027,4 +1035,64 @@ test("actual Workbook button passes all eligible pending addresses once and dire
     assert.deepEqual(h.current().google.orderIdsByStopId.s2, ["ORDER-2", "S2-NEW"]);
     sandbox.renderNewRouteAvailable();
     assert.equal(sandbox.els.newRouteAvailable.hidden, true);
+});
+
+test("pending workbook selection groups assignments at an address and preserves unchecked work", async () => {
+    const { sandbox, h } = fieldAppFixture();
+    const vm = require("node:vm");
+    function element() {
+        return {
+            children: [], dataset: {}, style: {}, checked: false, hidden: false,
+            append(...children) {
+                this.children.push(...children);
+                children.forEach((child, i) => { child.nextElementSibling = children[i + 1]; });
+            },
+            replaceChildren(...children) { this.children = children; },
+            querySelectorAll() { return this.children.map(label => label.children[0]); },
+            addEventListener(name, handler) { this[name] = handler; },
+        };
+    }
+    sandbox.document = { createElement: element };
+    sandbox.els = { newRouteAvailable: {}, newRouteAvailableStatus: {}, startNewRoute: {},
+        workbookRouteCheckStatus: {}, pendingWorkbookSelections: element(),
+        pendingWorkbookStopChoices: element() };
+    sandbox.googleInsertionBusy = false;
+    const calls = [];
+    sandbox.FMRGoogleRouteBrowser = { async findBestPosition(selected) { calls.push(Array.from(selected)); } };
+    const start = app.indexOf("function renderNewRouteAvailable()");
+    vm.runInNewContext(app.slice(start, app.indexOf("function renderHome()", start)), sandbox);
+    const current = h.current();
+    const staged = RouteHistory.stageWorkbookRoute(current, ["s1", "new"], "2026-11-20T15:00:00.000Z", ids,
+        { s1: ["NEW-A", "NEW-B"], new: ["NEW-C"] }, null, null, current.google.sourceUpdatedAt).history;
+    sandbox.routeHistory = RouteHistory.writeRouteHistory(h.storage, staged, ids);
+    sandbox.renderNewRouteAvailable();
+    const choices = sandbox.els.pendingWorkbookStopChoices;
+    const [group, other] = choices.querySelectorAll("input");
+    assert.equal(group.checked, true);
+    assert.equal(other.checked, true);
+    assert.match(group.nextElementSibling.textContent, /\(2 jobs\)/);
+    assert.equal(sandbox.els.pendingWorkbookSelections.hidden, false);
+    group.checked = false;
+    group.change();
+    sandbox.renderNewRouteAvailable();
+    assert.equal(choices.querySelectorAll("input")[0], group);
+    assert.equal(group.checked, false);
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(calls, [["new"]]);
+    other.checked = false;
+    other.change();
+    assert.equal(sandbox.els.startNewRoute.disabled, true);
+    await sandbox.addPendingWorkbookJob();
+    assert.equal(calls.length, 1);
+    group.checked = true;
+    group.change();
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(h.current().google.orderIdsByStopId.s1, ["ORDER-1", "NEW-A", "NEW-B"]);
+    assert.deepEqual(h.current().google.routeIds, current.google.routeIds);
+    assert.deepEqual(h.current().pending.routeIds, ["new"]);
+    assert.deepEqual(h.current().pending.orderIdsByStopId.new, ["NEW-C"]);
+    sandbox.renderNewRouteAvailable();
+    assert.equal(sandbox.els.pendingWorkbookSelections.hidden, true);
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(calls, [["new"], ["new"]]);
 });

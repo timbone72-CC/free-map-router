@@ -660,6 +660,8 @@ const els = {
     newRouteAvailableStatus: document.getElementById(
         "newRouteAvailableStatus",
     ),
+    pendingWorkbookSelections: document.getElementById("pendingWorkbookSelections"),
+    pendingWorkbookStopChoices: document.getElementById("pendingWorkbookStopChoices"),
     startNewRoute: document.getElementById("startNewRoute"),
     routeStatus: document.getElementById("routeStatus"),
     routeOptimizeFeedback: document.getElementById("routeOptimizeFeedback"),
@@ -2158,12 +2160,51 @@ function renderNewRouteAvailable() {
             (jobCount > 1 ? `New Jobs Available — ${jobCount} jobs at ${pending.routeIds.length} stop${pending.routeIds.length === 1 ? "" : "s"}`
                 : "New Job Available — " + address) +
             (eligibleIds.length < pending.routeIds.length ? " — some work needs route review" : "");
+        const fieldset = els.pendingWorkbookSelections;
+        const choices = els.pendingWorkbookStopChoices;
+        if (fieldset && choices) {
+            fieldset.hidden = pending.routeIds.length < 2;
+            const entries = pending.routeIds.map(id => ({
+                id, key: JSON.stringify([id, pending.orderIdsByStopId[id] || []]),
+                label: (jobs.find(job => job.id === id)?.address || "Saved address") +
+                    ((pending.orderIdsByStopId[id] || []).length > 1 ? ` (${pending.orderIdsByStopId[id].length} jobs)` : ""),
+            }));
+            const previous = Array.from(choices.querySelectorAll("input"));
+            if (fieldset.hidden) {
+                choices.replaceChildren();
+            } else {
+                const checkedByKey = new Map(previous.map(input => [input.dataset.selectionKey, input.checked]));
+                if (entries.length !== previous.length || entries.some((entry, index) => entry.key !== previous[index].dataset.selectionKey)) {
+                    choices.replaceChildren(...entries.map(entry => {
+                        const label = document.createElement("label");
+                        label.style.display = "block";
+                        const input = document.createElement("input");
+                        input.type = "checkbox";
+                        input.value = entry.id;
+                        input.dataset.selectionKey = entry.key;
+                        input.checked = checkedByKey.get(entry.key) ?? true;
+                        input.addEventListener("change", () => {
+                            els.startNewRoute.disabled = googleInsertionBusy || !selectedPendingWorkbookIds().length;
+                        });
+                        label.append(input, document.createElement("span"));
+                        return label;
+                    }));
+                }
+                Array.from(choices.querySelectorAll("input")).forEach((input, index) => {
+                    input.disabled = googleInsertionBusy || !eligibleIds.includes(input.value);
+                    input.nextElementSibling.textContent = " " + entries[index].label +
+                        (!eligibleIds.includes(input.value) ? " — needs route review" : "");
+                });
+            }
+        }
         if (els.startNewRoute) {
             els.startNewRoute.textContent = "Find Best Position";
-            els.startNewRoute.disabled = !eligibleIds.length || googleInsertionBusy;
+            els.startNewRoute.disabled = !selectedPendingWorkbookIds().length || googleInsertionBusy;
         }
         return;
     }
+    if (els.pendingWorkbookSelections) els.pendingWorkbookSelections.hidden = true;
+    els.pendingWorkbookStopChoices?.replaceChildren();
     if (els.startNewRoute) els.startNewRoute.textContent = "Start New Route";
     if (els.startNewRoute) els.startNewRoute.disabled = !hasPending;
     if (els.newRouteAvailableStatus) {
@@ -2173,11 +2214,22 @@ function renderNewRouteAvailable() {
     }
 }
 
+function selectedPendingWorkbookIds() {
+    const pending = routeHistory.pending;
+    if (!pending?.routeAddition) return [];
+    const choices = els.pendingWorkbookStopChoices;
+    const chosen = choices && !els.pendingWorkbookSelections?.hidden
+        ? new Set(Array.from(choices.querySelectorAll("input")).filter(input => input.checked).map(input => input.dataset.selectionKey))
+        : null;
+    return pending.routeIds.filter(id => (!chosen || chosen.has(JSON.stringify([id, pending.orderIdsByStopId[id] || []]))) &&
+        globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+}
+
 async function addPendingWorkbookJob() {
     if (!routeHistory.pending?.routeAddition || googleInsertionBusy) return;
-    const stopIds = routeHistory.pending.routeIds.filter(
-        id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+    const stopIds = selectedPendingWorkbookIds();
     if (!stopIds.length) return;
+    const selectedWork = stopIds.map(id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
     const status = els.workbookRouteCheckStatus || els.routeStatus;
     try {
         // A background-only preview does not authorize a shared route write.
@@ -2187,7 +2239,7 @@ async function addPendingWorkbookJob() {
             if (!["newer", "pending"].includes(result)) return;
         }
         const history = readRouteHistory(localStorage, savedJobIds());
-        if (!stopIds.every(id => globalThis.FMRRouteHistory.workbookAdditionForStop(history, id))) {
+        if (!stopIds.every((id, index) => JSON.stringify(globalThis.FMRRouteHistory.workbookAdditionForStop(history, id)) === JSON.stringify(selectedWork[index]))) {
             throw new Error("The added jobs changed or need route review. Existing route kept.");
         }
         if (activeRouteSlot !== "google") throw new Error("Choose Google Route to find the best position.");

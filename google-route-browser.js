@@ -79,12 +79,18 @@
         });
         const attached = (snapshot.workbookAdditionIds || []).filter(id => !newIds.includes(id));
         const backtracking = assumedIndex < 0 ? null : newIds.some(id => proposedIds.indexOf(id) <= assumedIndex);
-        const multiple = descriptions.length > 1;
+        const multiple = descriptions.length > 1 || attached.length > 0;
         return {
-            address: [...descriptions.map(item => item.address), ...attached.map(id => stopsById.get(id).address + " (existing stop)")].join("; "),
-            position: descriptions.map(item => (multiple ? item.address + "\n" : "") + item.position).join("\n\n") +
+            compact: multiple,
+            address: multiple
+                ? `${newIds.length} new stop${newIds.length === 1 ? "" : "s"}` +
+                    (attached.length ? ` · Work added at ${attached.length} existing stop${attached.length === 1 ? "" : "s"}` : "") +
+                    ". Existing stop order preserved."
+                : descriptions[0].address,
+            position: descriptions.map(item => (multiple ? item.address + "\n" : "") + item.position +
+                (multiple ? "\n" + item.map : "")).concat(attached.map(id => stopsById.get(id).address + " (existing stop)")).join("\n\n") +
                 (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") + " • End: Home" : ""),
-            mapSection: descriptions.map(item => (multiple ? item.address + ": " : "") + item.map).join("; "),
+            mapSection: multiple ? "" : descriptions[0].map,
             backtrackingMessage: backtracking === null
                 ? "Backtracking check unavailable: use Set My Location on a Google-route stop to set your assumed position."
                 : backtracking
@@ -819,13 +825,21 @@
         return ` Field work finishes about ${fieldText}; Home about ${homeText}.${preferredText}`;
     }
 
-    function formatWorkbookRefreshStatus(result, addressCount) {
+    function formatWorkbookRefreshStatus(result, addressCount, pending) {
         const count = Number.isInteger(addressCount) && addressCount >= 0
             ? addressCount
             : 0;
         if (result === "newer" || result === "pending") {
-            return `New Route Available — ${count} address${count === 1 ? "" : "es"}`;
+            if (pending?.routeAddition) {
+                const stops = pending.routeIds.length;
+                const jobs = pending.routeIds.reduce((n, id) => n + (pending.orderIdsByStopId[id] || []).length, 0);
+                return `New Job${jobs === 1 ? "" : "s"} Available — ${jobs} job${jobs === 1 ? "" : "s"} at ${stops} stop${stops === 1 ? "" : "s"}`;
+            }
+            if (pending === null) return "Workbook route is up to date.";
+            const stops = pending?.routeIds.length ?? count;
+            return `New Route Available — ${stops} address${stops === 1 ? "" : "es"}`;
         }
+        if (result === "local-pending") return "Workbook route checked. Shared publication not confirmed; check Shared data.";
         if (result === "older") return "Older workbook route ignored.";
         if (result === "not-approved") return "Workbook route was not loaded.";
         if (result === "sync-review") return "Workbook route waiting for shared data review. Saved work kept.";
@@ -925,6 +939,10 @@
                     "The new-stop preview is unavailable. Nothing was inserted. Refresh FMR.",
                 );
             }
+            const details = document.getElementById("googleInsertionPreviewDetails");
+            const detailsSummary = document.getElementById("googleInsertionPreviewDetailsSummary");
+            if (details) details.open = !preview.compact;
+            if (detailsSummary) detailsSummary.hidden = !preview.compact;
             document.getElementById("googleInsertionPreviewAddress").textContent = preview.address;
             document.getElementById("googleInsertionPreviewPosition").textContent = preview.position;
             document.getElementById("googleInsertionPreviewMap").textContent = preview.mapSection;
@@ -1037,6 +1055,7 @@
                     formatWorkbookRefreshStatus(
                         result,
                         inbox.addresses.length,
+                        runtimeRoot.FMRRouteHistory?.readRouteHistory?.(runtimeRoot.localStorage)?.pending,
                     ),
                 );
                 return result;
