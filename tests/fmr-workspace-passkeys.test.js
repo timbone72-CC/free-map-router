@@ -387,7 +387,7 @@ test("conditional or ambiguous bootstrap commit fails closed without returning r
 
 const { createOwnerRecoveryProof, COOLDOWN_MS } = require("../fmr-owner-recovery.js");
 
-async function recoveryFixture() {
+async function recoveryFixture(hostEnvironment = "candidate") {
     const original = bootstrapFixture();
     const initial = await original.complete(await original.ceremony());
     const state = structuredClone(original.state), docs = new Map(), commits = [];
@@ -408,7 +408,9 @@ async function recoveryFixture() {
     const employee = { deviceId: "00000000-0000-4000-8000-000000000004", secret: nonce() };
     state.devices.push({ deviceId: employee.deviceId, subject: "employee", label: "Employee", status: "approved",
         credentialHash: hash(employee.secret).toString("hex"), createdAt: time, changedAt: time });
-    const challengeRows = new Map(), device = authenticator(), passkeys = fixture().passkeys;
+    const challengeRows = new Map(), device = authenticator();
+    const ceremonyHost = { website: ORIGINS[hostEnvironment], domain: new URL(ORIGINS[hostEnvironment]).hostname };
+    const passkeys = createWorkspacePasskeys({ environment: "candidate", hostEnvironment, factors: fixture().factors });
     let ambiguousFinal = false, rejectFinal = false;
     const request = async options => {
         if (options.method === "GET") {
@@ -461,13 +463,15 @@ async function recoveryFixture() {
         const context = { identity, deviceId: replacement.deviceId, version: workspaceVersion };
         const issued = await recovery.begin(context, "verified-owner");
         const registrationChallenge = issued.registrationOptions.challenge;
+        assert.equal(issued.rpID, ceremonyHost.domain);
+        assert.equal(issued.registrationOptions.rp.id, ceremonyHost.domain);
         return { loginProof: "verified-owner", registrationChallenge, possessionChallenge: issued.possessionChallenge,
-            registration: device.register(registrationChallenge), assertion: device.assertKey(issued.possessionChallenge) };
+            registration: device.register(registrationChallenge, ceremonyHost), assertion: device.assertKey(issued.possessionChallenge, 1, ceremonyHost) };
     }
     const complete = (code, proof, store = makeStore()) => store.recoverOwnerDevice(identity, replacement, workspaceVersion, code, proof);
     return { state, docs, commits, device, replacement, employee, original, initial, recoveryName, factorName, ceremony,
         workspaceVersion: () => workspaceVersion,
-        complete, makeStore, challengeRows, advance: ms => { time += ms; },
+        complete, makeStore, challengeRows, ceremonyHost, advance: ms => { time += ms; },
         recoveryRecord: () => JSON.parse(docs.get(recoveryName).fields.recovery.stringValue),
         reject: () => { rejectFinal = true; }, ambiguous: () => { ambiguousFinal = true; } };
 }
@@ -555,14 +559,15 @@ test("recovery transaction conflict or unknown result never returns codes or bli
 
 const { createOwnerDeliveryProof } = require("../fmr-owner-delivery.js");
 
-async function deliveryFixture() {
-    const f = await recoveryFixture();
+async function deliveryFixture(hostEnvironment = "candidate") {
+    const f = await recoveryFixture(hostEnvironment);
     const result = await f.complete(f.initial.recoveryCodes[0], await f.ceremony());
     let counter = 1;
     const issue = async (action, loginProof = "verified-owner", credential = f.replacement) => {
         const issued = await f.makeStore().beginOwnerDelivery(identity, credential, action, loginProof);
+        assert.equal(issued.options.rpId, f.ceremonyHost.domain);
         return { version: issued.version, proof: { loginProof, challenge: issued.options.challenge,
-            assertion: f.device.assertKey(issued.options.challenge, ++counter) } };
+            assertion: f.device.assertKey(issued.options.challenge, ++counter, f.ceremonyHost) } };
     };
     const finish = (action, issued, savedCode = null, credential = f.replacement) =>
         f.makeStore().finishOwnerDelivery(identity, credential, action, issued.version, issued.proof, savedCode);
@@ -632,4 +637,16 @@ test("production passkey ceremonies pin canonical origin and RP while retaining 
     await assert.rejects(passkeys.verifyNewAssertion(identity, assertion, f.device.assertKey(assertion), factor), denied);
     const verified = await passkeys.verifyNewAssertion(identity, assertion, f.device.assertKey(assertion, 1, canonical), factor);
     assert.equal(verified.counter, 1);
+});
+
+test("production owner recovery and code delivery use canonical RP with existing candidate workspace ownership", async () => {
+    const f = await deliveryFixture("production");
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    const replacement = await f.finish("replace", await f.issue("replace"));
+    assert.equal(replacement.recoveryCodes.length, 8);
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    await f.finish("acknowledge", await f.issue("acknowledge"), replacement.recoveryCodes[0]);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.replacement)).status, "approved");
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.original.deviceCredential), null);
+    assert.equal((await f.makeStore().authenticateDevice({ ...identity, subject: "employee" }, f.employee)).status, "approved");
 });
