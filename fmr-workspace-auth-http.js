@@ -111,8 +111,8 @@ const errors = Object.freeze({
 // This is a private composition boundary, not mounted by the live server.
 // sourceKey MUST come from a trusted ingress adapter with keyed canonical
 // source derivation. No IP, forwarding header or caller selector fallback.
-function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null, invitations = null, business = null } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) ||
+function createWorkspaceAuthHttpHandler({ environment, hostEnvironment = environment, identity, sessions, rateLimiter, sourceKey, management = null, enrollment = null, invitations = null, business = null } = {}) {
+    if (!Object.hasOwn(ORIGINS, environment) || !Object.hasOwn(ORIGINS, hostEnvironment) ||
         ["begin", "finish", "verifyIdentity", "clearProofCookie"].some(k => typeof identity?.[k] !== "function") ||
         ["issue", "authenticate", "revoke"].some(k => typeof sessions?.[k] !== "function") ||
         ["consumeSource", "consumeActor"].some(k => typeof rateLimiter?.[k] !== "function") ||
@@ -121,7 +121,7 @@ function createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateL
         (invitations !== null && (typeof invitations.accept !== "function" || typeof identity.verifyInvitation !== "function")) ||
         (business !== null && typeof business.handle !== "function"))
         throw Error("Workspace HTTP configuration incomplete.");
-    const origin = ORIGINS[environment], host = new URL(origin).host;
+    const origin = ORIGINS[hostEnvironment], host = new URL(origin).host;
     async function chargeActor(lane, who) {
         if (!who || who.environment !== environment ||
             typeof who.workspaceId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(who.workspaceId) ||

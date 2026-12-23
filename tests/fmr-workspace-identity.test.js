@@ -21,11 +21,11 @@ function storage() {
         async consume(key, expected) { return rows.get(key)?.version === expected && rows.delete(key); },
     };
 }
-function fixture(invitations = null, owner = false) {
+function fixture(invitations = null, owner = false, hostEnvironment = "candidate") {
     let time = start, active = true, subject = "employee", claims = {}, response = {}, lastNonce, calls = [];
     const loginStore = storage(), proofStore = storage();
     const authorization = createWorkspaceGoogleAuthorization({
-        environment: "candidate", clock: () => time, readClientSecret: async () => "fixture-secret",
+        environment: hostEnvironment, clock: () => time, readClientSecret: async () => "fixture-secret",
         fetchImpl: async (url, options) => {
             calls.push({ url, options });
             return { ok: true, json: async () => ({ access_token: "fixture-access", id_token: "fixture-id",
@@ -39,7 +39,7 @@ function fixture(invitations = null, owner = false) {
             membership: { workspaceId: "first", subject: "employee", role: owner ? "owner" : "user", status: active ? "active" : "revoked" },
             resources: {} };
     } };
-    const service = () => createWorkspaceIdentityService({ environment: "candidate", workspaceId: "first",
+    const service = () => createWorkspaceIdentityService({ environment: "candidate", hostEnvironment, workspaceId: "first",
         authorization, loginStore, proofStore, workspaceStore, clock: () => time, invitations });
     async function begin() {
         const issued = await service().begin(), url = new URL(issued.url);
@@ -205,4 +205,27 @@ test("candidate owner setup proof survives five minutes, expires at 30 minutes a
     const h = fixture(null, true), third = await h.login();
     h.revoke();
     await assert.rejects(h.service().verifyIdentity(third.proof), denied);
+});
+
+test("production sign-in binds the canonical callback and short proof to the existing owner identity", async () => {
+    const f = fixture(null, true, "production");
+    const { url, input } = await f.begin();
+    assert.equal(url.searchParams.get("redirect_uri"), ORIGINS.production + "/workspace-auth/callback");
+    const result = await f.service().finish(input);
+    assert.equal(f.calls[0].options.body.get("redirect_uri"), ORIGINS.production + "/workspace-auth/callback");
+    assert.match(result.cookie, /Max-Age=300$/);
+    const proof = readWorkspaceProofCookie(result.cookie);
+    assert.deepEqual(await f.service().verifyIdentity(proof), identity);
+    f.advance(PROOF_MS);
+    await assert.rejects(f.service().verifyIdentity(proof), denied);
+});
+test("canonical proof storage uses the production collection without changing workspace identity", async () => {
+    const requests = [];
+    const store = createFirestoreWorkspaceProofStore({ environment: "candidate", hostEnvironment: "production",
+        request: async options => { requests.push(options); return {}; } });
+    const key = "a".repeat(64);
+    await store.create(key, { ...identity, createdAt: start, expiresAt: start + PROOF_MS });
+    assert.match(requests[0].url, /\/fmr_workspace_identity_proofs\?/);
+    assert.equal(requests[0].data.fields.environment.stringValue, "candidate");
+    await assert.rejects(store.create(key, { ...identity, createdAt: start, expiresAt: start + 1800000 }), denied);
 });

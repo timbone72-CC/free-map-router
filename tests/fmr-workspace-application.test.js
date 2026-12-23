@@ -132,3 +132,59 @@ test("offline manifest preserves installed identity and launches routing, numeri
     assert.equal((await send(app, "/?update=123&other=1")).status, 404);
     assert.equal((await send(createWorkspaceApplication({ routing: true, auth: async () => {} }), "/fmr-workspace.webmanifest")).status, 404);
 });
+
+test("production hosting is explicit, retains candidate workspace ownership, and excludes bootstrap or isolated tests", () => {
+    const production = { ...env, FMR_WORKSPACE_HOST_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed",
+        FMR_WORKSPACE_ACTIVE_ROUTE_MODE: "owner-sync", FMR_WORKSPACE_ROUTING_UI: "owner-offline" };
+    const config = configuredWorkspaceSettings(production);
+    assert.equal(config.environment, "candidate");
+    assert.equal(config.hostEnvironment, "production");
+    assert.equal(config.workspaceId, env.FMR_WORKSPACE_ID);
+    for (const changed of [{ FMR_AUTH_PRODUCTION_READY: undefined }, { FMR_WORKSPACE_AUTH_MODE: "disabled" },
+        { FMR_WORKSPACE_ACTIVE_ROUTE_MODE: "isolated-test" }, { FMR_WORKSPACE_ROUTING_UI: "disabled" },
+        { FMR_WORKSPACE_BOOTSTRAP_APPROVAL: "{}" }]) assert.throws(() => configuredWorkspaceSettings({ ...production, ...changed }));
+    assert.throws(() => configuredWorkspaceSettings({ ...env, FMR_WORKSPACE_HOST_MODE: "foreign" }));
+});
+test("canonical host serves the owner routing shell only on its exact origin", async () => {
+    const { generateKeyPairSync } = require("node:crypto");
+    const { publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pin = publicKey.export({ type: "spki", format: "der" }).toString("base64url");
+    const app = createWorkspaceApplication({ hostEnvironment: "production", routing: true, offlinePublicKey: pin,
+        routeTest: "owner", auth: async () => {} });
+    const requestHost = new URL(ORIGINS.production).host;
+    assert.equal((await send(app, "/", { requestHost })).status, 200);
+    const route = await send(app, "/app", { requestHost });
+    assert.equal(route.status, 200);
+    assert.match(route.body, /fmr-owner-active-route/);
+    assert.equal((await send(app, "/app")).status, 403);
+    assert.equal((await send(app, "/fmr-workspace-store.js", { requestHost })).status, 404);
+    assert.throws(() => createWorkspaceApplication({ hostEnvironment: "production", auth: async () => {} }));
+});
+test("configured production hosting composes the existing owner-sync business and rejects candidate host", async () => {
+    const { generateKeyPairSync } = require("node:crypto");
+    const privateKey = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" });
+    const production = { ...env, FMR_WORKSPACE_HOST_MODE: "production", FMR_AUTH_PRODUCTION_READY: "confirmed",
+        FMR_WORKSPACE_ACTIVE_ROUTE_MODE: "owner-sync", FMR_WORKSPACE_ROUTING_UI: "owner-offline",
+        FMR_WORKSPACE_BUSINESS_MODE: "owner-migration", FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED: "confirmed",
+        FMR_WORKSPACE_SHARED_SYNC_MODE: "owner-sync", FMR_AUTH_PERMANENT_READS: "read-only",
+        FMR_AUTH_PERMANENT_WRITES: "exclusive-writer", FMR_AUTH_LEGACY_WRITERS_QUIESCED: "confirmed",
+        FMR_WORKSPACE_LEGACY_RESOURCE_ISOLATION: "confirmed", FMR_WORKSPACE_SHARED_SYNC_ISOLATION: "confirmed",
+        FMR_WORKSPACE_SHARED_SYNC_OWNER_SUBJECT: "owner", FMR_WORKSPACE_DRIVE_FOLDER_ID: "folder",
+        FMR_AUTH_CORRECTIONS_FILE_ID: "corrections", FMR_AUTH_MANUAL_WORK_FILE_ID: "manual",
+        FMR_AUTH_WORKBOOK_INBOX_FILE_ID: "inbox", FMR_AUTH_ROUTE_ORDER_FILE_ID: "order",
+        FMR_AUTH_GIG_HANDOFF_FILE_ID: "gig", FMR_AUTH_BACKUP_FILE_ID: "backup",
+        FMR_WORKSPACE_SHARED_SYNC_FILE_ID: "shared", FMR_WORKSPACE_ACTIVE_ROUTE_FILE_ID: "route",
+        FMR_WORKSPACE_SHARED_SYNC_KEY: "a".repeat(64), FMR_ALLOWED_EMAIL: "owner@example.com",
+        FMR_WORKSPACE_OFFLINE_PRIVATE_KEY: privateKey, FMR_WORKSPACE_OFFLINE_MINUTES: "60" };
+    let external = 0;
+    const unavailable = async () => { external++; throw Error("unexpected startup I/O"); };
+    const app = createConfiguredWorkspaceApplication(production, { request: unavailable, credentialRequest: unavailable,
+        fetchImpl: unavailable, verifyIdToken: unavailable });
+    assert.equal((await send(app, "/app")).status, 403);
+    const route = await send(app, "/app", { requestHost: new URL(ORIGINS.production).host });
+    assert.equal(route.status, 200);
+    assert.match(route.body, /fmr-owner-active-route/);
+    assert.equal(external, 0);
+    assert.throws(() => createConfiguredWorkspaceApplication({ ...production, FMR_AUTH_LEGACY_WRITERS_QUIESCED: undefined },
+        { request: unavailable, credentialRequest: unavailable, fetchImpl: unavailable, verifyIdToken: unavailable }));
+});

@@ -5,7 +5,8 @@
     else root.FMRWorkspaceRouting = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function build() {
     "use strict";
-    const origin = "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app";
+    const origins = Object.freeze(["https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app",
+        "https://fmr-route-optimizer-nigrg27taq-uc.a.run.app"]);
     const operation = (kind, payload) => {
         const names = { activeRouteRead: "readActiveRoute", activeRouteCombinedRead: "readActiveRouteCombined", activeRouteIntent: "prepareActiveRoute",
             activeRouteSave: "saveActiveRoute", activeRouteRetire: "retireActiveRoute", sharedSync: payload === undefined ? "readSharedSync" : "saveSharedSync", corrections: payload === undefined ? "readCorrections" : "saveCorrections",
@@ -263,9 +264,10 @@
         const routeOwner=root.document.querySelector('meta[name="fmr-owner-active-route"]')?.content==="enabled";
         const routeTest=root.document.querySelector('meta[name="fmr-isolated-route-test"]')?.content==="frn-284-isolated-acceptance";
         const worker = root.navigator.serviceWorker?.controller;
+        const origin = root.location.origin;
         const workerUrl = origin + "/fmr-workspace-offline-worker.js";
         const unavailable = code => { onUnavailable(diagnosticCode(code)); return false; };
-        if (root.location.origin !== origin || root.location.pathname !== "/app" ||
+        if (!origins.includes(origin) || root.location.pathname !== "/app" ||
             !root.FMRConnectionUI || !root.FMRWorkspaceBrowser) return unavailable("APP_STARTUP_UNAVAILABLE");
         if (worker && (!publicKey || worker.scriptURL !== workerUrl)) return unavailable("APP_UPDATE_REQUIRED");
         if (!publicKey && root.navigator.onLine === false) return unavailable("OFFLINE_VERIFICATION_REQUIRED");
