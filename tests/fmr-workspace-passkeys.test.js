@@ -618,3 +618,18 @@ test("concurrent delivery replacements cannot both issue a new recovery set", as
     assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
     assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
 });
+
+test("production passkey ceremonies pin canonical origin and RP while retaining workspace identity", async () => {
+    const f = fixture(), challenge = nonce();
+    const passkeys = createWorkspacePasskeys({ environment: "candidate", hostEnvironment: "production", factors: f.factors });
+    const canonical = { website: ORIGINS.production, domain: new URL(ORIGINS.production).hostname };
+    const options = await passkeys.registrationOptions(identity, challenge);
+    assert.equal(options.rp.id, canonical.domain);
+    await assert.rejects(passkeys.verifyRegistration(identity, challenge, f.device.register(challenge)), denied);
+    const factor = await passkeys.verifyRegistration(identity, challenge, f.device.register(challenge, canonical));
+    assert.equal(factor.environment, "candidate");
+    const assertion = nonce();
+    await assert.rejects(passkeys.verifyNewAssertion(identity, assertion, f.device.assertKey(assertion), factor), denied);
+    const verified = await passkeys.verifyNewAssertion(identity, assertion, f.device.assertKey(assertion, 1, canonical), factor);
+    assert.equal(verified.counter, 1);
+});

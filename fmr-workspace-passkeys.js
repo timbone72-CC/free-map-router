@@ -80,10 +80,10 @@ function responseInput(value, registration) {
 // authorization or persistence API. A future privately authorized, one-use
 // bootstrap/recovery transaction must consume its own bound registration
 // challenge, verify possession, and atomically install the returned factor.
-function createWorkspacePasskeys({ environment, factors } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) || typeof factors?.read !== "function" ||
+function createWorkspacePasskeys({ environment, hostEnvironment = environment, factors } = {}) {
+    if (!Object.hasOwn(ORIGINS, environment) || !Object.hasOwn(ORIGINS, hostEnvironment) || typeof factors?.read !== "function" ||
         typeof factors?.advance !== "function") throw Error("Passkey configuration incomplete.");
-    const origin = ORIGINS[environment], rpID = new URL(origin).hostname;
+    const origin = ORIGINS[hostEnvironment], rpID = new URL(origin).hostname;
     function validate(identity, challenge) {
         if (!validIdentity(identity, environment)) throw deny();
         return challengeBytes(challenge);

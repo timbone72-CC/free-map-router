@@ -37,18 +37,19 @@ function respond(response, status, value, type = "application/json; charset=utf-
     response.writeHead(status, { ...headers, "content-type": type, "content-length": body.length });
     response.end(head ? undefined : body);
 }
-function createWorkspaceApplication({ auth, environment = "candidate", routing = false, offlinePublicKey = null, routeTest = false, readAsset = file => readFile(path.join(__dirname, file)) } = {}) {
-    if (environment !== "candidate" || typeof auth !== "function" || typeof readAsset !== "function")
+function createWorkspaceApplication({ auth, environment = "candidate", hostEnvironment = environment, routing = false, offlinePublicKey = null, routeTest = false, readAsset = file => readFile(path.join(__dirname, file)) } = {}) {
+    if (environment !== "candidate" || !Object.hasOwn(ORIGINS, hostEnvironment) || typeof auth !== "function" || typeof readAsset !== "function")
         throw Error("Candidate workspace application configuration required.");
     if(routeTest&&(!routing||!offlinePublicKey))throw Error("Isolated route test requires offline workspace routing.");
-    const host = new URL(ORIGINS[environment]).host;
+    const origin = ORIGINS[hostEnvironment], host = new URL(origin).host;
+    if (hostEnvironment === "production" && routeTest !== "owner") throw Error("Production hosting requires the existing owner route.");
     return async function handle(request, response) {
         if (request.headers.host !== host) return respond(response, 403, { ok: false, code: "ORIGIN_NOT_ALLOWED" });
         const target = request.url;
         if (typeof target !== "string" || target.length > 16384)
             return respond(response, 400, { ok: false, code: "INVALID_REQUEST" });
         if (target.startsWith("/workspace-auth/")) return auth(request, response);
-        if (routing && await serveWorkspaceRoutingAsset(request, response, ORIGINS[environment], offlinePublicKey, routeTest)) return;
+        if (routing && await serveWorkspaceRoutingAsset(request, response, origin, offlinePublicKey, routeTest)) return;
         // The existing Update App command navigates to a network-only
         // numeric query after unregistering the old worker. Preserve that
         // path on the account root without accepting arbitrary selectors.
@@ -68,7 +69,18 @@ function createWorkspaceApplication({ auth, environment = "candidate", routing =
 }
 function configuredWorkspaceSettings(env) {
     const mode = env.FMR_WORKSPACE_AUTH_MODE ?? "disabled";
-    if (mode === "disabled") return null;
+    // Hosting is not workspace ownership. The real owner already has globally
+    // claimed resources under the candidate authority; never create a second
+    // workspace or implicitly pick an origin from the HTTP request.
+    const hostEnvironment = env.FMR_WORKSPACE_HOST_MODE ?? "candidate";
+    if (!Object.hasOwn(ORIGINS, hostEnvironment)) throw Error("Invalid workspace hosting mode.");
+    if (mode === "disabled" && hostEnvironment === "candidate") return null;
+    if (hostEnvironment === "production" &&
+        (env.FMR_AUTH_PRODUCTION_READY !== "confirmed" ||
+         env.FMR_WORKSPACE_ACTIVE_ROUTE_MODE !== "owner-sync" ||
+         env.FMR_WORKSPACE_ROUTING_UI !== "owner-offline" ||
+         env.FMR_WORKSPACE_BOOTSTRAP_APPROVAL !== undefined))
+        throw Error("Production hosting requires the approved existing owner cutover.");
     if (mode !== "candidate" || env.FMR_AUTH_MODE !== "candidate" || env.FMR_WORKSPACE_AUTH_READY !== "confirmed")
         throw Error("Workspace authentication is restricted to explicitly approved candidate configuration.");
     const workspaceId = env.FMR_WORKSPACE_ID, clientSecretVersion = env.FMR_AUTH_CLIENT_SECRET_VERSION,
@@ -84,41 +96,41 @@ function configuredWorkspaceSettings(env) {
         if (approval?.identity?.environment !== "candidate" || approval.identity.workspaceId !== workspaceId)
             throw Error("Bootstrap approval must match configured workspace.");
     }
-    return { environment: "candidate", workspaceId, clientSecretVersion, sourceBucket, approval };
+    return { environment: "candidate", hostEnvironment, workspaceId, clientSecretVersion, sourceBucket, approval };
 }
 function createConfiguredWorkspaceApplication(env = process.env, { request, credentialRequest, fetchImpl, verifyIdToken, clock = Date.now, providers = {} } = {}) {
     const config = configuredWorkspaceSettings(env);
     if (!config) return null;
-    const { environment, workspaceId, clientSecretVersion, sourceBucket, approval } = config;
+    const { environment, hostEnvironment, workspaceId, clientSecretVersion, sourceBucket, approval } = config;
     const vault = createCredentialVault({ environment, clientSecretVersion, request: credentialRequest });
     const workspaceStore = createFirestoreWorkspaceStore({ environment, request, clock });
     const delivery = createWorkspaceDelivery({ environment, clock, store: createFirestoreWorkspaceDeliveryStore({ environment, request }) });
-    const authorization = createWorkspaceGoogleAuthorization({ environment, clock, fetchImpl, verifyIdToken,
+    const authorization = createWorkspaceGoogleAuthorization({ environment: hostEnvironment, clock, fetchImpl, verifyIdToken,
         readClientSecret: () => vault.readClientSecret() });
-    const identity = createWorkspaceIdentityService({ environment, workspaceId, clock, authorization, workspaceStore,
-        loginStore: createFirestoreLoginStore({ environment, request, workspace: true }),
-        proofStore: createFirestoreWorkspaceProofStore({ environment, request }), invitations: delivery });
+    const identity = createWorkspaceIdentityService({ environment, hostEnvironment, workspaceId, clock, authorization, workspaceStore,
+        loginStore: createFirestoreLoginStore({ environment: hostEnvironment, request, workspace: true }),
+        proofStore: createFirestoreWorkspaceProofStore({ environment, hostEnvironment, request }), invitations: delivery });
     const sessions = createWorkspaceSessionService({ environment, clock, workspaceStore, verifyLogin: identity.verifyLogin,
-        store: createFirestoreWorkspaceSessionStore({ environment, request }) });
-    const passkeys = createWorkspacePasskeys({ environment, factors: createFirestorePasskeyStore({ environment, request }) });
-    const challengeStore = createFirestorePrivilegedChallengeStore({ environment, request });
+        store: createFirestoreWorkspaceSessionStore({ environment: hostEnvironment, request }) });
+    const passkeys = createWorkspacePasskeys({ environment, hostEnvironment, factors: createFirestorePasskeyStore({ environment, request }) });
+    const challengeStore = createFirestorePrivilegedChallengeStore({ environment: hostEnvironment, request });
     const management = createWorkspaceManagement({ environment, clock, sessions, passkeys, challengeStore, delivery,
         workspaceOptions: { request, allowDeviceRegistration: true, allowMembershipChanges: true },
         adminEnrollment: { verifyIdentity: identity.verifyIdentity, deliver: delivery.deliver } });
     const enrollment = createWorkspaceEnrollment({ environment, clock, identity, passkeys, challengeStore, request, approval, enabled: true });
     const rateLimiter = createAuthRateLimiter({ environment, clock, store: createFirestoreAuthRateStore({ environment, request }) });
-    // Candidate-only conservative shared source bucket. No untrusted header
-    // or client IP controls admission. Not a per-source production solution.
+    // Single-owner cutover retains the approved shared admission bucket and
+    // actor limits; this does not enable general public workspace enrollment.
     const routing = env.FMR_WORKSPACE_ROUTING_UI ?? "disabled";
     const offlineSigner = routing === "owner-offline" ? createOfflineLeaseSigner({
-        privateKey: env.FMR_WORKSPACE_OFFLINE_PRIVATE_KEY,
+        privateKey: env.FMR_WORKSPACE_OFFLINE_PRIVATE_KEY, hostEnvironment,
         durationMs: Number(env.FMR_WORKSPACE_OFFLINE_MINUTES) * 60000, clock }) : null;
     const business = createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, vault, request, fetchImpl, providers, clock, offlineSigner });
-    const auth = createWorkspaceAuthHttpHandler({ environment, identity, sessions, rateLimiter,
+    const auth = createWorkspaceAuthHttpHandler({ environment, hostEnvironment, identity, sessions, rateLimiter,
         sourceKey: async () => sourceBucket, management, enrollment, invitations: delivery, business });
     if (!["disabled", "owner-online", "owner-offline"].includes(routing) || (routing !== "disabled" &&
         (!business || env.FMR_WORKSPACE_LOCAL_OWNER_DATA_VERIFIED !== "confirmed")))
         throw Error("Owner routing UI requires configured business operations and verified local owner data.");
-    return createWorkspaceApplication({ environment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null, routeTest:business?.routeOwner===true?"owner":business?.routeTest===true });
+    return createWorkspaceApplication({ environment, hostEnvironment, auth, routing: routing !== "disabled", offlinePublicKey: offlineSigner?.publicKey ?? null, routeTest:business?.routeOwner===true?"owner":business?.routeTest===true });
 }
 module.exports = { createConfiguredWorkspaceApplication, createWorkspaceApplication, configuredWorkspaceSettings };
