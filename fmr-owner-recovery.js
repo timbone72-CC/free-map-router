@@ -96,7 +96,7 @@ function createOwnerRecoveryProof({ environment, verifyIdentity, passkeys, store
         const options = await passkeys.registrationOptions(context.identity, registration);
         if (options?.challenge !== registration || now() >= expiresAt) throw deny();
         if (await storage("create", digest(registration), { binding: binding(context, registration, possession), createdAt, expiresAt }) !== true) throw unavailable();
-        return { registrationOptions: options, possessionChallenge: possession, rpID: new URL(ORIGINS[environment]).hostname, expiresAt };
+        return { registrationOptions: options, possessionChallenge: possession, rpID: passkeys.rpID, expiresAt };
     }
     async function verify(context, proof) {
         if (!exact(proof, ["loginProof", "registrationChallenge", "possessionChallenge", "registration", "assertion"]) ||
