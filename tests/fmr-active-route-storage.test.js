@@ -4374,10 +4374,10 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.equal((await receiver.run(()=>receiver.mounted.refresh())).status,"synced");
         const additionPlan=a.read().activePlan.planId;
         for(const receiver of [a,b,c,d])await receiver.run(()=>{
-            const id=receiver.localIds[1];
+            const [existing,id]=receiver.localIds;
             assert.equal(routes.activeWorkbookSource(receiver.read()),additionBase,receiver.localIds[0]);
-            routes.writeVerifiedPendingWorkbookRoute(receiver.storage,[id],additionStamp,receiver.ids,
-                {[id]:[receiver===d?"WO-DIFFERENT":"WO-ADD"]},null,null,{localOnly:true},additionBase);
+            routes.writeVerifiedPendingWorkbookRoute(receiver.storage,[id,existing],additionStamp,receiver.ids,
+                {[id]:[receiver===d?"WO-DIFFERENT":"WO-ADD"],[existing]:["WO-ADD-A"]},null,null,{localOnly:true},additionBase);
             assert.equal(receiver.mounted.writerGate.readBoundary().kind,"local-only");
         });
         const cleanPreview=b.checkpoint();
@@ -4388,7 +4388,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
             assert.equal((await a.mounted.events.notify({kind:"route",action:"workbook-pending"})).status,"synced");
             const h=a.read();
             routes.commitGoogleInsertion(a.storage,{planId:h.activePlan.planId,planRevision:h.activePlan.revision,
-                dayId:h.activePlan.activeDayId,originalIds:h.google.routeIds,newStopId:ab,orderedIds:[aa,ab]},
+                dayId:h.activePlan.activeDayId,originalIds:h.google.routeIds,newStopId:[ab,aa],orderedIds:[aa,ab]},
                 a.ids,{ownerAction:"google-insert"});
             assert.equal((await a.mounted.events.notify({kind:"route",action:"google-insert"})).status,"synced");
         });
@@ -4407,6 +4407,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal(b.read().pending,null);
         assert.equal(b.mounted.writerGate.readBoundary(),null);
         assert.equal(b.read().activePlan.workItems.filter(w=>w.workItemId==="WO-ADD").length,1);
+        assert.deepEqual(b.read().google.orderIdsByStopId[b.localIds[0]],["WO-BASE","WO-ADD-A"]);
         assert.equal(f.writes().length,additionWrites,"receipt is read-only");
         await a.run(async()=>{
             routes.writeRouteHistory(a.storage,routes.completeActivePlanStop(a.read(),ab,a.ids,
@@ -4417,6 +4418,7 @@ test("confirmed workbook start publishes from local-only preview to three joined
         assert.equal(c.read().pending,null);
         assert.equal(c.mounted.writerGate.readBoundary(),null);
         assert.deepEqual(c.read().google.routeIds,[c.localIds[0]]);
+        assert.deepEqual(c.read().google.orderIdsByStopId[c.localIds[0]],["WO-BASE","WO-ADD-A"]);
         assert.deepEqual(c.read().activePlan.days[0].completedWorkItems.map(w=>w.workItemId),["WO-ADD"]);
         assert.equal(f.writes().length,additionWrites+1,"completed added job was not resurrected or republished");
         f.backupUnchanged();

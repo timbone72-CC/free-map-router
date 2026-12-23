@@ -2275,23 +2275,34 @@
         }
 
         function googleInsertionWorkbookSnapshot(history, stopId, orderedIds = null) {
-            const added = workbookAdditionForStop(history, stopId);
-            if (!added || !history.google) return null;
+            const stopIds = Array.isArray(stopId) ? stopId : [stopId];
             const google = history.google, basic = history.basic;
-            const routeIds = orderedIds || (google.routeIds.includes(stopId) ? google.routeIds : [...google.routeIds, stopId]);
-            const prior = google.routeIds.includes(stopId) ? google : basic;
-            const originalOrders = prior?.orderIdsByStopId[stopId] || [];
-            const originalPay = prior?.workbookPayByStopId[stopId] ||
-                (originalOrders.length ? { expectedPay: 0, expectedPayComplete: false } : null);
-            return {
-                ...google, routeIds, sourceUpdatedAt: history.pending.sourceUpdatedAt,
-                orderIdsByStopId: { ...google.orderIdsByStopId, [stopId]: [...originalOrders, ...added.ids] },
-                workbookPayByStopId: { ...google.workbookPayByStopId, [stopId]: combineWorkbookPay(originalPay, added.pay) },
-                gigIdsByStopId: { ...google.gigIdsByStopId,
-                    ...(prior?.gigIdsByStopId[stopId] ? { [stopId]: prior.gigIdsByStopId[stopId] } : {}) },
-                gigManagedStopIds: google.gigManagedStopIds.filter(id => id !== stopId),
+            const additions = stopIds.map(id => workbookAdditionForStop(history, id));
+            if (!google || !stopIds.length || additions.some(added => !added) ||
+                new Set(stopIds).size !== stopIds.length) return null;
+            const orderIds = additions.flatMap(added => added.ids);
+            if (new Set(orderIds).size !== orderIds.length) return null;
+            const next = {
+                ...google,
+                routeIds: orderedIds || [...google.routeIds, ...stopIds.filter(id => !google.routeIds.includes(id))],
+                sourceUpdatedAt: history.pending.sourceUpdatedAt,
+                orderIdsByStopId: { ...google.orderIdsByStopId },
+                workbookPayByStopId: { ...google.workbookPayByStopId },
+                gigIdsByStopId: { ...google.gigIdsByStopId },
+                gigManagedStopIds: google.gigManagedStopIds.filter(id => !stopIds.includes(id)),
                 schedule: null,
             };
+            for (const [index, id] of stopIds.entries()) {
+                const added = additions[index];
+                const prior = google.routeIds.includes(id) ? google : basic;
+                const originalOrders = prior?.orderIdsByStopId[id] || [];
+                const originalPay = prior?.workbookPayByStopId[id] ||
+                    (originalOrders.length ? { expectedPay: 0, expectedPayComplete: false } : null);
+                next.orderIdsByStopId[id] = [...originalOrders, ...added.ids];
+                next.workbookPayByStopId[id] = combineWorkbookPay(originalPay, added.pay);
+                if (prior?.gigIdsByStopId[id]) next.gigIdsByStopId[id] = prior.gigIdsByStopId[id];
+            }
+            return next;
         }
 
         // Capture the exact active slot without changing selection, work, or storage.
@@ -2461,19 +2472,26 @@
             ) {
                 throw new Error("The active route changed during calculation. No stop was inserted.");
             }
-            const repositionGig = originalIds.includes(newStopId);
-            const workbookAddition = workbookAdditionForStop(current, newStopId);
-            if (!canInsertSavedStop(current, newStopId, { repositionGig }) ||
-                (validIds && !validIds.has(newStopId))) {
+            const batch = Array.isArray(newStopId);
+            const selectedIds = batch ? newStopId : [newStopId];
+            const workbookSnapshot = googleInsertionWorkbookSnapshot(current, newStopId, orderedIds);
+            const workbookAddition = Boolean(workbookSnapshot);
+            const repositionGig = !batch && originalIds.includes(newStopId);
+            if (!selectedIds.length || new Set(selectedIds).size !== selectedIds.length ||
+                (batch && !workbookAddition) ||
+                selectedIds.some(id => !canInsertSavedStop(current, id, { repositionGig }) ||
+                    (validIds && !validIds.has(id)))) {
                 throw new Error("The new stop is no longer available on this route. No stop was inserted.");
             }
+            const movingIds = workbookAddition
+                ? selectedIds.filter(id => !originalIds.includes(id))
+                : selectedIds;
+            const fixedIds = originalIds.filter(id => !movingIds.includes(id));
             if (
                 !Array.isArray(orderedIds) ||
-                orderedIds.length !== originalIds.length + (repositionGig ? 0 : 1) ||
-                orderedIds.filter((id) => id === newStopId).length !== 1 ||
-                !sameIds(orderedIds.filter((id) => id !== newStopId),
-                    originalIds.filter((id) => id !== newStopId)) ||
-                (workbookAddition && repositionGig && !sameIds(orderedIds, originalIds))
+                orderedIds.length !== fixedIds.length + movingIds.length ||
+                movingIds.some(id => orderedIds.filter(value => value === id).length !== 1) ||
+                !sameIds(orderedIds.filter(id => !movingIds.includes(id)), fixedIds)
             ) {
                 throw new Error("The proposed insertion changed existing stop order. No route was changed.");
             }
@@ -2498,9 +2516,9 @@
                 current,
                 {
                     google: {
-                        ...(workbookAddition ? googleInsertionWorkbookSnapshot(current, newStopId, orderedIds) : google),
+                        ...(workbookSnapshot || google),
                         routeIds: orderedIds,
-                        optimizationStatus: workbookAddition && repositionGig ? google.optimizationStatus : "google_optimized",
+                        optimizationStatus: workbookAddition && !movingIds.length ? google.optimizationStatus : "google_optimized",
                         ...(!repositionGig && !workbookAddition ? {
                             orderIdsByStopId: addExactIds("orderIdsByStopId"),
                             workbookPayByStopId: addExactIds("workbookPayByStopId"),
@@ -2527,7 +2545,7 @@
                         revision: day.revision + 1, updatedAt: next.activePlan.updatedAt,
                     } : {}) };
                 });
-                const pendingIds = current.pending.routeIds.filter(id => id !== newStopId);
+                const pendingIds = current.pending.routeIds.filter(id => !selectedIds.includes(id));
                 next = attachCompatibility({
                     activePlan: normalizeRoutePlan({ ...next.activePlan, days }),
                     pending: pendingIds.length ? normalizeRouteSnapshot({ ...current.pending, routeIds: pendingIds }, validIds) : null,

@@ -251,8 +251,10 @@ async function runAuthenticatedInsertion({
     originEcho = true,
     missingHome = false,
     signedIn = true,
+    bulk = false,
 } = {}) {
     let authorize = null;
+    let requestCount = 0;
     let insertClick = null;
     let applied = null;
     let request = null;
@@ -327,6 +329,7 @@ async function runAuthenticatedInsertion({
         },
         localStorage: { getItem() { return null; } },
         addEventListener() {},
+        FMRGoogleRouteBrowser: {},
         FMRRouting: require("../routing.js"),
         FMRRemainingReplan: require("../remaining-replan.js"),
         FMRAssumedRouteLocation: {
@@ -334,6 +337,11 @@ async function runAuthenticatedInsertion({
         },
         FMRRouteHistory: {
             readRouteHistory() { return history; },
+            googleInsertionWorkbookSnapshot(_history, selected) {
+                if (!bulk) return null;
+                assert.deepEqual(selected, ["s1", "new", "new2"]);
+                return { routeIds: ["s1", "s2", "new", "new2"] };
+            },
             validateDayContext(value) {
                 return { ok: true, dayContext: value };
             },
@@ -343,8 +351,9 @@ async function runAuthenticatedInsertion({
                 return {
                     complete: true,
                     stops: [
-                        { stopId: "s1", serviceMinutes: 5, items: [] },
+                        { stopId: "s1", serviceMinutes: bulk ? 10 : 5, items: [] },
                         { stopId: "s2", serviceMinutes: 5, items: [] },
+                        ...(bulk ? [{ stopId: "new", serviceMinutes: 5 }, { stopId: "new2", serviceMinutes: 5 }] : []),
                     ],
                 };
             },
@@ -377,9 +386,11 @@ async function runAuthenticatedInsertion({
                     stops: [
                         { id: "s1", address: "100 Main St" },
                         { id: "s2", address: "200 Main St" },
-                        { id: newStopId, address: "150 New Ave" },
+                        { id: bulk ? "new" : newStopId, address: "150 New Ave" },
+                        ...(bulk ? [{ id: "new2", address: "250 New Ave" }] : []),
                     ],
-                    insertion: { newStopId },
+                    insertion: bulk ? { newStopIds: ["new", "new2"] } : { newStopId },
+                    ...(bulk ? { workbookAdditionIds: newStopId } : {}),
                 };
             },
             applyGoogleInsertionResult(value) {
@@ -402,6 +413,7 @@ async function runAuthenticatedInsertion({
     globalThis.fetch = async (url, options) => {
         assert.match(url, /\/optimize$/);
         request = JSON.parse(options.body);
+        requestCount++;
         if (changeDuringCalculation) guard = "changed";
         return {
             ok: true,
@@ -410,7 +422,7 @@ async function runAuthenticatedInsertion({
                 return {
                     requestId: request.requestId,
                     ...(request.origin && originEcho ? { origin: request.origin } : {}),
-                    orderedStopIds: ["s1", "new", "s2"],
+                    orderedStopIds: bulk ? ["new2", "s1", "new", "s2"] : ["s1", "new", "s2"],
                     skippedStopIds: [],
                     totalDistanceMeters: 16093,
                     totalDurationSeconds: 1800,
@@ -421,11 +433,12 @@ async function runAuthenticatedInsertion({
     try {
         assert.equal(GoogleBrowser.initializeBrowserUi(root), true);
         if (signedIn) await authorize({ credential: "approved-test-token" });
-        await insertClick();
+        if (bulk) await root.FMRGoogleRouteBrowser.findBestPosition(["s1", "new", "new2"]);
+        else await insertClick();
     } finally {
         globalThis.fetch = originalFetch;
     }
-    return { applied, request, status, preview: previewSnapshot, localMessages };
+    return { applied, request, requestCount, status, preview: previewSnapshot, localMessages };
 }
 
 test("signed-in insertion sends the unchanged two-stop chain plus new address and applies only the validated answer", async () => {
@@ -959,4 +972,59 @@ test("existing Workbook panel shows the added address and Find Best Position, th
     context.render();
     assert.equal(context.els.newRouteAvailable.hidden, true);
     assert.equal(context.els.startNewRoute.textContent, "Start New Route");
+});
+
+test("bulk workbook action submits one request, reviews all new positions, and attaches work without another shipment", async () => {
+    const result = await runAuthenticatedInsertion({ bulk: true });
+    assert.equal(result.requestCount, 1);
+    assert.deepEqual(result.request.insertion, { newStopIds: ["new", "new2"] });
+    assert.deepEqual(result.request.stops.map(stop => [stop.id, stop.serviceDurationSeconds]),
+        [["s1", 600], ["s2", 300], ["new", 300], ["new2", 300]]);
+    assert.deepEqual(result.applied.response.orderedStopIds, ["new2", "s1", "new", "s2"]);
+    assert.deepEqual(result.applied.expected.newStopId, ["s1", "new", "new2"]);
+    assert.match(result.preview.address, /150 New Ave.*250 New Ave.*100 Main St \(existing stop\)/);
+    assert.match(result.preview.position, /150 New Ave[\s\S]*250 New Ave/);
+    assert.match(result.status, /Workbook jobs inserted/);
+    for (const options of [{ decision: "cancel" }, { changeDuringCalculation: true }, { changeDuringPreview: true }]) {
+        const rejected = await runAuthenticatedInsertion({ bulk: true, ...options });
+        assert.equal(rejected.requestCount, 1);
+        assert.equal(rejected.applied, null);
+    }
+});
+
+test("actual Workbook button passes all eligible pending addresses once and directly commits existing-stop-only work", async () => {
+    const f = fieldAppFixture();
+    const vm = require("node:vm");
+    const { sandbox, h } = f;
+    sandbox.els = { newRouteAvailable: {}, newRouteAvailableStatus: {}, startNewRoute: {}, workbookRouteCheckStatus: {} };
+    sandbox.googleInsertionBusy = false;
+    const choices = [];
+    sandbox.FMRGoogleRouteBrowser = { async findBestPosition(selected) { choices.push(Array.from(selected)); } };
+    const start = app.indexOf("function renderNewRouteAvailable()");
+    const end = app.indexOf("function renderHome()", start);
+    vm.runInNewContext(app.slice(start, end), sandbox);
+    const stage = (stopIds, orderIds, stamp) => {
+        const current = h.current();
+        const next = RouteHistory.stageWorkbookRoute(current, stopIds, stamp, ids, orderIds,
+            null, null, current.google.sourceUpdatedAt).history;
+        sandbox.routeHistory = RouteHistory.writeRouteHistory(h.storage, next, ids);
+    };
+    stage(["new", "s2"], { new: ["NEW"], s2: ["S2-NEW"] }, "2026-11-20T15:00:00.000Z");
+    sandbox.renderNewRouteAvailable();
+    assert.match(sandbox.els.newRouteAvailableStatus.textContent, /2 jobs at 2 stops/);
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(choices, [["new", "s2"]]);
+    assert.deepEqual(h.current().pending.routeIds, ["new", "s2"]);
+    // New exact assignments at existing stops are one route write, no optimization.
+    stage(["s1", "s2"], { s1: ["S1-NEW"], s2: ["S2-NEW"] }, "2026-11-20T16:00:00.000Z");
+    const writes = h.storage.count();
+    await sandbox.addPendingWorkbookJob();
+    assert.equal(h.storage.count(), writes + 1);
+    assert.equal(choices.length, 1);
+    assert.equal(h.current().pending, null);
+    assert.deepEqual(h.current().google.routeIds, ["s1", "s2", "s3"]);
+    assert.deepEqual(h.current().google.orderIdsByStopId.s1, ["ORDER-1", "S1-NEW"]);
+    assert.deepEqual(h.current().google.orderIdsByStopId.s2, ["ORDER-2", "S2-NEW"]);
+    sandbox.renderNewRouteAvailable();
+    assert.equal(sandbox.els.newRouteAvailable.hidden, true);
 });

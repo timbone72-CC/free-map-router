@@ -201,21 +201,24 @@
 
     function normalizeInsertion(insertion, stops) {
         if (insertion === undefined) return null;
-        if (
-            !insertion ||
-            typeof insertion !== "object" ||
-            Array.isArray(insertion)
-        ) {
-            fail("INVALID_INSERTION", "insertion must identify exactly one new stop.");
+        if (!insertion || typeof insertion !== "object" || Array.isArray(insertion)) {
+            fail("INVALID_INSERTION", "insertion must identify new stops.");
         }
-        const newStopId = normalizeId(insertion.newStopId, "insertion.newStopId");
-        if (stops.length < 2 || stops[stops.length - 1].id !== newStopId) {
-            fail(
-                "INVALID_INSERTION",
-                "For new-stop optimization, send the existing stops in their original order followed by exactly one new stop.",
-            );
+        const plural = Object.hasOwn(insertion, "newStopIds");
+        if (plural && (Object.hasOwn(insertion, "newStopId") ||
+            !Array.isArray(insertion.newStopIds) || insertion.newStopIds.length < 2)) {
+            fail("INVALID_INSERTION", "insertion must identify distinct new stops.");
         }
-        return { newStopId };
+        const newStopIds = plural
+            ? insertion.newStopIds.map((id, index) => normalizeId(id, `insertion.newStopIds[${index}]`))
+            : [normalizeId(insertion.newStopId, "insertion.newStopId")];
+        if (new Set(newStopIds).size !== newStopIds.length ||
+            stops.length <= newStopIds.length ||
+            !newStopIds.every((id, index) => stops[stops.length - newStopIds.length + index].id === id)) {
+            fail("INVALID_INSERTION",
+                "For new-stop optimization, send the existing stops in their original order followed by the new stops.");
+        }
+        return plural ? { newStopIds } : { newStopId: newStopIds[0] };
     }
 
     function optionalAvoidTolls(value) {
@@ -472,10 +475,9 @@
             response.orderedStopIds,
         );
         if (normalizedRequest.insertion) {
-            const originalIds = expectedIds.slice(0, -1);
-            const actualOriginalIds = orderedStopIds.filter(
-                (id) => id !== normalizedRequest.insertion.newStopId,
-            );
+            const newIds = normalizedRequest.insertion.newStopIds || [normalizedRequest.insertion.newStopId];
+            const originalIds = expectedIds.slice(0, -newIds.length);
+            const actualOriginalIds = orderedStopIds.filter(id => !newIds.includes(id));
             if (actualOriginalIds.some((id, index) => id !== originalIds[index])) {
                 fail(
                     "INSERTION_ORDER_CHANGED",
