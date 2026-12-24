@@ -48,6 +48,65 @@ test("first-use review requires an explicit join before mounting or modifying ma
     await ui.mount(blocked.root,blocked);
     assert.equal(blocked.nodes.get("fmrSharedJoinApprove").disabled,true);
 });
+test("initial route membership follows address onboarding and uses only the existing nonconflicting projection",async()=>{
+    for(const mode of ["new device","initialized device","matching route","local route conflict","local work conflict",
+        "local-only boundary","interrupted projection","joined device","offline reconnect","changed projection"]){
+        const f=fixture({initial:mode!=="new device"}),calls=[];
+        const empty={activePlan:null,pending:null};
+        const history={activePlan:{planId:"shared"},pending:null};
+        const current=mode==="matching route"?history:mode==="local route conflict"?
+            {activePlan:{planId:"local"},pending:null}:empty;
+        const projection={target:{history},differences:[{kind:"gig",local:mode==="local work conflict"?{id:"g"}:null,incoming:{id:"g"}}]};
+        let joined=mode==="joined device";
+        f.controller.resume=async()=>{calls.push("addresses");return {paused:false,pending:0};};
+        f.root.FMRStartup={prepareActiveRoute:async(_controller,onState)=>({
+            runtime:{
+                localReviewStatus:async()=>mode==="interrupted projection"?{recovery:true}:
+                    {joined,...(mode==="local-only boundary"?{boundary:"local-only"}:{})},
+                inspectOperator:async()=>{
+                    calls.push("inspect");
+                    assert.equal(calls[0],"addresses");
+                    if(mode==="new device")assert.ok(f.calls.includes("join"));
+                    return {current:{history:current},projection};
+                },
+                apply:async r=>{
+                    calls.push("apply");
+                    assert.equal(r,projection);
+                    if(mode==="changed projection")throw Object.assign(Error("changed"),{code:"LOCAL_WORK_REVIEW_CHANGED"});
+                    joined=true;
+                }
+            },
+            writerGate:{canWrite:()=>true,readBoundary:()=>null},
+            refresh:async()=>{
+                calls.push("refresh");
+                const result=joined?{status:"synced"}:mode==="interrupted projection"?
+                    {status:"paused",code:"LOCAL_WORK_PENDING"}:{status:"review",code:"ROUTE_DEVICE_JOIN"};
+                onState(result);return result;
+            },dispose(){}
+        })};
+        assert.equal(await ui.mount(f.root,f),mode!=="new device");
+        if(mode==="new device")await f.nodes.get("fmrSharedJoinApprove").events.click();
+        if(mode==="offline reconnect"){
+            f.online(false);
+            await f.root.boundController.resume();
+            assert.deepEqual(calls.filter(c=>c!=="addresses"),[]);
+            calls.length=0;f.online(true);
+        }
+        await f.root.boundController.resume();
+        const expected=mode==="local route conflict"||mode==="local work conflict"?
+            ["addresses","refresh","inspect"]:
+            ["local-only boundary","interrupted projection","joined device"].includes(mode)?
+            ["addresses","refresh"]:mode==="changed projection"?
+            ["addresses","refresh","inspect","apply"]:["addresses","refresh","inspect","apply","refresh"];
+        assert.deepEqual(calls,expected,mode);
+        if(joined){
+            // Ordinary later refreshes must not repeat onboarding.
+            calls.length=0;await f.root.boundController.resume();
+            assert.deepEqual(calls,["addresses","refresh"],mode);
+        }
+        if(mode==="changed projection")assert.match(f.nodes.get("fmrSharedSyncHeader").textContent,/route.*paused/i);
+    }
+});
 test("new synchronization modules are served and included in the actual offline workspace shell",async()=>{
     const key="a".repeat(120);
     async function get(url){

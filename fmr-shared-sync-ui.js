@@ -136,7 +136,7 @@
             lifecycleStatus.textContent=s.recovery?"Interrupted incoming recovery needs review. Saved work is protected.":
                 interrupted(s)?"An interrupted local work save is being kept for exact recovery.":
                 s.boundary==="local-only"?"This work remains on this device only. Review before publishing.":
-                !s.joined?"Review shared work before joining route synchronization.":
+                !s.joined?"Review shared route or Review publishing this device’s route in Recovery Tools. Saved work is kept.":
                 s.localChanged?"Local route or gig changes are not acknowledged. Review before applying shared work.":
                 s.pending?"An earlier shared save is pending. Retry when connected.":"No unresolved route recovery was found.";
         }
@@ -409,7 +409,7 @@
                 const routeMessage={
                     queued:"Route or gig saves queued.",
                     offline:"Route or gig changes saved on this device.",
-                    review:"Route or gig sync needs review. Saved work kept.",
+                    review:routeOutcome.code==="ROUTE_DEVICE_JOIN"?"Route membership needs review — Settings > Recovery Tools.":"Route or gig sync needs review. Saved work kept.",
                     paused:"Route or gig sync paused. Saved work kept."
                 }[routeOutcome.status]??"Checking route and gig sync…";
                 if(message==="Shared data synced")message="Addresses synced";
@@ -633,7 +633,30 @@
                             else if(library.restoredCount>0&&!periodic)state=await controller.resume();
                         }
                         if(activeRoute&&connection.isConnected()){
-                            const routeResult=await activeRoute.refresh();
+                            let routeResult=await activeRoute.refresh();
+                            // Refresh checks membership before receiving shared
+                            // work. Complete a nonconflicting initial join using
+                            // the existing reviewed projection, then resume.
+                            if(routeResult?.code==="ROUTE_DEVICE_JOIN"){
+                                const runtime=activeRoute.runtime;
+                                try{
+                                    const membership=await runtime.localReviewStatus();
+                                    if(membership.joined===false&&!membership.boundary){
+                                        const {current,projection}=await runtime.inspectOperator();
+                                        const history=current.history;
+                                        if(((!history.activePlan&&!history.pending)||
+                                            JSON.stringify(history)===JSON.stringify(projection.target.history))&&
+                                            projection.differences.every(d=>d.local===null)){
+                                            await runtime.apply(projection);
+                                            root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
+                                            routeResult=await activeRoute.refresh();
+                                        }
+                                    }
+                                }catch(error){
+                                    routeResult={status:"paused",code:storageCode(error)??"ROUTE_RUNTIME_UNCONFIRMED"};
+                                    recoveryControls?.stateMessage(routeResult);
+                                }
+                            }
                             showRouteOutcome(routeResult);
                             rememberCooldown();
                             if(routeResult?.projected)
