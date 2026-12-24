@@ -278,7 +278,7 @@
         async function changeManagement(intent, observedVersion, prepare = false) {
             return once(async () => {
                 const actions = ["device.approve", "device.revoke", "device.replace", "member.assignRole",
-                    "member.revoke", "member.invite", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor"];
+                    "member.revoke", "member.invite", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor", "owner.enrollProductionFactor"];
                 if (!actions.includes(intent?.action) || !version(observedVersion) || (prepare && intent.action !== "member.invite")) throw failure("MANAGEMENT_DENIED");
                 // Snapshot exactly what the operator selected. Never change
                 // the intent or version after issuing the passkey challenge.
@@ -297,7 +297,7 @@
                         throw failure("AUTH_UNAVAILABLE");
                     return { invitationPending: true, accepted: result.accepted, expiresAt: result.expiresAt };
                 }
-                if (body.intent.action === "admin.enrollFactor") {
+                if (["admin.enrollFactor", "owner.enrollProductionFactor"].includes(body.intent.action)) {
                     if (result.enrollmentPending !== true || !Number.isSafeInteger(result.expiresAt))
                         throw failure("AUTH_UNAVAILABLE");
                     return { enrollmentPending: true, expiresAt: result.expiresAt };

@@ -188,3 +188,21 @@ test("configured production hosting composes the existing owner-sync business an
     assert.throws(() => createConfiguredWorkspaceApplication({ ...production, FMR_AUTH_LEGACY_WRITERS_QUIESCED: undefined },
         { request: unavailable, credentialRequest: unavailable, fetchImpl: unavailable, verifyIdToken: unavailable }));
 });
+
+test("production enrollment-only mode exposes the canonical account entry but never business operations", async () => {
+    const settings = { ...env, FMR_WORKSPACE_HOST_MODE: "production", FMR_WORKSPACE_PRODUCTION_ENROLLMENT_ONLY: "confirmed" };
+    assert.equal(configuredWorkspaceSettings(settings).productionEnrollmentOnly, true);
+    for (const change of [
+        { FMR_WORKSPACE_HOST_MODE: "candidate" }, { FMR_WORKSPACE_ROUTING_UI: "owner-offline" },
+        { FMR_WORKSPACE_BUSINESS_MODE: "owner" }, { FMR_WORKSPACE_SHARED_SYNC_MODE: "owner-sync" },
+        { FMR_WORKSPACE_ACTIVE_ROUTE_MODE: "owner-sync" }, { FMR_AUTH_PERMANENT_WRITES: "exclusive-writer" },
+        { FMR_AUTH_ROUTE_OPTIMIZE: "enabled" }, { FMR_WORKSPACE_BOOTSTRAP_APPROVAL: "{}" },
+    ]) assert.throws(() => configuredWorkspaceSettings({ ...settings, ...change }));
+    const app = createConfiguredWorkspaceApplication(settings, { request: async () => { throw Error("no startup write"); },
+        credentialRequest: async () => { throw Error("no startup secret read"); }, verifyIdToken: async () => { throw Error("no startup verification"); } });
+    const requestHost = new URL(ORIGINS.production).host;
+    assert.equal((await send(app, "/", { requestHost })).status, 200);
+    for (const url of ["/app", "/optimize", "/workbook-inbox", "/fmr-workspace-offline-worker.js"])
+        assert.equal((await send(app, url, { requestHost })).status, 404);
+    assert.equal((await send(app, "/", { requestHost: host })).status, 403);
+});

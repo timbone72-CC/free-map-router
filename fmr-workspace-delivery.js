@@ -15,8 +15,8 @@ const identityValid = (v, env) => exact(v, ["environment", "workspaceId", "subje
     typeof v.workspaceId === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(v.workspaceId) && subject(v.subject);
 const sameIdentity = (a, b) => a.environment === b.environment && a.workspaceId === b.workspaceId && a.subject === b.subject;
 const inviteKey = identity => hash(["invite-v1", identity.environment, identity.workspaceId, identity.subject]);
-const enrollKey = (identity, deviceId) => hash(["enroll-v1", identity.environment, identity.workspaceId, identity.subject, deviceId]);
-function validRecord(r, environment) {
+const enrollKey = (identity, deviceId, ownerProduction) => hash([ownerProduction ? "owner-production-enroll-v1" : "enroll-v1", identity.environment, identity.workspaceId, identity.subject, deviceId]);
+function validRecord(r, environment, ownerProduction = false) {
     if (!r || !identityValid(r.identity, environment) || !Number.isSafeInteger(r.createdAt) || r.createdAt < 0 ||
         !Number.isSafeInteger(r.expiresAt) || r.expiresAt <= r.createdAt || !stamp(r.version)) return false;
     if (r.kind === "invite") return exact(r, ["kind", "identity", "actorSubject", "actorDeviceId", "version", "createdAt", "expiresAt", "acceptedAt"]) &&
@@ -27,15 +27,15 @@ function validRecord(r, environment) {
     return r.kind === "enrollment" && exact(r, ["kind", "identity", "deviceId", "version", "createdAt", "expiresAt", "ceremony"]) &&
         uuid(r.deviceId) && exact(c, ["registrationOptions", "possessionChallenge", "ownerDeviceId", "version", "rpID", "expiresAt"]) &&
         c.version === r.version && c.expiresAt === r.expiresAt && r.expiresAt <= r.createdAt + ENROLL_MS &&
-        uuid(c.ownerDeviceId) && c.ownerDeviceId !== r.deviceId && c.rpID === new URL(ORIGINS[environment]).hostname &&
+        uuid(c.ownerDeviceId) && c.ownerDeviceId !== r.deviceId && c.rpID === new URL(ORIGINS[ownerProduction ? "production" : environment]).hostname &&
         c.registrationOptions?.rp?.id === c.rpID && token(c.registrationOptions.challenge) &&
         token(c.possessionChallenge) && c.possessionChallenge !== c.registrationOptions.challenge &&
         c.registrationOptions.authenticatorSelection?.userVerification === "required";
 }
 // Private CAS mailbox. No e-mail address as authority, public discovery,
 // raw Google proofs, signed assertions or recovery codes stored here.
-function createWorkspaceDelivery({ environment, store, clock = Date.now } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) || ["read", "write", "consume"].some(k => typeof store?.[k] !== "function"))
+function createWorkspaceDelivery({ environment, store, clock = Date.now, ownerProduction = false } = {}) {
+    if (typeof ownerProduction !== "boolean" || (ownerProduction && environment !== "candidate") || !Object.hasOwn(ORIGINS, environment) || ["read", "write", "consume"].some(k => typeof store?.[k] !== "function"))
         throw Error("Delivery configuration incomplete.");
     function now() {
         const t = clock();
@@ -45,7 +45,7 @@ function createWorkspaceDelivery({ environment, store, clock = Date.now } = {}) 
     async function read(key) {
         const row = await store.read(key);
         if (row === null) return null;
-        if (!stamp(row?.version) || !validRecord(row.record, environment)) throw unavailable();
+        if (!stamp(row?.version) || !validRecord(row.record, environment, ownerProduction)) throw unavailable();
         return row;
     }
     function live(row, identity, kind, time = now()) {
@@ -92,22 +92,22 @@ function createWorkspaceDelivery({ environment, store, clock = Date.now } = {}) 
     async function deliver({ identity, deviceId, ceremony } = {}) {
         const time = now(), record = { kind: "enrollment", identity, deviceId, version: ceremony?.version,
             createdAt: time, expiresAt: ceremony?.expiresAt, ceremony };
-        if (!validRecord(record, environment)) throw denied();
-        const key = enrollKey(identity, deviceId), prior = await read(key);
+        if (!validRecord(record, environment, ownerProduction)) throw denied();
+        const key = enrollKey(identity, deviceId, ownerProduction), prior = await read(key);
         if (live(prior, identity, "enrollment", time) && prior.record.version === record.version) throw denied();
         return store.write(key, record, prior?.version ?? null);
     }
     async function take({ identity, deviceId, version } = {}) {
         if (!identityValid(identity, environment) || !uuid(deviceId) || !stamp(version)) throw denied();
-        const key = enrollKey(identity, deviceId), row = await read(key);
+        const key = enrollKey(identity, deviceId, ownerProduction), row = await read(key);
         if (!live(row, identity, "enrollment") || row.record.deviceId !== deviceId || row.record.version !== version) throw denied();
         if (await store.consume(key, row.version) !== true || now() >= row.record.expiresAt) throw denied();
         return row.record.ceremony;
     }
     return Object.freeze({ issue, canAccept, accept, consume, deliver, take });
 }
-function createFirestoreWorkspaceDeliveryStore({ environment, request } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) || (request !== undefined && typeof request !== "function"))
+function createFirestoreWorkspaceDeliveryStore({ environment, request, ownerProduction = false } = {}) {
+    if (typeof ownerProduction !== "boolean" || (ownerProduction && environment !== "candidate") || !Object.hasOwn(ORIGINS, environment) || (request !== undefined && typeof request !== "function"))
         throw Error("Delivery storage configuration incomplete.");
     const root = "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/fmr_workspace_" +
         (environment === "candidate" ? "candidate_" : "") + "delivery";
@@ -135,12 +135,12 @@ function createFirestoreWorkspaceDeliveryStore({ environment, request } = {}) {
                 !exact(fields.expiresAt, ["timestampValue"]) || typeof raw !== "string" || Buffer.byteLength(raw) > 32768) throw unavailable();
             let record;
             try { record = JSON.parse(raw); } catch { throw unavailable(); }
-            if (!validRecord(record, environment) || Date.parse(fields.expiresAt.timestampValue) !== record.expiresAt) throw unavailable();
+            if (!validRecord(record, environment, ownerProduction) || Date.parse(fields.expiresAt.timestampValue) !== record.expiresAt) throw unavailable();
             return { record, version: doc.updateTime };
         },
         async write(key, record, prior) {
             const url = path(key);
-            if (!validRecord(record, environment) || (prior !== null && !stamp(prior))) throw denied();
+            if (!validRecord(record, environment, ownerProduction) || (prior !== null && !stamp(prior))) throw denied();
             const raw = JSON.stringify(record);
             if (Buffer.byteLength(raw) > 32768) throw denied();
             const data = { fields: { record: { stringValue: raw }, expiresAt: { timestampValue: new Date(record.expiresAt).toISOString() } } };

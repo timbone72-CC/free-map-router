@@ -229,4 +229,75 @@ function createFirestorePasskeyStore({ environment, request } = {}) {
     });
 }
 
-module.exports = { createWorkspacePasskeys, createFirestorePasskeyStore, validFactor, passkeyDocumentPath };
+// The canonical owner credential is additional, not a replacement of the
+// legacy RP credential. Bind it to the stable original factor identity (not
+// its mutable signature counter). Existing recovery/rotation atomically
+// changes that primary credential and makes its companion unusable.
+function productionOwnerPasskeyPath(identity) {
+    if (identity?.environment !== "candidate") throw deny();
+    return passkeyDocumentPath(identity) + "-production";
+}
+function ownerFactorAnchor(factor) {
+    return createHash("sha256").update(JSON.stringify([factor.id, factor.publicKey])).digest("hex");
+}
+function createProductionOwnerPasskeyStore({ request } = {}) {
+    const primary = createFirestorePasskeyStore({ environment: "candidate", request });
+    const root = "projects/free-map-router/databases/fmr-auth/documents/";
+    const base = "https://firestore.googleapis.com/v1/" + root;
+    let send = request;
+    if (!send) {
+        const { GoogleAuth } = require("google-auth-library");
+        const auth = new GoogleAuth({ scopes: ["https://www.googleapis.com/auth/datastore"] });
+        send = async options => (await auth.request({ ...options, timeout: 10000, retry: false })).data;
+    }
+    async function call(options, conflicts = []) {
+        try { return await send(options); }
+        catch (e) { if (conflicts.includes(e?.response?.data?.error?.status)) return null; throw unavailable(); }
+    }
+    async function readAdditional(identity) {
+        const path = productionOwnerPasskeyPath(identity);
+        const d = await call({ method: "GET", url: base + path }, ["NOT_FOUND"]);
+        if (!d) return null;
+        const raw = d.fields?.factor?.stringValue, anchor = d.fields?.anchor?.stringValue;
+        if (d.name !== root + path || !stamp(d.updateTime) || !exact(d.fields, ["factor", "anchor"]) ||
+            !exact(d.fields.factor, ["stringValue"]) || !exact(d.fields.anchor, ["stringValue"]) ||
+            typeof raw !== "string" || Buffer.byteLength(raw) > 16384 ||
+            typeof anchor !== "string" || !/^[a-f0-9]{64}$/.test(anchor)) throw unavailable();
+        let factor;
+        try { factor = JSON.parse(raw); } catch { throw unavailable(); }
+        if (!validFactor(factor, identity)) throw unavailable();
+        return { factor, anchor, version: d.updateTime };
+    }
+    const applicable = (prior, extra) => prior?.factor.status === "active" && extra?.factor.status === "active" &&
+        extra.anchor === ownerFactorAnchor(prior.factor);
+    return Object.freeze({
+        readAdditional,
+        async read(identity) {
+            const prior = await primary.read(identity), extra = await readAdditional(identity);
+            return applicable(prior, extra) ? extra : prior;
+        },
+        async advance(identity, version, factor) {
+            const prior = await primary.read(identity), extra = await readAdditional(identity);
+            if (!applicable(prior, extra)) {
+                if (!prior || prior.version !== version || ownerFactorAnchor(factor) !== ownerFactorAnchor(prior.factor)) return false;
+                return primary.advance(identity, version, factor);
+            }
+            if (extra.version !== version || !validFactor(factor, identity) || factor.status !== "active" ||
+                ownerFactorAnchor(factor) !== ownerFactorAnchor(extra.factor)) return false;
+            // The anchor and extra credential must still be current at the
+            // counter write, including a concurrent lost-owner recovery.
+            const result = await call({ method: "POST", url: base.slice(0, -1) + ":commit", data: { writes: [
+                { verify: root + passkeyDocumentPath(identity), currentDocument: { updateTime: prior.version } },
+                { update: { name: root + productionOwnerPasskeyPath(identity), fields: {
+                    factor: { stringValue: JSON.stringify(factor) }, anchor: { stringValue: extra.anchor },
+                } }, currentDocument: { updateTime: extra.version } },
+            ] } }, ["NOT_FOUND", "FAILED_PRECONDITION", "ABORTED"]);
+            if (!result) return false;
+            if (!stamp(result.commitTime) || result.writeResults?.length !== 2) throw unavailable();
+            return true;
+        },
+    });
+}
+
+module.exports = { createWorkspacePasskeys, createFirestorePasskeyStore, createProductionOwnerPasskeyStore,
+    validFactor, passkeyDocumentPath, productionOwnerPasskeyPath, ownerFactorAnchor };
