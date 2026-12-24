@@ -112,6 +112,22 @@
                         " and approve " + replacements.find(d => d.deviceId === replacement.value)?.label + "."));
                 }
             }
+            if (owner && snapshot.ownerProductionEnrollment === "authorize") {
+                const targets = devices.filter(d => d.subject === self.subject && d.status === "approved" && !d.current);
+                if (targets.length) {
+                    const target = select(content, "Approved production installation", targets.map(d => [d.deviceId, d.label]));
+                    button(content, "Authorize production passkey", () => change({
+                        action: "owner.enrollProductionFactor", targetSubject: self.subject, deviceId: target.value,
+                    }, version, "Authorize an additional production passkey for " + targets.find(d => d.deviceId === target.value)?.label + ". Existing access is retained."));
+                }
+            }
+            if (owner && snapshot.ownerProductionEnrollment === "finish" && typeof controller.completeAdminEnrollment === "function") {
+                button(content, "Refresh Google verification", () => controller.startSignIn());
+                button(content, "Complete production passkey enrollment", async () => {
+                    if (!window.confirm("Register an additional production passkey without replacing your original passkey?")) return;
+                    await controller.completeAdminEnrollment(); await refresh(); say("Production passkey enrolled and verified. Existing owner access retained.");
+                });
+            }
             text(content, "h4", "Members");
             if (snapshot.invitationAvailable && snapshot.membershipChangesAvailable) {
                 const label = text(content, "label", "Verified Google subject of new member ");

@@ -23,8 +23,8 @@ const unavailable = () => Object.assign(Error("Administrator enrollment unavaila
 // Private service. Only the workspace store may issue a ceremony after
 // independent owner proof. The target must prove fresh Google identity,
 // approved-device possession and the newly registered passkey.
-function createAdminEnrollmentProof({ environment, verifyIdentity, passkeys, store, clock = Date.now } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) || typeof verifyIdentity !== "function" ||
+function createAdminEnrollmentProof({ environment, verifyIdentity, passkeys, store, clock = Date.now, ownerProduction = false } = {}) {
+    if (typeof ownerProduction !== "boolean" || (ownerProduction && environment !== "candidate") || !Object.hasOwn(ORIGINS, environment) || typeof verifyIdentity !== "function" ||
         ["registrationOptions", "verifyRegistration", "verifyNewAssertion"].some(k => typeof passkeys?.[k] !== "function") ||
         ["create", "read", "consume"].some(k => typeof store?.[k] !== "function") ||
         typeof clock !== "function") throw Error("Invalid administrator enrollment configuration.");
@@ -34,16 +34,19 @@ function createAdminEnrollmentProof({ environment, verifyIdentity, passkeys, sto
         return time;
     }
     function validate(context) {
-        if (!exact(context, ["identity", "deviceId", "ownerDeviceId", "version", "factorVersion"]) ||
+        if (!exact(context, ["identity", "deviceId", "ownerDeviceId", "version", "factorVersion", ...(ownerProduction ? ["anchor"] : [])]) ||
             !identityValid(context.identity, environment) || !uuid(context.deviceId) ||
             !uuid(context.ownerDeviceId) || context.deviceId === context.ownerDeviceId || !stamp(context.version) ||
-            (context.factorVersion !== null && !stamp(context.factorVersion))) throw denied();
+            (context.factorVersion !== null && !stamp(context.factorVersion)) ||
+            (ownerProduction && !/^[a-f0-9]{64}$/.test(context.anchor))) throw denied();
     }
-    const key = challenge => digest("admin-enrollment-v1:" + challenge);
+    const kind = ownerProduction ? "owner-production-enrollment-v1" : "admin-enrollment-v1";
+    const key = challenge => digest(kind + ":" + challenge);
     function binding(context, registration, possession) {
         const { identity, deviceId, ownerDeviceId, version, factorVersion } = context;
-        return digest(JSON.stringify(["admin-enrollment-v1", identity.environment, identity.workspaceId,
-            identity.subject, deviceId, ownerDeviceId, version, factorVersion, registration, possession]));
+        return digest(JSON.stringify([kind, identity.environment, identity.workspaceId,
+            identity.subject, deviceId, ownerDeviceId, version, factorVersion, registration, possession,
+            ...(ownerProduction ? [context.anchor] : [])]));
     }
     async function storage(method, ...args) {
         try { return await store[method](...args); } catch { throw unavailable(); }
@@ -53,10 +56,10 @@ function createAdminEnrollmentProof({ environment, verifyIdentity, passkeys, sto
         const registration = randomBytes(32).toString("base64url"), possession = randomBytes(32).toString("base64url");
         const createdAt = now(), expiresAt = createdAt + TTL_MS;
         const options = await passkeys.registrationOptions(context.identity, registration);
-        if (options?.challenge !== registration || now() < createdAt || now() >= expiresAt) throw denied();
+        if (options?.challenge !== registration || (ownerProduction && options.rp?.id !== new URL(ORIGINS.production).hostname) || now() < createdAt || now() >= expiresAt) throw denied();
         if (await storage("create", key(registration), { binding: binding(context, registration, possession), createdAt, expiresAt }) !== true) throw unavailable();
         return { registrationOptions: options, possessionChallenge: possession, ownerDeviceId: context.ownerDeviceId,
-            version: context.version, rpID: new URL(ORIGINS[environment]).hostname, expiresAt };
+            version: context.version, rpID: new URL(ORIGINS[ownerProduction ? "production" : environment]).hostname, expiresAt };
     }
     async function verify(context, proof) {
         validate(context);
