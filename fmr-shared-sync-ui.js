@@ -532,6 +532,42 @@
                 display();
                 return state;
             }
+            async function refreshRouteMembership(){
+                let routeResult=await activeRoute.refresh();
+                if(routeResult?.code==="ROUTE_DEVICE_JOIN"){
+                    const runtime=activeRoute.runtime;
+                    try{
+                        const membership=await runtime.localReviewStatus();
+                        const gate=activeRoute.writerGate;
+                        const boundary=membership.boundary==="route-slot"?gate.readBoundary():null;
+                        const phase=boundary&&!boundary.localOnlyBefore?gate.boundaryState(boundary):null;
+                        // A recorded route-slot write is not itself a conflict.
+                        // The existing projection can acknowledge membership and
+                        // resolve the record in one commit, before normal sync.
+                        if(membership.joined===false&&(!membership.boundary||
+                            phase==="prepared"||phase==="committed")){
+                            const {current,projection}=await runtime.inspectOperator();
+                            const history=current.history;
+                            const before=phase==="committed"?JSON.parse(boundary.before.history):null;
+                            // Do not interpret a committed clear of local work
+                            // as an empty, newly initialized device.
+                            if((JSON.stringify(history)===JSON.stringify(projection.target.history)||
+                                (!history.activePlan&&!history.pending&&
+                                    !before?.activePlan&&!before?.pending))&&
+                                projection.differences.every(d=>d.local===null)){
+                                await runtime.apply(projection);
+                                root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
+                                routeResult=await activeRoute.refresh();
+                            }
+                        }
+                    }catch(error){
+                        routeResult={status:"paused",code:storageCode(error)??"ROUTE_RUNTIME_UNCONFIRMED"};
+                        recoveryControls?.stateMessage(routeResult);
+                    }
+                }
+                showRouteOutcome(routeResult);
+                return routeResult;
+            }
             async function resume({periodic=false}={}){
                 if(disposed)return;
                 if(rememberCooldown())return cooldownState();
@@ -567,7 +603,7 @@
                                 if(state.paused)return state;
                                 if(connection.isConnected()){
                                     if(state.pending)return state;
-                                    await activeRoute.refresh();
+                                    await refreshRouteMembership();
                                 }else await activeRoute.events.notify({kind:"route",action:"route-slot"});
                                 if(activeRoute.writerGate.canWrite()===false)
                                     return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
@@ -586,7 +622,7 @@
                                     if(rememberCooldown())return cooldownState();
                                     if(receipt.paused)return state;
                                 }
-                                const route=await activeRoute.refresh();
+                                const route=await refreshRouteMembership();
                                 // An incoming journal can fence the address pull
                                 // that would establish its missing route identities.
                                 // Repair only this exact receiving-side dependency;
@@ -633,31 +669,7 @@
                             else if(library.restoredCount>0&&!periodic)state=await controller.resume();
                         }
                         if(activeRoute&&connection.isConnected()){
-                            let routeResult=await activeRoute.refresh();
-                            // Refresh checks membership before receiving shared
-                            // work. Complete a nonconflicting initial join using
-                            // the existing reviewed projection, then resume.
-                            if(routeResult?.code==="ROUTE_DEVICE_JOIN"){
-                                const runtime=activeRoute.runtime;
-                                try{
-                                    const membership=await runtime.localReviewStatus();
-                                    if(membership.joined===false&&!membership.boundary){
-                                        const {current,projection}=await runtime.inspectOperator();
-                                        const history=current.history;
-                                        if(((!history.activePlan&&!history.pending)||
-                                            JSON.stringify(history)===JSON.stringify(projection.target.history))&&
-                                            projection.differences.every(d=>d.local===null)){
-                                            await runtime.apply(projection);
-                                            root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
-                                            routeResult=await activeRoute.refresh();
-                                        }
-                                    }
-                                }catch(error){
-                                    routeResult={status:"paused",code:storageCode(error)??"ROUTE_RUNTIME_UNCONFIRMED"};
-                                    recoveryControls?.stateMessage(routeResult);
-                                }
-                            }
-                            showRouteOutcome(routeResult);
+                            const routeResult=await refreshRouteMembership();
                             rememberCooldown();
                             if(routeResult?.projected)
                                 root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");

@@ -107,6 +107,68 @@ test("initial route membership follows address onboarding and uses only the exis
         if(mode==="changed projection")assert.match(f.nodes.get("fmrSharedSyncHeader").textContent,/route.*paused/i);
     }
 });
+test("initial route membership resolves a recorded route-slot before the writer fence stops sync",async()=>{
+    for(const mode of ["prepared","committed","matching","timing","local route conflict","local work conflict",
+        "committed clear","local-only","changed","changed projection"]){
+        const f=fixture({initial:true}),calls=[];
+        const empty={activePlan:null,pending:null},shared={activePlan:{planId:"shared"},pending:null};
+        const local={activePlan:{planId:"local"},pending:null};
+        const history=mode==="matching"||mode==="timing"?shared:mode==="local route conflict"?local:empty;
+        const boundary={kind:"route-slot",before:{history:JSON.stringify(mode==="committed clear"?local:history)},
+            ...(mode==="local-only"?{localOnlyBefore:true}:{})};
+        const phase=mode==="prepared"?"prepared":mode==="changed"?"changed":"committed";
+        const projection={target:{history:shared},differences:[
+            {kind:"gig",local:mode==="local work conflict"?{id:"g"}:null,incoming:{id:"g"}}
+        ]};
+        let joined=false,record=boundary;
+        const accepted=["prepared","committed","matching","timing"].includes(mode);
+        f.controller.reconcileConfirmedAddressReceipt=async()=>{
+            assert.equal(record,boundary);calls.push("receipt");
+            return {paused:false,pending:0};
+        };
+        f.controller.resume=async options=>{
+            if(options.settleOnly){
+                assert.equal(mode,"timing");calls.push("settle");return {paused:false,pending:0};
+            }
+            assert.equal(record,null,"normal address sync follows the membership commit");
+            calls.push("addresses");return {paused:false,pending:0};
+        };
+        if(mode==="timing")f.root.FMRRouteHistory={isTimingInvalidationBoundary:b=>b===boundary};
+        f.root.FMRStartup={prepareActiveRoute:async(_controller,onState)=>({
+            runtime:{
+                localReviewStatus:async()=>({joined,...(record?{boundary:record.kind}:{})}),
+                inspectOperator:async()=>{
+                    assert.equal(calls[0],mode==="timing"?"settle":"receipt");
+                    calls.push("inspect");return {current:{history},projection};
+                },
+                apply:async review=>{
+                    assert.equal(review,projection);calls.push("apply");
+                    if(mode==="changed projection")throw Object.assign(Error("changed"),{code:"LOCAL_WORK_REVIEW_CHANGED"});
+                    assert.ok(accepted,mode);
+                    // Existing commitProjection acknowledges and clears the record together.
+                    joined=true;record=null;
+                }
+            },
+            writerGate:{canWrite:()=>record===null,readBoundary:()=>record,
+                boundaryState:b=>{assert.equal(b,record);return phase;}},
+            refresh:async()=>{
+                calls.push("refresh");
+                const event=joined?{status:"synced"}:{status:"review",code:"ROUTE_DEVICE_JOIN"};
+                onState(event);return event;
+            },dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        const result=await f.root.boundController.resume();
+        const prefix=[mode==="timing"?"settle":"receipt","refresh"];
+        const expected=accepted?[...prefix,"inspect","apply","refresh","addresses","refresh"]:
+            ["local-only","changed"].includes(mode)?prefix:mode==="changed projection"?
+                [...prefix,"inspect","apply"]:[...prefix,"inspect"];
+        assert.deepEqual(calls,expected,mode);
+        assert.equal(joined,accepted,mode);
+        assert.equal(record,accepted?null:boundary,mode);
+        assert.equal(result.paused,!accepted,mode);
+    }
+});
 test("new synchronization modules are served and included in the actual offline workspace shell",async()=>{
     const key="a".repeat(120);
     async function get(url){
