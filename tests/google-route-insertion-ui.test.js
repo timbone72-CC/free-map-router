@@ -221,7 +221,7 @@ test("the existing Google optimize action is separate and the new saved-stop con
     assert.match(panel, /Add Stop to Route/);
     assert.match(panel, /Select Google Route/);
     assert.match(panel, /or cancel/);
-    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Add New Address/);
+    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Use Entered Address/);
     assert.match(panel, /Manual Jobs and Include in Route/);
     for (const id of ["googleInsertStopSearch", "googleInsertStopCity", "googleInsertStopCounty", "googleInsertStopChoice", "googleInsertStop"]) {
         assert.match(panel, new RegExp('id="' + id + '"'));
