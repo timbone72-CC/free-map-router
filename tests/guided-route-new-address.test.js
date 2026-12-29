@@ -73,7 +73,7 @@ function setup({ shared = false, reject = false, deleted = false, approveReadd =
         routeHistory: originalHistory, routeIds: ["first","second"], activeRouteSlot: wrongSlot ? "basic" : "google",
         routeOrderSendPromise: null, googleInsertionBusy: false, pendingAddressDeletion: null,
         routeProjectionBusyReason: () => null, FMRAddressFilters: filters,
-        FMRRouteHistory: ineligible ? {...history, canInsertSavedStop: () => false} : history,
+        FMRRouteHistory: ineligible ? {...history, googleInsertionDecision: () => ({kind:"blocked", message:"This saved address is not available for insertion."})} : history,
         normalizeAddress: contract.normalizeAddress, addressKey: contract.addressKey,
         normalizeStop: contract.normalizeStop, toNumberOrNull: v => v === "" ? null : Number(v),
         uid: () => "new-stop", readRouteHistory: history.readRouteHistory,

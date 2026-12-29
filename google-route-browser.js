@@ -511,7 +511,7 @@
         if (snapshot.workbookAdditionIds && !additionSnapshot) {
             throw new GoogleRouteBrowserError("STALE_ROUTE", "The added workbook jobs changed. Nothing was inserted.");
         }
-        const projection = planningRuntime.projectRoute(additionSnapshot || googleSnapshot);
+        const projection = planningRuntime.projectRoute(snapshot.projectionSnapshot || additionSnapshot || googleSnapshot);
         if (!projection?.complete) {
             throw new GoogleRouteBrowserError(
                 "MISSING_SERVICE_DURATION",
@@ -1343,6 +1343,7 @@
                         expected.originalIds.includes(assumed?.stopId) ? assumed.stopId : "",
                         runtimeRoot.FMRRouting,
                     );
+                    if (expected.decision?.message) preview.position = expected.decision.message + " " + preview.position;
                     setInsertionStatus("Review the proposed map and stop order. Your route has not changed.");
                     if (!await reviewGoogleInsertion(preview)) {
                         setInsertionStatus("New stop cancelled. Existing route unchanged.");
@@ -1369,7 +1370,7 @@
                         response: result.response,
                         schedule,
                     });
-                    try { runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
+                    try { if (expected.decision?.kind !== "move") runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
                     catch { /* keep the accepted local result */ }
                     const metrics = formatMetrics(result.response);
                     setInsertionStatus(

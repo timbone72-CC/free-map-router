@@ -252,6 +252,7 @@ async function runAuthenticatedInsertion({
     missingHome = false,
     signedIn = true,
     bulk = false,
+    insertionDecision = null,
 } = {}) {
     let authorize = null;
     let requestCount = 0;
@@ -378,6 +379,7 @@ async function runAuthenticatedInsertion({
                     dayId: "day",
                     originalIds: ["s1", "s2"],
                     newStopId,
+                    decision: insertionDecision,
                     guard,
                 };
             },
@@ -1095,4 +1097,105 @@ test("pending workbook selection groups assignments at an address and preserves 
     assert.equal(sandbox.els.pendingWorkbookSelections.hidden, true);
     await sandbox.addPendingWorkbookJob();
     assert.deepEqual(calls, [["new"], ["new"]]);
+});
+
+test("confirmed paid revisit is navigation only and completion remains exact", () => {
+    const h = setup();
+    const completed = RouteHistory.completeActivePlanStop(h.current(), "s1", ids, "2026-11-20T18:00:00.000Z");
+    RouteHistory.writeRouteHistory(h.storage, completed, ids);
+    const before = h.current();
+    const facts = before.activePlan.days[0].completedWorkItems;
+    const insertion = {
+        planId: before.activePlan.planId, planRevision: before.activePlan.revision,
+        dayId: before.activePlan.activeDayId, originalIds: before.google.routeIds,
+        newStopId: "s1", orderedIds: ["s2", "s1", "s3"],
+    };
+    assert.equal(RouteHistory.googleInsertionDecision(before, "s1").kind, "revisit");
+    const raw = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, insertion, ids), /no longer available/);
+    assert.throws(() => RouteHistory.replaceRoute(before, "google", insertion.orderedIds, ids), /confirmed revisit/);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), raw);
+    const after = RouteHistory.commitGoogleInsertion(h.storage, {...insertion, confirmedAction:"revisit"}, ids);
+    assert.deepEqual(after.google.routeIds, insertion.orderedIds);
+    assert.deepEqual(after.activePlan.workItems, before.activePlan.workItems);
+    assert.deepEqual(after.activePlan.days[0].completedWorkItems, facts);
+    assert.equal(after.google.orderIdsByStopId.s1, undefined);
+    assert.equal(after.google.workbookPayByStopId.s1, undefined);
+    assert.equal(after.google.gigIdsByStopId.s1, undefined);
+    assert.deepEqual(RouteHistory.summarizeRouteExpectedPay(after.google), RouteHistory.summarizeRouteExpectedPay(before.google));
+    assert.deepEqual(after.basic, before.basic);
+    assert.deepEqual(h.current().activePlan, after.activePlan);
+    const doneAgain = RouteHistory.completeActivePlanStop(after, "s1", ids, "2026-11-20T19:00:00.000Z");
+    assert.deepEqual(doneAgain.activePlan.days[0].completedWorkItems, facts);
+    assert.deepEqual(doneAgain.google.routeIds, before.google.routeIds);
+});
+
+test("confirmed standalone revisit reopens only the selected temporary completion", () => {
+    const h = setup();
+    RouteHistory.commitGoogleInsertion(h.storage, h.insertion(), ids);
+    const completed = RouteHistory.completeActivePlanStop(h.current(), "new", ids, "2026-11-20T18:00:00.000Z");
+    RouteHistory.writeRouteHistory(h.storage, completed, ids);
+    const before = h.current();
+    const insertion = { planId: before.activePlan.planId, planRevision: before.activePlan.revision,
+        dayId: before.activePlan.activeDayId, originalIds: before.google.routeIds,
+        newStopId: "new", orderedIds: ["s1", "new", "s2", "s3"], confirmedAction:"revisit" };
+    assert.equal(RouteHistory.googleInsertionDecision(before, "new").kind, "revisit");
+    const after = RouteHistory.commitGoogleInsertion(h.storage, insertion, ids);
+    assert.equal(after.activePlan.days[0].completedStandaloneStops, undefined);
+    assert.deepEqual(after.activePlan.workItems, before.activePlan.workItems);
+    assert.deepEqual(after.basic, before.basic);
+    assert.deepEqual(after.google.routeIds, insertion.orderedIds);
+});
+
+test("confirmed Day move prepares one exact paid assignment and preserves unrelated Day and existing order", () => {
+    const h = setup();
+    const current = h.current();
+    const plan = RoutePlanDays.planFromAssignments({
+        plan: current.activePlan, dayContexts: RoutePlanDays.buildDayContexts(context(), 3),
+        assignmentByStopId: { s1: "2026-11-20", s2: "2026-11-21", s3: "2026-11-22" },
+        activeRouteDate: "2026-11-20", replaceIdentity: true, identitySeed:"move-test",
+        now:"2026-11-20T18:00:00.000Z",
+    });
+    plan.days[1].google.workbookPayByStopId.s2 = { expectedPay: 23, expectedPayComplete: true };
+    plan.days[1].basic.workbookPayByStopId.s2 = { expectedPay: 23, expectedPayComplete: true };
+    RouteHistory.writeRouteHistory(h.storage, RouteHistory.normalizeRouteHistory({ version:7, activePlan:plan, pending:null }), ids);
+    const before = h.current();
+    const planning = require("../work-item-planning.js");
+    const beforePlanning = [
+        planning.createPlanningRecord({kind:"workbook",workItemId:"ORDER-2",assignedDate:"2026-11-21",lockedDay:true,serviceMinutes:5},{now:"2026-11-20T17:00:00.000Z"}),
+    ];
+    const decision = RouteHistory.googleInsertionDecision(before, "s2");
+    assert.equal(decision.kind, "move");
+    assert.match(decision.message, /2026-11-21.*2026-11-20/);
+    const raw = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const move = RoutePlanDays.moveStop({plan:before.activePlan, planningRecords:beforePlanning,
+        stopId:"s2",routeDate:decision.targetDate,preserveRoutes:true,now:"2026-11-20T19:00:00.000Z"});
+    assert.equal(move.planningRecords.length, 1);
+    assert.equal(move.planningRecords[0].assignedDate, "2026-11-20");
+    assert.equal(move.planningRecords[0].lockedDay, true);
+    assert.equal(move.planningRecords[0].serviceMinutes, 5);
+    const insertion = {planId:before.activePlan.planId,planRevision:before.activePlan.revision,
+        dayId:before.activePlan.activeDayId,originalIds:before.google.routeIds,newStopId:"s2",orderedIds:["s2","s1"]};
+    assert.throws(() => RouteHistory.prepareGoogleInsertion(before, {...insertion,movedPlan:move.plan}, ids), /no longer available/);
+    const next = RouteHistory.prepareGoogleInsertion(before, {...insertion,confirmedAction:"move",movedPlan:move.plan}, ids);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), raw, "preparing or cancelling changes neither Day");
+    assert.deepEqual(next.activePlan.days[2], before.activePlan.days[2]);
+    assert.deepEqual(next.activePlan.workItems, before.activePlan.workItems);
+    assert.deepEqual(next.google.routeIds, ["s2","s1"]);
+    assert.deepEqual(next.google.orderIdsByStopId.s2, ["ORDER-2"]);
+    assert.equal(next.google.workbookPayByStopId.s2.expectedPay, 23);
+    assert.ok(!next.activePlan.days[1].google?.routeIds.includes("s2"));
+    assert.ok(!next.activePlan.days[1].basic?.routeIds.includes("s2"));
+});
+
+test("existing placement review explicitly presents revisit and Day move confirmation and cancel writes nothing", async () => {
+    for (const insertionDecision of [
+        { kind:"revisit", message:"This stop was previously completed. Add it back to your route? Navigation only. Completed work and pay stay unchanged." },
+        { kind:"move", message:"Move this stop from 2026-11-21 to 2026-11-20?" }
+    ]) {
+        const result = await runAuthenticatedInsertion({insertionDecision,decision:"cancel"});
+        assert.match(result.preview.position, new RegExp(insertionDecision.kind === "revisit" ? "previously completed" : "2026-11-21 to 2026-11-20"));
+        assert.equal(result.applied, null);
+        assert.equal(result.requestCount, 1);
+    }
 });

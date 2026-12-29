@@ -1893,7 +1893,7 @@ function googleInsertionCandidates(current = readRouteHistory(localStorage, save
     if (!current.google?.routeIds?.length) return [];
     const routeApi = globalThis.FMRRouteHistory;
     return jobs
-        .filter((job) => routeApi.canInsertSavedStop(current, job.id, { repositionGig: true }) &&
+        .filter((job) => routeApi.googleInsertionDecision(current, job.id, { repositionGig: true }).kind !== "blocked" &&
             !(current.google.routeIds.includes(job.id) && routeApi.workbookAdditionForStop(current, job.id)))
         .map((job) => ({
             id: job.id,
@@ -1972,8 +1972,11 @@ function renderGoogleInsertionChoices() {
     for (const candidate of candidates) {
         const option = document.createElement("option");
         option.value = candidate.id;
+        const decision = globalThis.FMRRouteHistory.googleInsertionDecision(current, candidate.id, { repositionGig: true });
         option.textContent = candidate.address +
-            (globalThis.FMRRouteHistory.workbookAdditionForStop(current, candidate.id) ? " — Workbook Job (add)" :
+            (decision.kind === "revisit" ? " — Completed (revisit)" :
+                decision.kind === "move" ? ` — Move from ${decision.sourceDate}` :
+                globalThis.FMRRouteHistory.workbookAdditionForStop(current, candidate.id) ? " — Workbook Job (add)" :
                 current.google.routeIds.includes(candidate.id) ? " — Manual Job (move)" : "");
         select.appendChild(option);
     }
@@ -2003,10 +2006,17 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
     if (!fieldStart && fieldOrigin) throw new Error("The route starting mode changed. Nothing was inserted.");
     const batch = Array.isArray(newStopId);
     const selectedIds = batch ? newStopId : [newStopId];
-    if (!selectedIds.length || (batch && !routeApi.googleInsertionWorkbookSnapshot(history, selectedIds)) ||
-        selectedIds.some(id => !routeApi.canInsertSavedStop(history, id, { repositionGig: !batch }))) {
-        throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
+    const decision = !batch ? routeApi.googleInsertionDecision(history, newStopId, { repositionGig: true }) : null;
+    if (!selectedIds.length || (batch && (!routeApi.googleInsertionWorkbookSnapshot(history, selectedIds) ||
+        selectedIds.some(id => !routeApi.canInsertSavedStop(history, id)))) || decision?.kind === "blocked") {
+        throw new Error(decision?.message || "The selected workbook jobs are not available for insertion.");
     }
+    const beforePlanning = decision?.kind === "move"
+        ? globalThis.FMRWorkItemPlanning.readPlanningRecords(localStorage) : null;
+    const move = beforePlanning && globalThis.FMRRoutePlanDays.moveStop({
+        plan: history.activePlan, planningRecords: beforePlanning, stopId: newStopId,
+        routeDate: decision.targetDate, preserveRoutes: true,
+    });
     const currentHome = readHome(localStorage);
     const saved = readStops(localStorage).stops;
     const originalIds = history.google.routeIds.slice();
@@ -2042,7 +2052,9 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
         newStopId,
         movingIds,
         fieldStart, fieldOrigin, heading,
+        decision, beforePlanning, move,
         guard: JSON.stringify({
+            decision, beforePlanning,
             activePlan: history.activePlan,
             pending: history.pending,
             home: currentHome,
@@ -2112,8 +2124,14 @@ function prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
     }
     const movingIds = context.movingIds;
     const ids = [...context.originalIds.filter(id => !movingIds.includes(id)), ...movingIds];
+    const projectionSnapshot = context.move ? globalThis.FMRRouteHistory.prepareGoogleInsertion(
+        readRouteHistory(localStorage, savedJobIds()),
+        { ...context, orderedIds: ids, confirmedAction: "move", movedPlan: context.move.plan },
+        savedJobIds(),
+    ).google : null;
     return {
         home: { ...home },
+        ...(projectionSnapshot ? { projectionSnapshot } : {}),
         ...(fieldOrigin ? { origin: { ...fieldOrigin.origin } } : {}),
         stops: ids.map((id) => ({ ...jobs.find((job) => job.id === id) })),
         insertion: movingIds.length === 1 ? { newStopId: movingIds[0] } : { newStopIds: movingIds },
@@ -2860,11 +2878,9 @@ function finishManualRouteAddress(stopId, existing = false) {
     renderGoogleInsertionChoices();
     if (!select || select.disabled || !Array.from(select.options).some(option => option.value === stopId)) {
         if (status) {
-            const routed = readRouteHistory(localStorage, savedJobIds()).google?.routeIds?.includes(stopId);
-            status.textContent = existing && routed
-                ? "This address is already on the Google Route. No duplicate was added."
-                : (existing ? "This address is already saved." : "Address saved.") +
-                    " It is not available for insertion into the current route. Review the saved address and route.";
+            const decision = globalThis.FMRRouteHistory.googleInsertionDecision(
+                readRouteHistory(localStorage, savedJobIds()), stopId, { repositionGig: true });
+            status.textContent = decision.message || "Select the active Google Route to continue.";
         }
         els.manualRouteNewAddress?.focus();
         return;
@@ -5101,21 +5117,31 @@ globalThis.FMRRouteBridge = Object.freeze({
             JSON.stringify(request.origin ?? null) !== JSON.stringify(expectedOrigin)) {
             throw new Error("The Google insertion starting location does not match the confirmed field origin.");
         }
-        const written = globalThis.FMRRouteHistory.commitGoogleInsertion(
-            localStorage,
-            {
-                planId: expected.planId,
-                planRevision: expected.planRevision,
-                dayId: expected.dayId,
-                originalIds: expected.originalIds,
-                newStopId: expected.newStopId,
-                orderedIds: validated.orderedStopIds,
-                schedule,
-                fieldStart: current.fieldStart,
-            },
-            savedJobIds(),
-            {ownerAction:"google-insert"},
-        );
+        const insertionWrite = {
+            planId: expected.planId,
+            planRevision: expected.planRevision,
+            dayId: expected.dayId,
+            originalIds: expected.originalIds,
+            newStopId: expected.newStopId,
+            orderedIds: validated.orderedStopIds,
+            schedule,
+            fieldStart: current.fieldStart,
+            confirmedAction: current.decision?.kind,
+            movedPlan: current.move?.plan,
+        };
+        const routeApi = globalThis.FMRRouteHistory;
+        let written;
+        if (current.move) {
+            const history = readRouteHistory(localStorage, savedJobIds());
+            const next = routeApi.prepareGoogleInsertion(history, insertionWrite, savedJobIds());
+            written = globalThis.FMRRoutePlanControls.commitPlanAndPlanning({
+                expectedHistory: history, beforePlanning: current.beforePlanning,
+                nextPlan: next.activePlan, nextPlanning: current.move.planningRecords,
+                stops: readStops(localStorage).stops,
+            });
+        } else {
+            written = routeApi.commitGoogleInsertion(localStorage, insertionWrite, savedJobIds(), {ownerAction:"google-insert"});
+        }
         routeHistory = written;
         activeRouteSlot = "google";
         routeIds = written.google?.routeIds.slice() || [];

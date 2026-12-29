@@ -62,7 +62,7 @@ function setup() {
         globalThis: {
             FMRAddressFilters: filters,
             FMRRouteHistory: {
-                canInsertSavedStop(_history, id) { return id !== "already"; },
+                googleInsertionDecision(_history, id) { return { kind: id === "already" ? "blocked" : "ordinary" }; },
                 workbookAdditionForStop: require("../route-history.js").workbookAdditionForStop,
             },
         },

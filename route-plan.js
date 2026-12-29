@@ -486,9 +486,6 @@
                 if (!planItem || planItem.stopId !== completed.stopId) {
                     throw new Error(`Completed work item ${key} is outside the Route Plan pool.`);
                 }
-                if (routeDayByStopId.has(completed.stopId)) {
-                    throw new Error(`Completed work item ${key} cannot remain on a Route Plan route.`);
-                }
                 if (completedWorkDayByKey.has(key)) {
                     throw new Error(`Completed work item ${key} is duplicated.`);
                 }
@@ -511,6 +508,22 @@
                     );
                 }
                 completedStandaloneDayByStopId.set(completed.stopId, day.dayId);
+            }
+        }
+
+        // A confirmed navigation-only revisit uses the existing route ID with
+        // no work or pay metadata. Exact completion facts stay in their Day.
+        for (const [stopId, dayId] of routeDayByStopId) {
+            const refs = workItems.filter(item => item.stopId === stopId);
+            if (!refs.some(item => completedWorkDayByKey.has(workItemKey(item.kind, item.workItemId)))) continue;
+            const day = dayById.get(dayId);
+            const snapshots = [day.google, day.basic];
+            if (refs.some(item => !completedWorkDayByKey.has(workItemKey(item.kind, item.workItemId))) ||
+                snapshots.some(snapshot => snapshot?.routeIds.includes(stopId) &&
+                    (snapshot.orderIdsByStopId[stopId]?.length || snapshot.gigIdsByStopId[stopId]?.length ||
+                        snapshot.workbookPayByStopId[stopId] || snapshot.gigManagedStopIds.includes(stopId)))) {
+                const completed = refs.find(item => completedWorkDayByKey.has(workItemKey(item.kind, item.workItemId)));
+                throw new Error(`Completed work item ${workItemKey(completed.kind, completed.workItemId)} cannot remain on a Route Plan route.`);
             }
         }
 
@@ -694,7 +707,11 @@
         const standalone = plan.standaloneStops.find(
             (item) => item.stopId === stopId,
         );
-        if (!representedWork.length && !standalone) {
+        const refs = plan.workItems.filter(item => item.stopId === stopId);
+        const completedKeys = completedWorkItemKeys(plan);
+        const navigationOnly = refs.length > 0 && refs.every(item =>
+            completedKeys.has(workItemKey(item.kind, item.workItemId)));
+        if (!representedWork.length && !standalone && !navigationOnly) {
             throw new Error("The completed stop has no active Route Plan identity.");
         }
         const completedWorkItems = [...(day.completedWorkItems || [])];
