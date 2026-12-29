@@ -661,20 +661,18 @@
                 </div>
                 <details id="manualRouteInsertion" class="frnDisclosure">
                     <summary>Add Stop to Route<span class="frnDisclosureDescription">Find a position without reordering existing stops.</span></summary>
-                    <p class="tiny">Select Google Route. Find a saved address or enter a new one. Find Best Position, then review and add it, or cancel. Your existing stops stay in the same order.</p>
-                    <div class="btnRow">
-                        <button id="manualRouteNewAddress" type="button" class="btn">Add New Address</button>
-                    </div>
+                    <p class="tiny">Select Google Route. Search or enter a full address. Choose a saved result or use the entered address. Find Best Position, then review and add it, or cancel. Your existing stops stay in the same order.</p>
                     <p class="tiny muted">For paid work, use Addresses → Manual Jobs and Include in Route, then select the eligible manual job here to find its best position. Other routed or assigned addresses stay in place.</p>
-                <div class="btnRow" aria-label="Search insertable saved addresses">
-                    <label for="googleInsertStopSearch" class="tiny">Find Saved Address</label>
+                <div class="btnRow" aria-label="Find or enter an address">
+                    <label for="googleInsertStopSearch" class="tiny">Find or Enter Address</label>
                     <input
                         id="googleInsertStopSearch"
                         type="search"
-                        placeholder="Street, town, label, or notes"
-                        aria-label="Search saved addresses to insert"
+                        placeholder="Full address, street, town, label, or notes"
+                        aria-label="Find or enter an address to insert"
                         autocomplete="off"
                     />
+                    <button id="manualRouteNewAddress" type="button" class="btn">Use Entered Address</button>
                 </div>
                 <div class="addressFilterRow" aria-label="Filter insertable saved addresses">
                     <label for="googleInsertStopCity" class="tiny">

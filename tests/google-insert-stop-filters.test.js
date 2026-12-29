@@ -46,6 +46,7 @@ function setup() {
     };
     const fixture = {
         jobs: stops,
+        addressKey: require("../contract.js").addressKey,
         els: elements,
         localStorage: storage,
         home: { address: "Home" },

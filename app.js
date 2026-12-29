@@ -1904,11 +1904,18 @@ function googleInsertionCandidates(current = readRouteHistory(localStorage, save
         }));
 }
 
+function matchingManualRouteAddresses(address) {
+    const key = addressKey(address);
+    return key ? jobs.filter(job =>
+        [job.address, ...(job.addressAliases || [])].some(value => addressKey(value) === key)) : [];
+}
+
 function renderGoogleInsertionChoices() {
     if (!els.googleInsertStopChoice || !els.googleInsertStop) return;
     const select = els.googleInsertStopChoice;
     const selected = select.value;
     const query = String(els.googleInsertStopSearch?.value || "").trim();
+    const exactMatches = matchingManualRouteAddresses(query);
     // A leading house number must match the start of the saved street address,
     // never a digit in its street, town, ZIP code, label, or notes.
     const houseNumberPrefix = /^\d+(?=\s|$)/.exec(query)?.[0] || "";
@@ -1942,6 +1949,7 @@ function renderGoogleInsertionChoices() {
     const candidates = eligible.filter((candidate) => {
         if (city !== "All" && filters.townForStop(candidate) !== city) return false;
         if (county !== "All" && filters.countyForStop(candidate) !== county) return false;
+        if (exactMatches.length) return exactMatches.some(match => match.id === candidate.id);
         if (houseNumberPrefix &&
             !String(candidate.address || "").trimStart().startsWith(houseNumberPrefix)) {
             return false;
@@ -2772,6 +2780,8 @@ function openManualRouteAddress() {
         alert(busy || "Finish the current address operation first.");
         return;
     }
+    const address = normalizeAddress(els.googleInsertStopSearch?.value);
+    if (useExistingManualRouteAddress(address)) return;
     if (editingJobId || [els.address, els.label, els.latitude, els.longitude, els.notes]
         .some(field => String(field?.value || "").trim())) {
         alert("An address draft is open. Finish it in Addresses before entering a new route address.");
@@ -2785,6 +2795,8 @@ function openManualRouteAddress() {
     dialog.showModal();
     manualRouteAddressHome = formHome;
     els.manualRouteAddressFormHost.appendChild(form);
+    if (els.address) els.address.value = address;
+    refreshAddressSuggestions();
     if (els.manualRouteInsertionStatus) els.manualRouteInsertionStatus.textContent = "";
     els.address?.focus();
 }
@@ -2801,12 +2813,45 @@ function cancelManualRouteAddress() {
     els.manualRouteNewAddress?.focus();
 }
 
-function finishManualRouteAddress(stopId) {
+function useExistingManualRouteAddress(address) {
+    const matches = matchingManualRouteAddresses(address);
+    if (!matches.length) return false;
+
+    if (els.manualRouteAddressDialog?.open) {
+        // Reuse the saved record, never apply new-address draft details to it.
+        if ([els.label, els.latitude, els.longitude, els.notes]
+            .some(field => String(field?.value || "").trim()) &&
+            !confirm("This address is already saved. Use the saved address and pin instead of the unsaved details?")) return true;
+        resetForm();
+        restoreManualRouteAddressForm();
+        els.manualRouteAddressDialog.close();
+    }
+
+    if (matches.length === 1) {
+        finishManualRouteAddress(matches[0].id, true);
+    } else {
+        // Keep ambiguous identities explicit; don't select one even if only
+        // one is eligible for this route.
+        const select = els.googleInsertStopChoice;
+        if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = address;
+        if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
+        if (els.googleInsertStopCounty) els.googleInsertStopCounty.value = "All";
+        if (select) select.value = "";
+        renderGoogleInsertionChoices();
+        select?.dispatchEvent(new Event("change"));
+        if (els.manualRouteInsertionStatus) els.manualRouteInsertionStatus.textContent =
+            "More than one saved address matches. Choose the intended saved address if available for this route.";
+        select?.focus();
+    }
+    return true;
+}
+
+function finishManualRouteAddress(stopId, existing = false) {
     restoreManualRouteAddressForm();
-    els.manualRouteAddressDialog.close();
+    if (els.manualRouteAddressDialog?.open) els.manualRouteAddressDialog.close();
     const status = els.manualRouteInsertionStatus;
     const select = els.googleInsertStopChoice;
-    // Select only the exact newly saved ID through the existing eligibility
+    // Select only the exact saved ID through the existing eligibility
     // renderer. A stale or remapped ID never becomes an inferred route target.
     if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = "";
     if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
@@ -2814,7 +2859,13 @@ function finishManualRouteAddress(stopId) {
     if (select) select.value = "";
     renderGoogleInsertionChoices();
     if (!select || select.disabled || !Array.from(select.options).some(option => option.value === stopId)) {
-        if (status) status.textContent = "Address saved. It is not available for insertion into the current route. Review the saved address and route.";
+        if (status) {
+            const routed = readRouteHistory(localStorage, savedJobIds()).google?.routeIds?.includes(stopId);
+            status.textContent = existing && routed
+                ? "This address is already on the Google Route. No duplicate was added."
+                : (existing ? "This address is already saved." : "Address saved.") +
+                    " It is not available for insertion into the current route. Review the saved address and route.";
+        }
         els.manualRouteNewAddress?.focus();
         return;
     }
@@ -2822,7 +2873,8 @@ function finishManualRouteAddress(stopId) {
     renderGoogleInsertionChoices();
     select.dispatchEvent(new Event("change"));
     if (status) status.textContent = select.value === stopId
-        ? "Address saved and selected. Tap Find Best Position to review its placement. Nothing has been added to the route yet."
+        ? (existing ? "Saved address selected. Tap Find Best Position to review its placement. Your route has not changed."
+            : "Address saved and selected. Tap Find Best Position to review its placement. Nothing has been added to the route yet.")
         : "Address saved. Select an eligible address to continue.";
     select.focus();
 }
@@ -4714,11 +4766,7 @@ if (els.jobForm) {
         const previousAddress = editingJobId
             ? jobs.find((job) => job.id === editingJobId)?.address || ""
             : "";
-        if (guided && jobs.some(job =>
-            [job.address, ...(job.addressAliases || [])].some(value => addressKey(value) === addressKey(address)))) {
-            alert("This address is already saved. Cancel new address entry and choose the saved address instead.");
-            return;
-        }
+        if (guided && useExistingManualRouteAddress(address)) return;
         if (editingJobId) {
             try {
                 const edited = applyStopEdit(jobs, editingJobId, draft);
