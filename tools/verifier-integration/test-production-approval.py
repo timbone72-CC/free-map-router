@@ -136,7 +136,12 @@ class ProductionApprovalTests(unittest.TestCase):
                 self.assertFalse(allowed(target(),r,lambda p:d[p]))
 
     def test_checklist_uses_same_exact_owner_approval(self):
-        path='REGRESSION_CHECKLIST.md'
+        self.assert_exact_document_approval('REGRESSION_CHECKLIST.md')
+
+    def test_change_control_uses_same_exact_owner_approval(self):
+        self.assert_exact_document_approval('CHANGE_CONTROL_CONTRACT.md')
+
+    def assert_exact_document_approval(self, path):
         d,r=workflow_fixture(path)
         self.assertTrue(allowed(target(),r,lambda p:d[p]))
         policy_path=ROOT/'publish-policy.py'
