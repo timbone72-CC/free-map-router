@@ -902,7 +902,7 @@
         function replaceActiveDay(
             history,
             changes,
-            { touch = true, validIds = null, timestamp = null } = {},
+            { touch = true, validIds = null, timestamp = null, revisitStopId = null } = {},
         ) {
             const normalized = normalizeRouteHistory(history, validIds);
             const existingPlan = normalized.activePlan;
@@ -991,6 +991,15 @@
                     : currentDay.revision,
                 updatedAt: now,
             };
+            const previousIds = routeStopIds(currentDay.google, currentDay.basic);
+            const completedKeys = completedWorkItemKeys(existingPlan);
+            for (const stopId of routeStopIds(nextDay.google, nextDay.basic)) {
+                if (stopId === revisitStopId || previousIds.includes(stopId)) continue;
+                if (existingPlan.workItems.some(item => item.stopId === stopId &&
+                    completedKeys.has(workItemKey(item.kind, item.workItemId)))) {
+                    throw new Error("A completed stop requires a confirmed revisit.");
+                }
+            }
             const days = existingPlan.days.map((day) =>
                 day.dayId === currentDay.dayId ? nextDay : day,
             );
@@ -2259,6 +2268,38 @@
             );
         }
 
+        function googleInsertionDecision(history, stopId, { repositionGig = false } = {}) {
+            const plan = history?.activePlan;
+            const day = plan?.days.find(item => item.dayId === plan.activeDayId);
+            if (!day?.google?.routeIds.length) return { kind: "blocked", message: "Select an active Google Route first." };
+            if (canInsertSavedStop(history, stopId, { repositionGig })) return { kind: "ordinary" };
+            if (day.google.routeIds.includes(stopId)) return { kind: "blocked", message: "This address is already on the Google Route. No duplicate was added." };
+            if (history.pending?.routeAddition && history.pending.routeIds.includes(stopId)) {
+                return { kind: "blocked", message: "This workbook addition needs review using the existing workbook route workflow." };
+            }
+            const refs = plan.workItems.filter(item => item.stopId === stopId);
+            const completedKeys = completedWorkItemKeys(plan);
+            const done = refs.filter(item => completedKeys.has(workItemKey(item.kind, item.workItemId)));
+            const standaloneDone = plan.days.some(item => item.completedStandaloneStops?.some(stop => stop.stopId === stopId));
+            if (standaloneDone || (refs.length && done.length === refs.length)) {
+                return { kind: "revisit", message: "This stop was previously completed. Add it back to your route?" +
+                    (refs.length ? " Navigation only. Completed work and pay stay unchanged." : "") };
+            }
+            const standalone = plan.standaloneStops.find(item => item.stopId === stopId);
+            const source = plan.days.find(item => item.dayId !== plan.activeDayId &&
+                routeStopIds(item.google, item.basic).includes(stopId));
+            const sourceDate = source?.dayContext?.routeDate || standalone?.assignedDate;
+            const targetDate = day.dayContext?.routeDate;
+            if (sourceDate && targetDate && sourceDate !== targetDate && !done.length) {
+                return { kind: "move", sourceDate, targetDate, message: `Move this stop from ${sourceDate} to ${targetDate}?` };
+            }
+            if (refs.length) return { kind: "blocked", message: "This address has exact workbook or manual work needing assignment. Use the workbook or Manual Jobs workflow for that work." };
+            if (source || (standalone?.assignedDate && standalone.assignedDate !== targetDate)) {
+                return { kind: "blocked", message: "This stop belongs to another Day. Review the Day assignment before moving it." };
+            }
+            return { kind: "blocked", message: "This saved address is not available for insertion. Review the current route." };
+        }
+
         function workbookAdditionForStop(history, stopId) {
             const pending = history?.pending, plan = history?.activePlan;
             if (!pending?.routeAddition || !plan || !history.google?.routeIds?.length || !pending.routeIds.includes(stopId)) return null;
@@ -2444,8 +2485,8 @@
             return writeRouteHistory(storage, next, validIds, options);
         }
 
-        function commitGoogleInsertion(
-            storage,
+        function prepareGoogleInsertion(
+            current,
             {
                 planId,
                 planRevision,
@@ -2455,11 +2496,11 @@
                 orderedIds,
                 schedule = null,
                 fieldStart = false,
+                confirmedAction = null,
+                movedPlan = null,
             },
             validIds = null,
-            options={},
         ) {
-            const current = readRouteHistory(storage, validIds);
             const plan = current.activePlan;
             if (
                 !plan ||
@@ -2477,10 +2518,13 @@
             const workbookSnapshot = googleInsertionWorkbookSnapshot(current, newStopId, orderedIds);
             const workbookAddition = Boolean(workbookSnapshot);
             const repositionGig = !batch && originalIds.includes(newStopId);
+            const decision = !batch ? googleInsertionDecision(current, newStopId, { repositionGig }) : null;
+            const special = decision && (decision.kind === "revisit" || decision.kind === "move") &&
+                confirmedAction === decision.kind;
             if (!selectedIds.length || new Set(selectedIds).size !== selectedIds.length ||
                 (batch && !workbookAddition) ||
-                selectedIds.some(id => !canInsertSavedStop(current, id, { repositionGig }) ||
-                    (validIds && !validIds.has(id)))) {
+                selectedIds.some(id => (!special && !canInsertSavedStop(current, id, { repositionGig })) ||
+                    (validIds && !validIds.has(id))) || (decision?.kind === "move" && !movedPlan)) {
                 throw new Error("The new stop is no longer available on this route. No stop was inserted.");
             }
             const movingIds = workbookAddition
@@ -2495,11 +2539,32 @@
             ) {
                 throw new Error("The proposed insertion changed existing stop order. No route was changed.");
             }
-            const google = current.google;
-            const basic = current.basic;
+            let base = current;
+            if (special && decision.kind === "revisit") {
+                const days = plan.days.map(day => {
+                    const completedStandaloneStops = (day.completedStandaloneStops || []).filter(item => item.stopId !== newStopId);
+                    if (completedStandaloneStops.length === (day.completedStandaloneStops || []).length) return day;
+                    const nextDay = { ...day };
+                    if (completedStandaloneStops.length) nextDay.completedStandaloneStops = completedStandaloneStops;
+                    else delete nextDay.completedStandaloneStops;
+                    if (day.dayId !== plan.activeDayId) {
+                        nextDay.revision += 1;
+                        nextDay.updatedAt = nextTimestamp();
+                    }
+                    return nextDay;
+                });
+                base = attachCompatibility({ activePlan: normalizeRoutePlan({ ...plan, days,
+                    standaloneStops: plan.standaloneStops.map(stop => stop.stopId === newStopId
+                        ? { ...stop, assignedDate: current.dayContext?.routeDate || null } : stop),
+                }), pending: current.pending });
+            } else if (special && decision.kind === "move") {
+                base = attachCompatibility({ activePlan: normalizeRoutePlan(movedPlan), pending: current.pending });
+            }
+            const google = base.google;
+            const basic = base.basic;
             const addExactIds = (field) => ({
                 ...(google[field] || {}),
-                ...(basic?.[field]?.[newStopId]
+                ...(basic?.[field]?.[newStopId] && (!special || !google[field]?.[newStopId])
                     ? { [newStopId]: basic[field][newStopId] }
                     : {}),
             });
@@ -2513,11 +2578,13 @@
                 throw new Error("The new Google workday schedule is invalid. No route was changed.");
             }
             let next = replaceActiveDay(
-                current,
+                base,
                 {
                     google: {
                         ...(workbookSnapshot || google),
                         routeIds: orderedIds,
+                        ...(special && decision.kind === "move" && !google.sourceUpdatedAt && basic?.sourceUpdatedAt
+                            ? { sourceUpdatedAt: basic.sourceUpdatedAt } : {}),
                         optimizationStatus: workbookAddition && !movingIds.length ? google.optimizationStatus : "google_optimized",
                         ...(!repositionGig && !workbookAddition ? {
                             orderIdsByStopId: addExactIds("orderIdsByStopId"),
@@ -2533,7 +2600,7 @@
                         schedule: normalizedSchedule,
                     },
                 },
-                { validIds },
+                { validIds, revisitStopId: special && decision.kind === "revisit" ? newStopId : null },
             );
             if (workbookAddition) {
                 const sourceUpdatedAt = current.pending.sourceUpdatedAt;
@@ -2552,8 +2619,13 @@
                 });
                 Object.defineProperty(next, DISCARD_GOOGLE_SCHEDULE, { value: true });
             }
+            return next;
+        }
+
+        function commitGoogleInsertion(storage, insertion, validIds = null, options = {}) {
+            const current = readRouteHistory(storage, validIds);
             // One storage commit. Any validation or plan conflict leaves all route slots intact.
-            return writeRouteHistory(storage, next, validIds, options);
+            return writeRouteHistory(storage, prepareGoogleInsertion(current, insertion, validIds), validIds, options);
         }
 
         function prepareGoogleSchedule(current,schedule,basisKey,routeIds,validIds=null) {
@@ -2686,6 +2758,8 @@
             ROUTE_HISTORY_CHANGED_EVENT,
             ROUTE_HISTORY_VERSION,
             canInsertSavedStop,
+            googleInsertionDecision,
+            prepareGoogleInsertion,
             activeWorkbookSource,
             workbookAdditionForStop,
             googleInsertionWorkbookSnapshot,
