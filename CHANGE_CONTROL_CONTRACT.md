@@ -217,6 +217,46 @@ unrelated future work after the branch is repaired or abandoned.
   more changes to the broken surface.
 - A direct-to-`main` emergency action may only restore a known-good version.
 
+### Canonical production release — three operator steps
+
+The production-only Cloud Run release procedure uses three operator steps.
+The existing checks and zero-traffic staging remain internal parts of the
+procedure; they do not require separate approval interruptions when the
+operator has authorized their combined scope.
+
+1. **Verify and merge.** Complete the required exact-head GitHub regression
+   and independent preservation checks and any required Level 3 pre-merge
+   approval. Merge through the protected PR. A merge or automatic build is not
+   authorization to change production.
+2. **Verify release readiness.** One read-only authorization covers checking
+   the existing automatic build for the exact merged commit, pinning the
+   immutable image, and completing the existing release preflight together.
+   Verify current production and rollback readiness, approved non-image
+   configuration, existing resource/authorization and reservation checks,
+   and production health. Reuse successful evidence when current. The
+   authorization may explicitly include essential authenticated-host/Desktop
+   Commander reads; no separate prompt is needed for those included reads.
+   No staging, traffic change, duplicate build, or activation is authorized
+   by this step.
+3. **Controlled release and production verification.** One explicit operator
+   authorization identifying the verified candidate, current production and
+   immediate rollback covers zero-traffic staging, verification of the
+   staged revision and retained production/rollback, then the existing
+   traffic-only activation and production health verification. Proceed
+   between those internal phases without another approval only if the exact
+   scope and readiness evidence remain valid. Preserve the prior Ready
+   revision at its verified immutable image as immediate rollback. An
+   authorization expressly limited to staging, or excluding activation,
+   remains staging-only; never infer permission to activate.
+
+Stop on a failed required check, drift, ambiguous result, or changed scope.
+Inspect the actual state before any retry or further mutation; follow the
+existing rollback rules and do not bypass protected checks. No new release
+tooling, production automation, permission, or rollback system is required.
+Live field acceptance and any outstanding acceptance/deferred items remain
+separate from production health. Historical tagged-candidate procedures
+retain their own scope; this rule does not authorize their promotion.
+
 ## Maintenance rule
 
 A documented imperfection may remain when the risk of changing it is greater
