@@ -103,12 +103,12 @@ function readWorkspaceProofCookie(header) {
 function proofCookie(value, seconds) {
     return PROOF_COOKIE + "=" + value + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + seconds;
 }
-function validRecord(record, environment) {
+function validRecord(record, environment, hostEnvironment = environment) {
     return exact(record, ["environment", "workspaceId", "subject", "createdAt", "expiresAt"]) &&
         record.environment === environment && workspaceValid(record.workspaceId) && subjectValid(record.subject) &&
         Number.isSafeInteger(record.createdAt) && record.createdAt >= 0 &&
         Number.isSafeInteger(record.expiresAt) && (record.expiresAt === record.createdAt + PROOF_MS ||
-            (environment === "candidate" && record.expiresAt === record.createdAt + CANDIDATE_OWNER_PROOF_MS));
+            (hostEnvironment === "candidate" && environment === "candidate" && record.expiresAt === record.createdAt + CANDIDATE_OWNER_PROOF_MS));
 }
 
 // One server-selected workspace for this rollout. Login cannot select another
@@ -116,9 +116,9 @@ function validRecord(record, environment) {
 // identity proof is reusable only for identity checks during the same
 // ceremony; session issuance consumes it conditionally. The independently
 // bound one-use enrollment/recovery challenges remain mandatory.
-function createWorkspaceIdentityService({ environment, workspaceId, authorization, loginStore, proofStore,
+function createWorkspaceIdentityService({ environment, hostEnvironment = environment, workspaceId, authorization, loginStore, proofStore,
     workspaceStore, clock = Date.now, invitations = null } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) || !workspaceValid(workspaceId) ||
+    if (!Object.hasOwn(ORIGINS, environment) || !Object.hasOwn(ORIGINS, hostEnvironment) || !workspaceValid(workspaceId) ||
         typeof authorization?.exchange !== "function" ||
         ["create", "read", "consume"].some(k => typeof proofStore?.[k] !== "function") ||
         typeof workspaceStore?.readAccessSnapshot !== "function" || typeof clock !== "function" ||
@@ -147,7 +147,7 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         catch (e) { if (!invitations || await invitations.canAccept(identity) !== true) throw e; }
         // Candidate owner setup includes out-of-band approval and offline code saving.
         // Bound the longer proof to the verified owner; other actors and production stay at five minutes.
-        const duration = environment === "candidate" && member?.role === "owner" ? CANDIDATE_OWNER_PROOF_MS : PROOF_MS;
+        const duration = hostEnvironment === "candidate" && environment === "candidate" && member?.role === "owner" ? CANDIDATE_OWNER_PROOF_MS : PROOF_MS;
         const createdAt = now(clock, duration), expiresAt = createdAt + duration;
         const proof = random();
         if (await storage("create", hash(proof), { ...identity, createdAt, expiresAt }) !== true) throw unavailable();
@@ -157,7 +157,7 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         if (!token(proof)) throw denied();
         const key = hash(proof), row = await storage("read", key), time = now(clock, PROOF_MS);
         const record = row?.record;
-        if (!validRecord(record, environment) || record.workspaceId !== workspaceId ||
+        if (!validRecord(record, environment, hostEnvironment) || record.workspaceId !== workspaceId ||
             record.createdAt > time || time >= record.expiresAt || !stamp(row.version)) throw denied();
         const identity = Object.freeze({ environment, workspaceId, subject: record.subject });
         const extended = record.expiresAt - record.createdAt === CANDIDATE_OWNER_PROOF_MS;
@@ -178,9 +178,9 @@ function createWorkspaceIdentityService({ environment, workspaceId, authorizatio
         verifyLogin: proof => check(proof, true), clearProofCookie: () => proofCookie("", 0) });
 }
 
-function createFirestoreWorkspaceProofStore({ environment, request } = {}) {
-    if (!Object.hasOwn(ORIGINS, environment) || (request !== undefined && typeof request !== "function")) throw Error("Workspace proof storage configuration incomplete.");
-    const collection = environment === "candidate" ? "fmr_workspace_candidate_identity_proofs" : "fmr_workspace_identity_proofs";
+function createFirestoreWorkspaceProofStore({ environment, hostEnvironment = environment, request } = {}) {
+    if (!Object.hasOwn(ORIGINS, environment) || !Object.hasOwn(ORIGINS, hostEnvironment) || (request !== undefined && typeof request !== "function")) throw Error("Workspace proof storage configuration incomplete.");
+    const collection = hostEnvironment === "candidate" ? "fmr_workspace_candidate_identity_proofs" : "fmr_workspace_identity_proofs";
     const root = "https://firestore.googleapis.com/v1/projects/free-map-router/databases/fmr-auth/documents/" + collection;
     let send = request;
     if (!send) {
@@ -202,7 +202,7 @@ function createFirestoreWorkspaceProofStore({ environment, request } = {}) {
     return Object.freeze({
         async create(key, record) {
             path(key);
-            if (!validRecord(record, environment)) throw denied();
+            if (!validRecord(record, environment, hostEnvironment)) throw denied();
             return Boolean(await call({ method: "POST", url: root + "?documentId=" + key, data: { fields: {
                 environment: { stringValue: record.environment }, workspaceId: { stringValue: record.workspaceId },
                 subject: { stringValue: record.subject }, createdAt: { timestampValue: new Date(record.createdAt).toISOString() },
@@ -220,7 +220,7 @@ function createFirestoreWorkspaceProofStore({ environment, request } = {}) {
             const record = { environment: fields.environment.stringValue, workspaceId: fields.workspaceId.stringValue,
                 subject: fields.subject.stringValue, createdAt: Date.parse(fields.createdAt.timestampValue),
                 expiresAt: Date.parse(fields.expiresAt.timestampValue) };
-            if (!validRecord(record, environment)) throw unavailable();
+            if (!validRecord(record, environment, hostEnvironment)) throw unavailable();
             return { record, version: doc.updateTime };
         },
         async consume(key, version) {

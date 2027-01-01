@@ -385,14 +385,14 @@ test("Build Route retains its four timing inputs, adds the Home By switch, and l
         assert.equal(matches.length, 1, `${id} must exist exactly once`);
     }
     assert.match(html, /id="routeDayContextStatus"/);
-    assert.match(html, /route-plan\.js\?v=1\.1\.0/);
-    assert.match(html, /route-history\.js\?v=7\.2\.3/);
-    assert.match(html, /workday-context\.js\?v=1\.0\.1/);
-    assert.match(html, /backup\.js\?v=5\.0\.0/);
+    assert.match(html, /route-plan\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /route-history\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /workday-context\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /backup\.js\?v=\d+\.\d+\.\d+/);
 
-    const routePlanIndex = html.indexOf("route-plan.js?v=1.1.0");
-    const routeHistoryIndex = html.indexOf("route-history.js?v=7.2.3");
-    const workdayIndex = html.indexOf("workday-context.js?v=1.0.1");
+    const routePlanIndex = html.indexOf("route-plan.js?v=");
+    const routeHistoryIndex = html.indexOf("route-history.js?v=");
+    const workdayIndex = html.indexOf("workday-context.js?v=");
     const appMatch = html.match(/app\.js\?v=\d+\.\d+\.\d+/);
     assert.ok(routePlanIndex >= 0, "Route Plan script must be loaded");
     assert.ok(routeHistoryIndex >= 0, "Route history script must be loaded");

@@ -18,14 +18,14 @@ function fixture(){
         online:v=>{online=v;listener?.(v);},authorized:v=>{authorized=v;},scope:v=>{currentScope=v;},
         ready:v=>{ready=v;},joined:v=>{joined=v;},projecting:v=>{projecting=v;}};
 }
-test("runtime transport pins existing scope and forwards only four fixed operations",async()=>{
+test("runtime transport pins existing scope and forwards only fixed operations",async()=>{
     const f=fixture(),t=createTransport(f.connection,scope);
-    await t.read();await t.prepareIntent({id:"a"},{revision:0});await t.save({id:"a"},{token:"p"});await t.retireDeletedReferences();
-    assert.deepEqual(f.calls,[["activeRouteRead",undefined],["activeRouteIntent",{operation:{id:"a"},base:{revision:0}}],
+    await t.read();await t.readCombined();await t.prepareIntent({id:"a"},{revision:0});await t.save({id:"a"},{token:"p"});await t.retireDeletedReferences();
+    assert.deepEqual(f.calls,[["activeRouteRead",undefined],["activeRouteCombinedRead",undefined],["activeRouteIntent",{operation:{id:"a"},base:{revision:0}}],
         ["activeRouteSave",{operation:{id:"a"},proof:{token:"p"}}],["activeRouteRetire",{}]]);
     f.online(false);await assert.rejects(t.save({},{}),{code:"ROUTE_RUNTIME_OFFLINE"});
     f.online(true);f.scope({...scope,deviceId:"other"});await assert.rejects(t.read(),{code:"ROUTE_RUNTIME_OFFLINE"});
-    assert.equal(f.calls.length,4);
+    assert.equal(f.calls.length,5);
 });
 test("lifecycle never auto-joins or captures on focus; offline owner commit is retained and reconnect drains once",async()=>{
     const f=fixture();f.joined(false);
@@ -235,6 +235,48 @@ test("existing refresh owner retries exact pending work and never auto-joins or 
     assert.equal(calls.length,3);
 });
 
+
+test("refresh recovers a route-slot write and drains pending work before receiving",async()=>{
+    const {createOwnerEvents}=require("../fmr-active-route-runtime.js");
+    const calls=[];
+    let state={joined:true,pending:true,boundary:"route-slot"},capturing=false;
+    const events=createOwnerEvents({
+        runtime:{
+            captureRoute:async()=>assert.fail("unexpected capture"),
+            localReviewStatus:async()=>state,
+            recoverRouteWrite:async()=>{
+                assert.equal(capturing,true);
+                assert.equal(state.boundary,"route-slot");
+                calls.push("recover");
+                state={joined:true,pending:true};
+            },
+            resumeOutbound:async()=>{
+                assert.equal(capturing,false);
+                assert.equal(state.boundary,undefined);
+                assert.equal(state.pending,true);
+                calls.push("drain");
+                state={joined:true,pending:false};
+                return {pending:false};
+            },
+            receiveNewer:async()=>{
+                if(state.pending)throw Object.assign(Error("pending outbound work"),{code:"ROUTE_DEVICE_PENDING"});
+                calls.push("receive");
+                return {status:"synced",projected:true};
+            }
+        },
+        writerGate:{beginCapture(){
+            assert.equal(capturing,false);
+            capturing=true;
+            return()=>{capturing=false;};
+        }},
+        canRun:()=>true,isConnected:()=>true,isRoutePlanning:()=>true
+    });
+    try{
+        assert.deepEqual(await events.refresh(),{status:"synced",projected:true});
+        assert.deepEqual(calls,["recover","drain","receive"]);
+        assert.equal(capturing,false);
+    }finally{events.dispose();}
+});
 
 test("actual route bridge refreshes the durable route before rendering and rejects a stale target",()=>{
     const vm=require("node:vm"),fs=require("node:fs");

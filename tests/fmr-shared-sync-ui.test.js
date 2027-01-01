@@ -48,6 +48,127 @@ test("first-use review requires an explicit join before mounting or modifying ma
     await ui.mount(blocked.root,blocked);
     assert.equal(blocked.nodes.get("fmrSharedJoinApprove").disabled,true);
 });
+test("initial route membership follows address onboarding and uses only the existing nonconflicting projection",async()=>{
+    for(const mode of ["new device","initialized device","matching route","local route conflict","local work conflict",
+        "local-only boundary","interrupted projection","joined device","offline reconnect","changed projection"]){
+        const f=fixture({initial:mode!=="new device"}),calls=[];
+        const empty={activePlan:null,pending:null};
+        const history={activePlan:{planId:"shared"},pending:null};
+        const current=mode==="matching route"?history:mode==="local route conflict"?
+            {activePlan:{planId:"local"},pending:null}:empty;
+        const projection={target:{history},differences:[{kind:"gig",local:mode==="local work conflict"?{id:"g"}:null,incoming:{id:"g"}}]};
+        let joined=mode==="joined device";
+        f.controller.resume=async()=>{calls.push("addresses");return {paused:false,pending:0};};
+        f.root.FMRStartup={prepareActiveRoute:async(_controller,onState)=>({
+            runtime:{
+                localReviewStatus:async()=>mode==="interrupted projection"?{recovery:true}:
+                    {joined,...(mode==="local-only boundary"?{boundary:"local-only"}:{})},
+                inspectOperator:async()=>{
+                    calls.push("inspect");
+                    assert.equal(calls[0],"addresses");
+                    if(mode==="new device")assert.ok(f.calls.includes("join"));
+                    return {current:{history:current},projection};
+                },
+                apply:async r=>{
+                    calls.push("apply");
+                    assert.equal(r,projection);
+                    if(mode==="changed projection")throw Object.assign(Error("changed"),{code:"LOCAL_WORK_REVIEW_CHANGED"});
+                    joined=true;
+                }
+            },
+            writerGate:{canWrite:()=>true,readBoundary:()=>null},
+            refresh:async()=>{
+                calls.push("refresh");
+                const result=joined?{status:"synced"}:mode==="interrupted projection"?
+                    {status:"paused",code:"LOCAL_WORK_PENDING"}:{status:"review",code:"ROUTE_DEVICE_JOIN"};
+                onState(result);return result;
+            },dispose(){}
+        })};
+        assert.equal(await ui.mount(f.root,f),mode!=="new device");
+        if(mode==="new device")await f.nodes.get("fmrSharedJoinApprove").events.click();
+        if(mode==="offline reconnect"){
+            f.online(false);
+            await f.root.boundController.resume();
+            assert.deepEqual(calls.filter(c=>c!=="addresses"),[]);
+            calls.length=0;f.online(true);
+        }
+        await f.root.boundController.resume();
+        const expected=mode==="local route conflict"||mode==="local work conflict"?
+            ["addresses","refresh","inspect"]:
+            ["local-only boundary","interrupted projection","joined device"].includes(mode)?
+            ["addresses","refresh"]:mode==="changed projection"?
+            ["addresses","refresh","inspect","apply"]:["addresses","refresh","inspect","apply","refresh"];
+        assert.deepEqual(calls,expected,mode);
+        if(joined){
+            // Ordinary later refreshes must not repeat onboarding.
+            calls.length=0;await f.root.boundController.resume();
+            assert.deepEqual(calls,["addresses","refresh"],mode);
+        }
+        if(mode==="changed projection")assert.match(f.nodes.get("fmrSharedSyncHeader").textContent,/route.*paused/i);
+    }
+});
+test("initial route membership resolves a recorded route-slot before the writer fence stops sync",async()=>{
+    for(const mode of ["prepared","committed","matching","timing","local route conflict","local work conflict",
+        "committed clear","local-only","changed","changed projection"]){
+        const f=fixture({initial:true}),calls=[];
+        const empty={activePlan:null,pending:null},shared={activePlan:{planId:"shared"},pending:null};
+        const local={activePlan:{planId:"local"},pending:null};
+        const history=mode==="matching"||mode==="timing"?shared:mode==="local route conflict"?local:empty;
+        const boundary={kind:"route-slot",before:{history:JSON.stringify(mode==="committed clear"?local:history)},
+            ...(mode==="local-only"?{localOnlyBefore:true}:{})};
+        const phase=mode==="prepared"?"prepared":mode==="changed"?"changed":"committed";
+        const projection={target:{history:shared},differences:[
+            {kind:"gig",local:mode==="local work conflict"?{id:"g"}:null,incoming:{id:"g"}}
+        ]};
+        let joined=false,record=boundary;
+        const accepted=["prepared","committed","matching","timing"].includes(mode);
+        f.controller.reconcileConfirmedAddressReceipt=async()=>{
+            assert.equal(record,boundary);calls.push("receipt");
+            return {paused:false,pending:0};
+        };
+        f.controller.resume=async options=>{
+            if(options.settleOnly){
+                assert.equal(mode,"timing");calls.push("settle");return {paused:false,pending:0};
+            }
+            assert.equal(record,null,"normal address sync follows the membership commit");
+            calls.push("addresses");return {paused:false,pending:0};
+        };
+        if(mode==="timing")f.root.FMRRouteHistory={isTimingInvalidationBoundary:b=>b===boundary};
+        f.root.FMRStartup={prepareActiveRoute:async(_controller,onState)=>({
+            runtime:{
+                localReviewStatus:async()=>({joined,...(record?{boundary:record.kind}:{})}),
+                inspectOperator:async()=>{
+                    assert.equal(calls[0],mode==="timing"?"settle":"receipt");
+                    calls.push("inspect");return {current:{history},projection};
+                },
+                apply:async review=>{
+                    assert.equal(review,projection);calls.push("apply");
+                    if(mode==="changed projection")throw Object.assign(Error("changed"),{code:"LOCAL_WORK_REVIEW_CHANGED"});
+                    assert.ok(accepted,mode);
+                    // Existing commitProjection acknowledges and clears the record together.
+                    joined=true;record=null;
+                }
+            },
+            writerGate:{canWrite:()=>record===null,readBoundary:()=>record,
+                boundaryState:b=>{assert.equal(b,record);return phase;}},
+            refresh:async()=>{
+                calls.push("refresh");
+                const event=joined?{status:"synced"}:{status:"review",code:"ROUTE_DEVICE_JOIN"};
+                onState(event);return event;
+            },dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        const result=await f.root.boundController.resume();
+        const prefix=[mode==="timing"?"settle":"receipt","refresh"];
+        const expected=accepted?[...prefix,"inspect","apply","refresh","addresses","refresh"]:
+            ["local-only","changed"].includes(mode)?prefix:mode==="changed projection"?
+                [...prefix,"inspect","apply"]:[...prefix,"inspect"];
+        assert.deepEqual(calls,expected,mode);
+        assert.equal(joined,accepted,mode);
+        assert.equal(record,accepted?null:boundary,mode);
+        assert.equal(result.paused,!accepted,mode);
+    }
+});
 test("new synchronization modules are served and included in the actual offline workspace shell",async()=>{
     const key="a".repeat(120);
     async function get(url){
@@ -58,13 +179,16 @@ test("new synchronization modules are served and included in the actual offline 
     const html=await get("/app");
     assert.match(html,/id="fmrSharedSyncHeader"/);assert.match(html,/id="fmrSharedJoinApprove"/);
     const worker=await get("/fmr-workspace-offline-worker.js");
+    const digestRef=file=>file+"?v="+require("node:crypto").createHash("sha256")
+        .update(require("node:fs").readFileSync(require("node:path").join(__dirname,"..",file))).digest("hex");
     for(const file of ["fmr-shared-sync-queue.js","fmr-shared-address-sync.js","fmr-shared-sync-ui.js"]){
-        const ref=file+(file==="fmr-shared-sync-ui.js"?"?v=1.0.11-rs3":file==="fmr-shared-sync-queue.js"?"?v=1.0.12":"?v=1.0.18");
+        const ref=digestRef(file);
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));
         assert.ok(worker.includes("/"+ref));
         assert.ok((await get("/"+ref)).length>100);
     }
-    for(const ref of ["app.js?v=3.36.31-rs2","route-history.js?v=7.2.3-rs3","google-route-browser.js?v=1.13.3-rs2","manual-gigs.js?v=2.1.16-rs5","manual-work-library.js?v=2.0.1-rs3"]){
+    for(const file of ["app.js","route-history.js","google-route-browser.js","manual-gigs.js","manual-work-library.js"]){
+        const ref=digestRef(file);
         assert.ok(html.includes('data-fmr-src="'+ref+'"'));assert.ok(worker.includes("/"+ref));
     }
     const modules=[
@@ -86,7 +210,7 @@ test("new synchronization modules are served and included in the actual offline 
 
     let previous=-1;
     for(const file of modules){
-        const ref=file+(file==="fmr-unified-work-runtime.js"?"?v=1.0.4":file==="fmr-local-work-writer-gate.js"?"?v=1.0.5":file==="fmr-active-route-runtime.js"?"?v=1.0.2":file==="fmr-independent-gig-sync.js"?"?v=1.0.1":"?v=1.0.0");
+        const ref=digestRef(file);
         const tag='data-fmr-src="'+ref+
             '" data-fmr-active-route="true"';
         const position=html.indexOf(tag);
@@ -104,7 +228,7 @@ test("new synchronization modules are served and included in the actual offline 
     }
 
     assert.ok(previous<html.indexOf(
-        '<script src="fmr-startup.js?v=1.3.4">'
+        '<script src="'+digestRef("fmr-startup.js")+'">'
     ));
 
     const forbidden={writeHead(){assert.fail("private tool served");},end(){}};
@@ -143,6 +267,49 @@ test("protected Home pin review identifies the exact head and requires confirmat
     f.root.confirm=msg=>{assert.match(msg,/Other pending address saves are kept and retried/);return true;};
     await button.events.click();assert.deepEqual(accepted,["home"]);
 });
+test("pending identity review shows exact addresses and aliases in readable form",async()=>{
+    const f=fixture({initial:true}),accepted=[];
+    const local={address:"100 Example Ave",addressAliases:["100 EXAMPLE AVE","100 Example Avenue"]};
+    const shared={address:"100 Example Ave",addressAliases:[]};
+    f.controller.resume=async()=>({pending:1,paused:true,code:"IDENTITY_CONFLICT"});
+    f.controller.reviewPending=async()=>({resolvable:true,entries:[{operationId:"identity-op",changes:[
+        {kind:"edit",address:shared.address,fields:[{field:"identity",local,shared}]}]}]});
+    f.controller.acceptSharedReview=async id=>accepted.push(id);
+    await ui.mount(f.root,f);
+    await f.root.boundController.resume();
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    const details=f.nodes.get("fmrSharedSyncDetails");
+    const lines=details.children.map(e=>e.textContent);
+    assert.ok(lines.includes("Address identity needs review (IDENTITY_CONFLICT)"));
+    assert.ok(lines.includes("Saved address: matches (100 Example Ave)"));
+    assert.ok(lines.includes("This device — alternate spellings: 100 EXAMPLE AVE; 100 Example Avenue"));
+    assert.ok(lines.includes("Shared — alternate spellings: None"));
+    const diagnostic=details.children.find(e=>e.children.some(c=>c.textContent==="Technical identity details"));
+    assert.ok(diagnostic);
+    assert.ok(diagnostic.children.some(c=>c.textContent.includes(JSON.stringify(local))&&c.textContent.includes(JSON.stringify(shared))));
+    const button=details.children.find(e=>e.textContent==="Use shared values");
+    assert.ok(button);
+    f.root.confirm=()=>false;await button.events.click();assert.deepEqual(accepted,[]);
+    f.root.confirm=()=>true;await button.events.click();assert.deepEqual(accepted,["identity-op"]);
+});
+test("pending identity review distinguishes changed addresses and preserves unknown evidence",async()=>{
+    const f=fixture({initial:true});
+    f.controller.reviewPending=async()=>({resolvable:false,entries:[{operationId:"other-op",changes:[
+        {kind:"edit",address:"200 Example St",fields:[
+            {field:"identity",local:{address:"100 Example Ave",addressAliases:[]},shared:{address:"200 Example St",addressAliases:["200 Example Street"]}},
+            {field:"identity",local:{unrecognized:"value"},shared:null},
+            {field:"notes",local:"local note",shared:"shared note"}]},
+        {kind:"create",address:"300 Example St"}]}]});
+    await ui.mount(f.root,f);
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    const lines=f.nodes.get("fmrSharedSyncDetails").children.map(e=>e.textContent);
+    assert.ok(lines.includes("This device — saved address: 100 Example Ave"));
+    assert.ok(lines.includes("Shared — saved address: 200 Example St"));
+    assert.ok(lines.includes('identity: This device: {"unrecognized":"value"} | Shared: Not set'));
+    assert.ok(lines.includes("notes: This device: local note | Shared: shared note"));
+    assert.ok(lines.includes("300 Example St"));
+    assert.ok(!lines.includes("Use shared values"));
+});
 test("workbook preflight returns actual synchronization status and post-import retry waits for a fresh pass",async()=>{
     const f=fixture({initial:true});
     let release,passes=0;
@@ -162,6 +329,59 @@ test("workbook preflight returns actual synchronization status and post-import r
     assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
 });
 
+test("shared header never claims success while route synchronization is unconfirmed",async()=>{
+    const f=fixture({initial:true});
+    let routeOutcome={status:"paused",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"},routeEvent,addressEvent,refreshes=0;
+    f.root.FMRSharedAddressSync.createController=({onState})=>{addressEvent=onState;return f.controller;};
+    f.root.FMRStartup={prepareActiveRoute:async(_controller,onState)=>{
+        routeEvent=onState;
+        return {runtime:{},writerGate:{canWrite:()=>true,readBoundary:()=>null},
+            refresh:async()=>{refreshes++;routeEvent(routeOutcome);return routeOutcome;},dispose(){}};
+    }};
+    await ui.mount(f.root,f);
+    const header=f.nodes.get("fmrSharedSyncHeader"),status=f.nodes.get("fmrSharedSyncStatus");
+    addressEvent({pending:0,paused:false});
+    assert.match(header.textContent,/checking route/i);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.paused,false); // address outcome stays independent of presentation
+    assert.equal(refreshes,1);
+    assert.match(header.textContent,/addresses synced.*route.*paused/i);
+    assert.equal(header.textContent,status.textContent);
+    addressEvent({pending:0,paused:false});
+    assert.doesNotMatch(header.textContent,/Shared data synced/);
+    routeEvent({status:"queued",pending:true});
+    assert.match(header.textContent,/route.*queued/i);
+    routeEvent({status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"});
+    assert.match(header.textContent,/route.*review/i);
+    routeOutcome={status:"synced"};
+    await f.root.boundController.resume();
+    assert.equal(header.textContent,"Shared data synced");
+    assert.equal(refreshes,2);
+    routeEvent({status:"offline",pending:true});
+    assert.match(header.textContent,/saved on this device/i);
+    routeEvent({status:"unchanged"});
+    assert.equal(header.textContent,"Shared data synced");
+});
+test("address conflict status directs the operator to the existing pending review",async()=>{
+    const f=fixture({initial:true});
+    let result={pending:1,paused:true,code:"IDENTITY_CONFLICT"},reviews=0;
+    f.controller.resume=async()=>result;
+    f.controller.reviewPending=async()=>{reviews++;return {entries:[],resolvable:false};};
+    await ui.mount(f.root,f);
+    const header=f.nodes.get("fmrSharedSyncHeader"),status=f.nodes.get("fmrSharedSyncStatus");
+    assert.equal(await f.root.boundController.resume(),result);
+    assert.equal(header.textContent,"Address conflict — Settings > Review pending changes. Saved work kept.");
+    assert.equal(status.textContent,header.textContent);
+    assert.equal(reviews,0);
+    await f.nodes.get("fmrSharedSyncReview").events.click();
+    assert.equal(reviews,1);
+    result={pending:1,paused:true,code:"FIELD_CONFLICT"};
+    assert.equal(await f.root.boundController.resume(),result);
+    assert.equal(header.textContent,"Shared data conflict — Settings > Review pending changes. Saved work kept.");
+    result={pending:0,paused:false};
+    await f.root.boundController.resume();
+    assert.equal(header.textContent,"Shared data synced");
+});
 test("periodic sync skips busy, offline, hidden and unresolved reviews; resumes safe transient pauses",async()=>{
     const f=fixture({initial:true});
     let passes=0,result={pending:0,paused:false};
@@ -260,10 +480,13 @@ test("opt-in route recovery requires exact review and explicit confirmation",asy
     });
     const section=container.children[0];
     const find=(parent,label)=>parent.children.find(e=>e.textContent===label);
-    const review=find(section,"Review shared route");
-    const details=section.children.at(-1);
+    const tools=section.children.at(-1), buttons=tools.children[1];
+    const review=find(buttons,"Review shared route");
+    const details=tools.children.at(-1);
     assert.deepEqual(calls,[]);
     await review.events.click();
+    assert.ok(find(details,"Current route: no active plan; no pending workbook preview."));
+    assert.ok(find(details,"Shared route: no active plan; no pending workbook preview."));
     const approve=find(details,"Apply reviewed shared work");
     await approve.events.click();
     assert.deepEqual(calls,["inspect"]);
@@ -272,18 +495,42 @@ test("opt-in route recovery requires exact review and explicit confirmation",asy
     assert.deepEqual(calls,["inspect","apply"]);
     await approve.events.click();
     assert.deepEqual(calls,["inspect","apply"]);
-    await find(section,"Review conflict").events.click();
+    await find(buttons,"Review conflict").events.click();
     await find(details,"Apply reviewed shared work").events.click();
-    await find(section,"Review newer recovery target").events.click();
+    await find(buttons,"Review newer recovery target").events.click();
     await find(details,"Apply reviewed shared work").events.click();
-    await find(section,"Resume interrupted recovery").events.click();
-    await find(section,"Retry pending save").events.click();
+    await find(buttons,"Resume interrupted recovery").events.click();
+    await find(buttons,"Retry pending save").events.click();
     assert.deepEqual(calls,["inspect","apply","conflict","superseded","recover","retry"]);
     controls.dispose();
     await review.events.click();
     assert.equal(calls.length,6);
 });
 
+test("route recovery shows current and shared active Day and pending preview before exact records",async()=>{
+    const f=fixture({initial:true}),container=f.root.document.createElement("div");
+    const local={activePlan:{activeDayId:"day2",days:[
+        {dayId:"day1",dayContext:{routeDate:"2026-12-21"},google:{routeIds:["a"]},basic:{routeIds:["a"]}},
+        {dayId:"day2",dayContext:{routeDate:"2026-12-22"},google:{routeIds:["b","c"]},basic:null}
+    ]},pending:{routeIds:["d","e","f"]}};
+    const shared={activePlan:{activeDayId:"day3",days:[
+        {dayId:"day3",dayContext:{routeDate:"2026-12-23"},google:{routeIds:["d"]},basic:{routeIds:["d","e"]}}
+    ]},pending:null};
+    const reviewed={current:{history:local},projection:{target:{history:shared,base:{revision:7}},differences:[]}};
+    const runtime={inspectOperator:async()=>reviewed,apply:async()=>assert.fail("review must not apply")};
+    ui.mountRouteRecovery(f.root,container,runtime);
+    const tools=container.children[0].children.at(-1),buttons=tools.children[1],details=tools.children.at(-1);
+    await buttons.children.find(e=>e.textContent==="Review shared route").events.click();
+    const lines=details.children.map(e=>e.textContent);
+    assert.ok(lines.includes("Current route: 2 planned days; active Day 2 (2026-12-22); Google: 2 stops; Basic: not set; pending workbook preview: 3 stops."));
+    assert.ok(lines.includes("Shared route: 1 planned day; active Day 1 (2026-12-23); Google: 1 stop; Basic: 2 stops; no pending workbook preview."));
+    const current=details.children.find(e=>e.children[0]?.textContent==="Current route");
+    const remote=details.children.find(e=>e.children[0]?.textContent==="Shared route");
+    assert.deepEqual(JSON.parse(current.children[1].textContent).activePlan,local.activePlan);
+    assert.deepEqual(JSON.parse(remote.children[1].textContent).activePlan,shared.activePlan);
+    assert.deepEqual(JSON.parse(current.children[1].textContent).pending,local.pending);
+    assert.ok(details.children.some(e=>e.textContent==="Apply reviewed shared work"));
+});
 test("manual recovery reports local outcome and protects review controls while busy",async()=>{
     const f=fixture({initial:true}),container=f.root.document.createElement("div");
     let state={joined:true,boundary:"compound-gig"},finish,started=0;
@@ -298,10 +545,11 @@ test("manual recovery reports local outcome and protects review controls while b
     const section=container.children[0],find=(parent,label)=>parent.children.find(e=>e.textContent===label);
     await new Promise(resolve=>setImmediate(resolve));
     assert.match(section.children[2].textContent,/interrupted local/i);
-    await find(section,"Review shared route").events.click();
-    const detailButton=find(section.children.at(-1),"Apply reviewed shared work");
+    const tools=section.children.at(-1), buttons=tools.children[1];
+    await find(buttons,"Review shared route").events.click();
+    const detailButton=find(tools.children.at(-1),"Apply reviewed shared work");
     assert.equal(detailButton.disabled,false);
-    const recover=find(section,"Resume interrupted recovery"),first=recover.events.click();
+    const recover=find(buttons,"Resume interrupted recovery"),first=recover.events.click();
     assert.equal(recover.disabled,true);assert.equal(detailButton.disabled,true);
     await recover.events.click();assert.equal(started,1);
     controls.stateMessage({status:"paused",code:"SYNC_STORAGE_QUOTA"});
@@ -340,4 +588,153 @@ test("rate-limited lifecycle stops the remaining read fanout and retries one ful
     assert.deepEqual(passes,[false,false]);
     assert.deepEqual(requests,["corrections","corrections","library"]);
     assert.match(f.nodes.get("fmrSharedSyncStatus").textContent,/synced/i);
+});
+
+test("foreground sync reconciles a confirmed address receipt before recovering an interrupted route-slot write",async()=>{
+    const f=fixture({initial:true}),order=[];
+    let gateClosed=true,receiptPending=true;
+    f.controller.reconcileConfirmedAddressReceipt=async()=>{
+        order.push("receipt");assert.equal(gateClosed,true);
+        receiptPending=false;return {pending:0,paused:false,applied:true};
+    };
+    f.controller.resume=async()=>{assert.equal(gateClosed,false);order.push("normal");return {pending:0,paused:false};};
+    f.root.FMRStartup={prepareActiveRoute:async()=>({
+        runtime:{},writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>gateClosed?{kind:"route-slot"}:null},
+        refresh:async()=>{assert.equal(receiptPending,false);order.push("route");gateClosed=false;return {status:"synced"};},
+        dispose(){}
+    })};
+    await ui.mount(f.root,f);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.paused,false);
+    assert.deepEqual(order,["receipt","route","normal","route"]);
+    assert.equal(f.nodes.get("fmrSharedSyncHeader").textContent,"Shared data synced");
+});
+
+test("failed receipt reconciliation never crosses the route writer fence or starts full synchronization",async()=>{
+    const f=fixture({initial:true}),order=[];
+    f.controller.reconcileConfirmedAddressReceipt=async()=>({pending:1,paused:true,applied:false,code:"SHARED_RECORD_CHANGED"});
+    f.controller.resume=async()=>assert.fail("full sync must remain fenced");
+    f.root.FMRStartup={prepareActiveRoute:async()=>({
+        runtime:{},writerGate:{canWrite:()=>false,readBoundary:()=>({kind:"route-slot"})},
+        refresh:async()=>{order.push("route");},dispose(){}
+    })};
+    await ui.mount(f.root,f);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.code,"SHARED_RECORD_CHANGED");assert.equal(result.pending,1);
+    assert.deepEqual(order,[]);
+});
+
+test("foreground sync reconciles a confirmed address receipt for any local writer boundary",async()=>{
+    const f=fixture({initial:true}),order=[];
+    let gateClosed=true;
+    f.controller.reconcileConfirmedAddressReceipt=async()=>{
+        order.push("receipt");gateClosed=false;return {pending:0,paused:false,applied:true};
+    };
+    f.controller.resume=async()=>{order.push("normal");return {pending:0,paused:false};};
+    f.root.FMRStartup={prepareActiveRoute:async()=>({
+        runtime:{},writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>gateClosed?{kind:"compound-plan"}:null},
+        refresh:async()=>{order.push("route");},dispose(){}
+    })};
+    await ui.mount(f.root,f);
+    const result=await f.root.boundController.resume();
+    assert.equal(result.paused,false);
+    assert.deepEqual(order,["receipt","route","normal","route"]);
+});
+
+
+test("PR354 timing boundary settles recorded address work before route capture",async()=>{
+    for(const online of [true,false]){
+        const f=fixture({initial:true}),order=[];
+        let gateClosed=true;
+        const boundary={kind:"route-slot",before:{history:"fixture"},afterHistory:"fixture-after"};
+        f.root.FMRRouteHistory={isTimingInvalidationBoundary:b=>b===boundary};
+        f.controller.resume=async options=>{
+            if(gateClosed){assert.equal(options.settleOnly,true);order.push("settle");}
+            else {assert.notEqual(options.settleOnly,true);order.push("normal");}
+            return {pending:online?0:1,paused:false};
+        };
+        const finish=async()=>{
+            assert.equal(order[0],"settle");
+            order.push("route");gateClosed=false;
+            return {status:online?"synced":"offline"};
+        };
+        f.root.FMRStartup={prepareActiveRoute:async()=>({
+            runtime:{},writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>gateClosed?boundary:null},
+            refresh:finish,events:{notify:async e=>{assert.deepEqual(e,{kind:"route",action:"route-slot"});return finish();}},
+            dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        f.online(online);
+        const result=await f.root.boundController.resume();
+        assert.equal(result.paused,false);
+        assert.deepEqual(order,online?["settle","route","normal","route"]:["settle","route"]);
+        assert.equal(gateClosed,false);
+    }
+});
+
+
+test("incoming generation recovery pulls verified addresses before retrying the recorded route",async()=>{
+    for(const periodic of [false,true]){
+        const f=fixture({initial:true}),order=[];
+        let gateClosed=true,prerequisites=false;
+        f.controller.resume=async options=>{
+            if(gateClosed){
+                assert.deepEqual(options,{incomingOnly:true,recoveryPrerequisitesOnly:true});
+                order.push("address prerequisites");prerequisites=true;
+                return {pending:0,paused:false,projected:true};
+            }
+            assert.equal(options.recoveryPrerequisitesOnly,undefined);
+            assert.equal(options.incomingOnly,periodic);
+            order.push("normal");return {pending:0,paused:false};
+        };
+        f.controller.reconcileConfirmedAddressReceipt=async()=>assert.fail("No outgoing receipt exists");
+        f.root.FMRStartup={prepareActiveRoute:async()=>({
+            runtime:{localReviewStatus:async()=>({recovery:gateClosed})},
+            writerGate:{canWrite:()=>!gateClosed,readBoundary:()=>null},
+            refresh:async()=>{
+                order.push("route");
+                if(!prerequisites)return {status:"paused",code:"ROUTE_DEVICE_GENERATION"};
+                gateClosed=false;return {status:"synced"};
+            },dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        const result=periodic?await f.root.periodic():await f.root.boundController.resume();
+        assert.equal(result.paused,false);
+        assert.deepEqual(order,["route","address prerequisites","route","normal","route"]);
+        assert.equal(gateClosed,false);
+    }
+});
+
+test("incoming recovery stays fenced for unrelated failures, a local boundary or a pending address queue",async()=>{
+    for(const mode of ["unrelated","boundary","pending","unresolved"]){
+        const f=fixture({initial:true}),order=[];
+        const boundary=mode==="boundary"?{kind:"route-slot"}:null;
+        f.controller.reconcileConfirmedAddressReceipt=async()=>{
+            assert.equal(mode,"boundary");order.push("receipt");return {pending:0,paused:false};
+        };
+        f.controller.resume=async options=>{
+            assert.ok(["pending","unresolved"].includes(mode));
+            assert.deepEqual(options,{incomingOnly:true,recoveryPrerequisitesOnly:true});
+            order.push("address prerequisites");
+            return {pending:mode==="pending"?1:0,paused:false};
+        };
+        f.root.FMRStartup={prepareActiveRoute:async()=>({
+            runtime:{localReviewStatus:async()=>({recovery:true})},
+            writerGate:{canWrite:()=>false,readBoundary:()=>boundary},
+            refresh:async()=>{
+                order.push("route");
+                return {status:"paused",code:mode==="unrelated"?"LOCAL_WORK_TARGET_CHANGED":"ROUTE_DEVICE_GENERATION"};
+            },dispose(){}
+        })};
+        await ui.mount(f.root,f);
+        const result=await f.root.boundController.resume();
+        if(mode==="pending"){
+            assert.equal(result.pending,1);
+            assert.deepEqual(order,["route","address prerequisites"]);
+        }else{
+            assert.equal(result.code,"LOCAL_WORK_PENDING");
+            assert.deepEqual(order,mode==="boundary"?["receipt","route"]:
+                mode==="unresolved"?["route","address prerequisites","route"]:["route"]);
+        }
+    }
 });

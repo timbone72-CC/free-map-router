@@ -126,3 +126,10 @@ test("workday controls save a 1 PM departure and later Home By without a route-t
     assert.equal(saved.homeByTime, "23:30");
     assert.match(status.textContent, /Route timing saved/);
 });
+
+
+test("last-minute fresh workday default validates for the workbook planning date", () => {
+    const context=defaultDayContext(new Date("2026-12-19T05:59:00Z"),"America/Chicago");
+    assert.equal(routeHistory.validateDayContext(context).ok,true);
+    assert.equal(routeHistory.validateDayContext({...context,routeDate:"2026-12-19"}).ok,true);
+});

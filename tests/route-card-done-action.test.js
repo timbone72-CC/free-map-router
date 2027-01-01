@@ -83,17 +83,23 @@ test("only current first stop card receives the original completion button", () 
     const firstActions = cardActions(first);
     const secondActions = cardActions(second);
     assert.equal(firstActions.children[0], done, "Done comes before Up / Down / Edit / Remove");
-    assert.equal(firstActions.children.length, 6);
-    assert.equal(secondActions.children.length, 5, "later stop cannot prematurely complete");
-    assert.equal(firstActions.children[1].textContent, "Heading Here");
-    assert.equal(secondActions.children[0].textContent, "Heading Here");
+    assert.equal(firstActions.children.length, 2);
+    assert.equal(secondActions.children.length, 1, "later stop cannot prematurely complete");
+    assert.equal(firstActions.children[1].textContent, "Set My Location");
+    assert.equal(secondActions.children[0].textContent, "Set My Location");
+    for (const card of [first, second]) {
+        const manage = card.children.find(n => n.className === "plannerManageStop frnDisclosure");
+        assert.ok(manage);
+        assert.equal(manage.children[0].textContent, "Manage Stop");
+        assert.deepEqual(manage.children[1].children.map(n => n.textContent), ["Up", "Down", "Edit", "Remove"]);
+    }
     assert.equal(done.listeners.click, onDone, "existing click handler stays attached");
 });
 
 test("Heading Here on any route card only proposes that exact stop without using Done", () => {
     const { sandbox, done } = setup();
     const other = sandbox.makeCard({ stopId: "second", address: "222 Oak St" }, 1, "UTC");
-    const headingHere = cardActions(other).children.find((node) => node.textContent === "Heading Here");
+    const headingHere = cardActions(other).children.find((node) => node.textContent === "Set My Location");
     assert.ok(headingHere);
     let stopped = false;
     headingHere.listeners.click({ stopPropagation() { stopped = true; } });

@@ -232,11 +232,110 @@
                 );
             }
 
+            if (Object.hasOwn(parsed, "routeAddition")) validateRouteAddition(parsed, updatedAt);
+
             return {
                 ...parsed,
                 updatedAt: updatedAt ? updatedAt.toISOString() : null,
                 addresses: normalizeInboxAddresses(parsed.addresses),
             };
+        }
+
+        // The exporter retains the full inbox for the unchanged workbook
+        // route-order return. Each explicit addition has its own export
+        // boundary; only unaccepted added rows are eligible for insertion.
+        function validateRouteAddition(parsed, updatedAt) {
+            const addition = parsed.routeAddition;
+            const validTime = value => typeof value === "string" &&
+                Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+            const validId = value => typeof value === "string" && value.length > 0 && value === value.trim();
+            const invalid = () => { throw new Error("The workbook inbox contains invalid added-job information."); };
+            if (!addition || !validTime(addition.baseUpdatedAt) || !updatedAt ||
+                !Array.isArray(addition.batches) || !addition.batches.length) invalid();
+            let time = addition.baseUpdatedAt;
+            const marked = new Set();
+            const resends = new Set();
+            const sourceIds = new Set(parsed.addresses.flatMap(row => row?.orderIds || []));
+            for (const batch of addition.batches) {
+                if (!batch || !validTime(batch.sourceUpdatedAt) || batch.sourceUpdatedAt <= time ||
+                    !Array.isArray(batch.orderIds) || !batch.orderIds.length ||
+                    new Set(batch.orderIds).size !== batch.orderIds.length) invalid();
+                const repeated = new Set();
+                if (Object.hasOwn(batch, "resendAddresses")) {
+                    if (!Array.isArray(batch.resendAddresses) || !batch.resendAddresses.length) invalid();
+                    for (const row of batch.resendAddresses) {
+                        const ids = row?.orderIds;
+                        if (!Array.isArray(ids) || ids.length !== 1 || !validId(ids[0]) ||
+                            !batch.orderIds.includes(ids[0]) || !sourceIds.has(ids[0]) ||
+                            repeated.has(ids[0]) || !normalizeStop(row)) invalid();
+                        repeated.add(ids[0]);
+                        resends.add(ids[0]);
+                    }
+                }
+                for (const id of batch.orderIds) {
+                    if (!validId(id) || !sourceIds.has(id)) invalid();
+                    if (repeated.has(id)) continue;
+                    if (marked.has(id) || resends.has(id)) invalid();
+                    marked.add(id);
+                }
+                time = batch.sourceUpdatedAt;
+            }
+            if (time !== updatedAt.toISOString()) invalid();
+            const seen = new Set(), tracked = new Set([...marked, ...resends]);
+            for (const row of parsed.addresses) {
+                const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
+                if (!ids.some(id => tracked.has(id))) continue;
+                if (!normalizeStop(row) || (ids.some(id => marked.has(id)) &&
+                    !ids.every(id => marked.has(id)))) invalid();
+                for (const id of ids) {
+                    if (!tracked.has(id)) continue;
+                    if (seen.has(id)) invalid();
+                    seen.add(id);
+                }
+            }
+            if (seen.size !== tracked.size) invalid();
+        }
+
+        function selectWorkbookAddition(rawText, inbox, activeSource, pendingIds = [], knownIds = []) {
+            const addition = inbox.routeAddition;
+            const times = [addition.baseUpdatedAt, ...addition.batches.map(batch => batch.sourceUpdatedAt)];
+            const index = times.indexOf(activeSource);
+            if (index < 0) throw new Error("These added jobs belong to a different workbook route. Existing route kept.");
+            const known = new Set(knownIds);
+            const allAdded = new Set(addition.batches.flatMap(batch => batch.orderIds));
+            const wanted = new Set([...pendingIds.filter(id => allAdded.has(id)),
+                ...addition.batches.slice(index).flatMap(batch => batch.orderIds)].filter(id => !known.has(id)));
+            const rawRows = JSON.parse(rawText).addresses;
+            const sourceIds = new Set(rawRows.flatMap(row => Array.isArray(row?.orderIds) ? row.orderIds : []));
+            if ([...known].some(id => !sourceIds.has(id))) {
+                throw new Error("The workbook addition is missing current route work. Existing route kept.");
+            }
+            // A resend supplies exact single-job data, even when the historical
+            // row grouped several assignments at one address. Never count both.
+            const resendRows = new Map();
+            for (const batch of addition.batches) {
+                for (const row of batch.resendAddresses || []) {
+                    resendRows.set(row.orderIds[0], row);
+                }
+            }
+            const rows = [];
+            for (const row of rawRows) {
+                const ids = Array.isArray(row?.orderIds) ? row.orderIds : [];
+                const selected = ids.filter(id => wanted.has(id));
+                if (!selected.length) continue;
+                if (selected.length === ids.length && selected.some(id => !resendRows.has(id))) {
+                    rows.push(row);
+                    for (const id of selected) wanted.delete(id);
+                } else if (selected.some(id => !resendRows.has(id))) {
+                    throw new Error("The added jobs overlap with previously assigned work. Existing route kept.");
+                }
+            }
+            for (const id of wanted) {
+                const row = resendRows.get(id);
+                if (!row) throw new Error("The added jobs overlap with previously assigned work. Existing route kept.");
+                rows.push(row);
+            }
+            return { ...inbox, addresses: normalizeInboxAddresses(rows) };
         }
 
         function isAddressInboxExportedToday(inbox, now = new Date()) {
@@ -410,6 +509,7 @@
             isAddressInboxExportedToday,
             normalizeInboxAddresses,
             parseAddressInbox,
+            selectWorkbookAddition,
         });
     },
 );

@@ -106,7 +106,7 @@ test("verified interior duration is used only through the governed resolver", ()
     assert.equal(projection.serviceMinutes, 25);
 });
 
-test("manual gig without an exact duration keeps the stop and route timing incomplete", () => {
+test("manual gig without a planning record contributes the five-minute default at a shared stop", () => {
     const projection = buildRoutePlanningProjection({
         routeIds: ["stop_1", "stop_2"],
         orderIdsByStopId: { stop_1: ["ORDER-1"] },
@@ -114,14 +114,14 @@ test("manual gig without an exact duration keeps the stop and route timing incom
     }, []);
 
     assert.equal(projection.stops[0].workItemCount, 2);
-    assert.equal(projection.stops[0].knownServiceMinutes, 5);
-    assert.equal(projection.stops[0].serviceMinutes, null);
-    assert.equal(projection.stops[0].complete, false);
+    assert.equal(projection.stops[0].knownServiceMinutes, 10);
+    assert.equal(projection.stops[0].serviceMinutes, 10);
+    assert.equal(projection.stops[0].complete, true);
     assert.equal(projection.stops[1].workItemCount, 0);
     assert.equal(projection.stops[1].serviceMinutes, 0);
-    assert.equal(projection.knownServiceMinutes, 5);
-    assert.equal(projection.serviceMinutes, null);
-    assert.equal(projection.complete, false);
+    assert.equal(projection.knownServiceMinutes, 10);
+    assert.equal(projection.serviceMinutes, 10);
+    assert.equal(projection.complete, true);
 });
 
 test("planning records not present in the route snapshot are ignored", () => {

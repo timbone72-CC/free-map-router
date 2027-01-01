@@ -387,7 +387,7 @@ test("conditional or ambiguous bootstrap commit fails closed without returning r
 
 const { createOwnerRecoveryProof, COOLDOWN_MS } = require("../fmr-owner-recovery.js");
 
-async function recoveryFixture() {
+async function recoveryFixture(hostEnvironment = "candidate") {
     const original = bootstrapFixture();
     const initial = await original.complete(await original.ceremony());
     const state = structuredClone(original.state), docs = new Map(), commits = [];
@@ -408,7 +408,9 @@ async function recoveryFixture() {
     const employee = { deviceId: "00000000-0000-4000-8000-000000000004", secret: nonce() };
     state.devices.push({ deviceId: employee.deviceId, subject: "employee", label: "Employee", status: "approved",
         credentialHash: hash(employee.secret).toString("hex"), createdAt: time, changedAt: time });
-    const challengeRows = new Map(), device = authenticator(), passkeys = fixture().passkeys;
+    const challengeRows = new Map(), device = authenticator();
+    const ceremonyHost = { website: ORIGINS[hostEnvironment], domain: new URL(ORIGINS[hostEnvironment]).hostname };
+    const passkeys = createWorkspacePasskeys({ environment: "candidate", hostEnvironment, factors: fixture().factors });
     let ambiguousFinal = false, rejectFinal = false;
     const request = async options => {
         if (options.method === "GET") {
@@ -417,6 +419,15 @@ async function recoveryFixture() {
                 fields: { state: { stringValue: JSON.stringify(state) } } };
             if (docs.has(name)) return structuredClone(docs.get(name));
             throw { response: { data: { error: { status: "NOT_FOUND" } } } };
+        }
+        if (options.method === "PATCH") {
+            const url = new URL(options.url), name = url.pathname.slice("/v1/".length);
+            const prior = docs.get(name);
+            if (!prior || prior.updateTime !== url.searchParams.get("currentDocument.updateTime"))
+                throw { response: { data: { error: { status: "FAILED_PRECONDITION" } } } };
+            const next = { name, fields: structuredClone(options.data.fields), updateTime: new Date(start + ++serial * 1000).toISOString() };
+            docs.set(name, next);
+            return structuredClone(next);
         }
         assert.equal(options.url, "https://firestore.googleapis.com/v1/" + root.slice(0, -1) + ":commit");
         const writes = options.data.writes;
@@ -461,13 +472,15 @@ async function recoveryFixture() {
         const context = { identity, deviceId: replacement.deviceId, version: workspaceVersion };
         const issued = await recovery.begin(context, "verified-owner");
         const registrationChallenge = issued.registrationOptions.challenge;
+        assert.equal(issued.rpID, ceremonyHost.domain);
+        assert.equal(issued.registrationOptions.rp.id, ceremonyHost.domain);
         return { loginProof: "verified-owner", registrationChallenge, possessionChallenge: issued.possessionChallenge,
-            registration: device.register(registrationChallenge), assertion: device.assertKey(issued.possessionChallenge) };
+            registration: device.register(registrationChallenge, ceremonyHost), assertion: device.assertKey(issued.possessionChallenge, 1, ceremonyHost) };
     }
     const complete = (code, proof, store = makeStore()) => store.recoverOwnerDevice(identity, replacement, workspaceVersion, code, proof);
-    return { state, docs, commits, device, replacement, employee, original, initial, recoveryName, factorName, ceremony,
+    return { state, docs, commits, device, replacement, employee, original, initial, recoveryName, factorName, ceremony, request, clock: () => time,
         workspaceVersion: () => workspaceVersion,
-        complete, makeStore, challengeRows, advance: ms => { time += ms; },
+        complete, makeStore, challengeRows, ceremonyHost, advance: ms => { time += ms; },
         recoveryRecord: () => JSON.parse(docs.get(recoveryName).fields.recovery.stringValue),
         reject: () => { rejectFinal = true; }, ambiguous: () => { ambiguousFinal = true; } };
 }
@@ -555,14 +568,15 @@ test("recovery transaction conflict or unknown result never returns codes or bli
 
 const { createOwnerDeliveryProof } = require("../fmr-owner-delivery.js");
 
-async function deliveryFixture() {
-    const f = await recoveryFixture();
+async function deliveryFixture(hostEnvironment = "candidate") {
+    const f = await recoveryFixture(hostEnvironment);
     const result = await f.complete(f.initial.recoveryCodes[0], await f.ceremony());
     let counter = 1;
     const issue = async (action, loginProof = "verified-owner", credential = f.replacement) => {
         const issued = await f.makeStore().beginOwnerDelivery(identity, credential, action, loginProof);
+        assert.equal(issued.options.rpId, f.ceremonyHost.domain);
         return { version: issued.version, proof: { loginProof, challenge: issued.options.challenge,
-            assertion: f.device.assertKey(issued.options.challenge, ++counter) } };
+            assertion: f.device.assertKey(issued.options.challenge, ++counter, f.ceremonyHost) } };
     };
     const finish = (action, issued, savedCode = null, credential = f.replacement) =>
         f.makeStore().finishOwnerDelivery(identity, credential, action, issued.version, issued.proof, savedCode);
@@ -617,4 +631,121 @@ test("concurrent delivery replacements cannot both issue a new recovery set", as
     const results = await Promise.allSettled([f.finish("replace", a), f.finish("replace", b)]);
     assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
     assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+});
+
+test("production passkey ceremonies pin canonical origin and RP while retaining workspace identity", async () => {
+    const f = fixture(), challenge = nonce();
+    const passkeys = createWorkspacePasskeys({ environment: "candidate", hostEnvironment: "production", factors: f.factors });
+    const canonical = { website: ORIGINS.production, domain: new URL(ORIGINS.production).hostname };
+    const options = await passkeys.registrationOptions(identity, challenge);
+    assert.equal(options.rp.id, canonical.domain);
+    await assert.rejects(passkeys.verifyRegistration(identity, challenge, f.device.register(challenge)), denied);
+    const factor = await passkeys.verifyRegistration(identity, challenge, f.device.register(challenge, canonical));
+    assert.equal(factor.environment, "candidate");
+    const assertion = nonce();
+    await assert.rejects(passkeys.verifyNewAssertion(identity, assertion, f.device.assertKey(assertion), factor), denied);
+    const verified = await passkeys.verifyNewAssertion(identity, assertion, f.device.assertKey(assertion, 1, canonical), factor);
+    assert.equal(verified.counter, 1);
+});
+
+test("production owner recovery and code delivery use canonical RP with existing candidate workspace ownership", async () => {
+    const f = await deliveryFixture("production");
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    const replacement = await f.finish("replace", await f.issue("replace"));
+    assert.equal(replacement.recoveryCodes.length, 8);
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.replacement), null);
+    await f.finish("acknowledge", await f.issue("acknowledge"), replacement.recoveryCodes[0]);
+    assert.equal((await f.makeStore().authenticateDevice(identity, f.replacement)).status, "approved");
+    assert.equal(await f.makeStore().authenticateDevice(identity, f.original.deviceCredential), null);
+    assert.equal((await f.makeStore().authenticateDevice({ ...identity, subject: "employee" }, f.employee)).status, "approved");
+});
+
+test("existing owner authorizes canonical enrollment with real signed passkeys without changing devices or recovery codes", async () => {
+    const { createProductionOwnerPasskeyStore, productionOwnerPasskeyPath } = require("../fmr-workspace-passkeys.js");
+    const { createAdminEnrollmentProof } = require("../fmr-admin-enrollment.js");
+    const { createWorkspaceDelivery } = require("../fmr-workspace-delivery.js");
+    const { createWorkspaceManagement } = require("../fmr-workspace-management.js");
+    const f = await recoveryFixture(), old = f.original.deviceCredential, target = f.replacement;
+    f.state.devices.find(d => d.deviceId === target.deviceId).status = "approved";
+    f.state.entitlements.deviceAllowance = 6;
+    const originalState = structuredClone(f.state), originalRecovery = structuredClone(f.docs.get(f.recoveryName));
+    const primary = createFirestorePasskeyStore({ environment: "candidate", request: f.request });
+    const candidates = createWorkspacePasskeys({ environment: "candidate", factors: primary });
+    const additional = createProductionOwnerPasskeyStore({ request: f.request });
+    const canonical = createWorkspacePasskeys({ environment: "candidate", hostEnvironment: "production", factors: additional });
+    const host = { website: ORIGINS.production, domain: new URL(ORIGINS.production).hostname };
+    const rows = new Map(), mailbox = new Map();
+    const challenges = {
+        async create(k, record) { if (rows.has(k)) return false; rows.set(k, { record, version }); return true; },
+        async read(k) { return rows.get(k) ?? null; },
+        async consume(k, v) { return rows.get(k)?.version === v && rows.delete(k); },
+    };
+    const mailStore = {
+        async read(k) { return mailbox.get(k) ?? null; },
+        async write(k, record, v) { if ((mailbox.get(k)?.version ?? null) !== v) return false; mailbox.set(k, { record, version }); return true; },
+        async consume(k, v) { return mailbox.get(k)?.version === v && mailbox.delete(k); },
+    };
+    const verifyIdentity = async proof => proof === "fresh" ? identity : null;
+    const delivery = createWorkspaceDelivery({ environment: "candidate", store: mailStore, clock: f.clock });
+    const transition = createWorkspaceDelivery({ environment: "candidate", store: mailStore, clock: f.clock, ownerProduction: true });
+    const ceremony = createAdminEnrollmentProof({ environment: "candidate", passkeys: canonical, clock: f.clock,
+        store: challenges, verifyIdentity, ownerProduction: true });
+    const sessionToken = nonce();
+    const manager = (mode, passkeys) => createWorkspaceManagement({
+        environment: "candidate", clock: f.clock, passkeys, challengeStore: challenges, delivery,
+        sessions: { async authenticate(token, credential) { return token === sessionToken ? { ...identity, deviceId: credential.deviceId } : null; } },
+        workspaceOptions: { request: f.request, allowMembershipChanges: true, allowDeviceRegistration: true },
+        adminEnrollment: { verifyIdentity, deliver: delivery.deliver },
+        ownerProduction: { mode, ceremony, delivery: transition },
+    });
+    const legacy = manager("authorize", candidates), production = manager("finish", canonical);
+    const call = (m, path, credential, input, loginProof) => m.handle("/workspace-auth/manage/" + path,
+        { actor: identity, credential, sessionToken, input, loginProof });
+    const initialVersion = f.workspaceVersion();
+    const intent = { action: "owner.enrollProductionFactor", targetSubject: identity.subject, deviceId: target.deviceId };
+    const input = { intent, version: initialVersion };
+    await assert.rejects(call(production, "challenge", target, input));
+    await assert.rejects(call(production, "admin-enrollment/take", target, {}, "fresh"));
+    const issued = await call(legacy, "challenge", old, input);
+    const challenge = issued.authenticationOptions.challenge;
+    assert.equal(issued.authenticationOptions.rpId, rpID);
+    const proof = { challenge, assertion: f.original.device.assertKey(challenge, 2) };
+    assert.equal((await call(legacy, "change", old, { ...input, proof })).enrollmentPending, true);
+    await assert.rejects(call(legacy, "change", old, { ...input, proof }));
+    await assert.rejects(call(legacy, "admin-enrollment/take", target, {}, "fresh"));
+    await assert.rejects(call(production, "admin-enrollment/take", target, {}, "expired"));
+    await assert.rejects(call(production, "admin-enrollment/take", old, {}, "fresh"));
+    const received = await call(production, "admin-enrollment/take", target, {}, "fresh");
+    assert.equal(received.rpID, host.domain);
+    await assert.rejects(call(production, "admin-enrollment/take", target, {}, "fresh"));
+    const fresh = authenticator(), registrationChallenge = received.registrationOptions.challenge;
+    const finish = { ownerDeviceId: old.deviceId, version: initialVersion, registrationChallenge,
+        possessionChallenge: received.possessionChallenge, registration: fresh.register(registrationChallenge, host),
+        assertion: fresh.assertKey(received.possessionChallenge, 1, host) };
+    await assert.rejects(call(production, "admin-enrollment/finish", old, finish, "fresh"));
+    await assert.rejects(call(production, "admin-enrollment/finish", target, finish, "expired"));
+    const result = await call(production, "admin-enrollment/finish", target, finish, "fresh");
+    assert.equal(result.enrolled, true);
+    await assert.rejects(call(production, "admin-enrollment/finish", target, finish, "fresh"));
+    const { adminFactorGeneration, ...preserved } = f.state;
+    assert.ok(adminFactorGeneration);
+    assert.deepEqual(preserved, originalState);
+    assert.deepEqual(f.docs.get(f.recoveryName), originalRecovery);
+    assert.equal((await primary.read(identity)).factor.id, f.original.device.id);
+    assert.equal((await additional.read(identity)).factor.id, fresh.id);
+    const canonicalChallenge = nonce(), legacyChallenge = nonce();
+    assert.equal(await canonical.verifyAssertion({ identity, challenge: canonicalChallenge, assertion: fresh.assertKey(canonicalChallenge, 2, host) }), true);
+    assert.equal(await candidates.verifyAssertion({ identity, challenge: legacyChallenge, assertion: f.original.device.assertKey(legacyChallenge, 3) }), true);
+    await assert.rejects(canonical.verifyAssertion({ identity, challenge: nonce(), assertion: f.original.device.assertKey(nonce(), 4) }));
+    assert.equal((await additional.readAdditional(identity)).factor.counter, 2);
+    // Existing recovery replaces the original factor, making its companion
+    // ineligible without deleting or rewriting the existing recovery set here.
+    const previous = await primary.read(identity);
+    const replacementKey = authenticator(), rc = nonce();
+    const replacementFactor = await candidates.verifyRegistration(identity, rc, replacementKey.register(rc));
+    assert.equal(await primary.advance(identity, previous.version, replacementFactor), true);
+    assert.equal((await additional.read(identity)).factor.id, replacementKey.id);
+    const after = nonce();
+    await assert.rejects(canonical.verifyAssertion({ identity, challenge: after, assertion: fresh.assertKey(after, 3, host) }));
+    assert.ok(f.docs.has("projects/free-map-router/databases/fmr-auth/documents/" + productionOwnerPasskeyPath(identity)));
 });

@@ -113,6 +113,7 @@ test("manual gig blank service minutes use the five-minute default, including an
     }, { now: "2026-09-03T12:00:00.000Z" });
 
     assert.equal(savedBlankPlan.serviceMinutes, null);
+    assert.equal(resolveWorkItemServiceMinutes("gig", "gig_default", []), 5);
     assert.equal(
         resolveWorkItemServiceMinutes("gig", "gig_default", [savedBlankPlan]),
         5,

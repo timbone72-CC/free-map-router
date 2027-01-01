@@ -15,19 +15,82 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Classify exact checked-out changes
+        id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def docs_only():
+              head = git('rev-parse', 'HEAD').strip().decode()
+              if head != os.environ.get('GITHUB_SHA'):
+                  return False
+              event = os.environ.get('GITHUB_EVENT_NAME')
+              if event == 'pull_request':
+                  base = os.environ.get('PR_BASE', '')
+                  parents = git('show', '-s', '--format=%P', head).decode().split()
+                  if parents != [base, os.environ.get('PR_HEAD')]:
+                      return False
+              elif event == 'push':
+                  base = os.environ.get('PUSH_BEFORE', '')
+              else:
+                  return False
+              if not re.fullmatch(r'[0-9a-f]{40}', base):
+                  return False
+              git('merge-base', '--is-ancestor', base, head)
+              raw = git('diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, head, '--')
+              if not raw or not raw.endswith(b'\0'):
+                  return False
+              fields = raw[:-1].split(b'\0')
+              if len(fields) % 2:
+                  return False
+              for meta, path in zip(fields[::2], fields[1::2]):
+                  old, new, _, _, status = meta.split()
+                  if (old, new, status) not in ((b':100644', b'100644', b'M'),
+                                                (b':000000', b'100644', b'A')):
+                      return False
+                  if not re.fullmatch(rb'docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9][A-Za-z0-9_.-]*\.md', path):
+                      return False
+              return True
+
+          try:
+              documentation = docs_only()
+          except (OSError, ValueError, subprocess.CalledProcessError):
+              documentation = False
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('docs_only=' + str(documentation).lower(), file=output)
+          print('Documentation-only changes; retain independent review.' if documentation
+                else 'Full verification required.')
+          PY
 
       - name: Set up Node.js
+        if: steps.scope.outputs.docs_only != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Install locked dependencies
+        if: steps.scope.outputs.docs_only != 'true'
         run: npm ci --ignore-scripts --engine-strict
 
       - name: Run complete regression suite
+        if: steps.scope.outputs.docs_only != 'true'
         run: npm test
 
       - name: Check first-party JavaScript syntax
+        if: steps.scope.outputs.docs_only != 'true'
         shell: bash
         run: |
           set -euo pipefail

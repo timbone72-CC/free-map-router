@@ -27,17 +27,19 @@ test("Addresses and Build Route expose unambiguous clear controls", () => {
     assert.match(appSource, /els\.clearRoute\.addEventListener\("click", clearRouteSelection\)/);
 });
 
-test("Clear Route removes only route selection and preserves saved jobs", () => {
+test("Clear Route invokes the confirmed whole-plan owner, not the legacy backup slot clear", () => {
     const entry = functionBody(appSource, "clearRouteSelection");
-    assert.match(entry, /rollingBackupController\.clear\(activeRouteSlot\)/);
-    assert.match(entry, /return clearLocalRouteSelection\(\)/);
-    assert.doesNotMatch(entry, /jobs\s*=|writeJobs\(/);
-    const body = functionBody(appSource, "clearLocalRouteSelection");
-    assert.match(body, /routeIds = \[\]/);
-    assert.match(body, /renderJobsList\(\)/);
-    assert.match(body, /renderRouteList\(\)/);
-    assert.doesNotMatch(body, /jobs\s*=/);
-    assert.doesNotMatch(body, /writeJobs\(/);
+    assert.match(entry, /clearEntireLocalRoutePlan\(true\)/);
+    assert.doesNotMatch(entry, /rollingBackupController\.clear/);
+    const body = functionBody(appSource, "clearEntireLocalRoutePlan");
+    assert.match(body, /confirm\(/);
+    assert.match(body, /clearEntireLocalPlan\(/);
+    assert.match(body, /routeIncluded:false/);
+    assert.match(body, /prepareCompound\(/);
+    assert.match(body, /routeIds=\[\]/);
+    assert.doesNotMatch(body, /writeJobs\(|deleteGig\(/);
+    for (const id of ["clearEntireLocalPlan","clearInspectorAdeJobs","clearManualGigWork"])
+        assert.ok(!htmlSource.includes('id="'+id+'"'));
 });
 
 test("Delete All Addresses clears app stops and route only after confirmation", () => {

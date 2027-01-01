@@ -122,3 +122,18 @@ test("workspace shell has separate cache, serves /app only, never intercepts acc
     for (const path of ["/", "/index.html", "/app?update=123", "/workspace-auth/status", "/workspace-auth/business/app-entry"])
         assert.equal(shell.match(request(path, { mode: "navigate" })), null);
 });
+
+test("content-addressed script cannot be served from an older literal or different digest cache", async () => {
+    const f=fixture(), old="/app.js?v="+hash("old script"), next="/app.js?v="+hash("new script");
+    await f.shell.install();
+    assert.equal(f.shell.match(request(next)),null);
+    const manifest={...f.manifest,version:hash("digest-addressed"),
+        entries:f.manifest.entries.map(e=>e.path==="/app.js?v=1"?{path:old,digest:hash("old script")}:e)};
+    f.assets[old]="old script";
+    const previous=createShell({...f.dependencies,manifest});
+    await previous.install();
+    assert.equal(previous.match(request(next)),null);
+    const req=request(old);
+    assert.equal(await (await previous.serve(req,previous.match(req))).text(),"old script");
+    assert.equal(previous.match(request("/app.js?v=1")),null);
+});

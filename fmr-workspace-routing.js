@@ -5,16 +5,17 @@
     else root.FMRWorkspaceRouting = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function build() {
     "use strict";
-    const origin = "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app";
+    const origins = Object.freeze(["https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app",
+        "https://fmr-route-optimizer-nigrg27taq-uc.a.run.app"]);
     const operation = (kind, payload) => {
-        const names = { activeRouteRead: "readActiveRoute", activeRouteIntent: "prepareActiveRoute",
+        const names = { activeRouteRead: "readActiveRoute", activeRouteCombinedRead: "readActiveRouteCombined", activeRouteIntent: "prepareActiveRoute",
             activeRouteSave: "saveActiveRoute", activeRouteRetire: "retireActiveRoute", sharedSync: payload === undefined ? "readSharedSync" : "saveSharedSync", corrections: payload === undefined ? "readCorrections" : "saveCorrections",
             manualWork: payload === undefined ? "readManualWork" : "saveManualWork",
             optimize: "optimize", workbookInbox: "inbox", routeOrder: "routeOrder", gigHandoff: "gigHandoff",
             backupRead: "readBackup", backupSave: "saveBackup", backupClear: "clearBackup" };
         if (!Object.hasOwn(names, kind) ||
             (["activeRouteIntent","activeRouteSave","activeRouteRetire","optimize","routeOrder","gigHandoff","backupSave","backupClear"].includes(kind) && payload === undefined) ||
-            (["activeRouteRead","workbookInbox","backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown workspace operation.");
+            (["activeRouteRead","activeRouteCombinedRead","workbookInbox","backupRead"].includes(kind) && payload !== undefined)) throw Error("Unknown workspace operation.");
         return names[kind];
     };
     const messages = {
@@ -76,7 +77,7 @@
         let syncScope = null, onlineVerifiedOnce = false, offlineDiagnostic = null, testUntil=null;
         // These are the existing server syncRead/syncWrite operations. A
         // read/write sequence must not hammer either lane during a 429.
-        const syncOperations = new Set(["readSharedSync","saveSharedSync","readActiveRoute",
+        const syncOperations = new Set(["readSharedSync","saveSharedSync","readActiveRoute","readActiveRouteCombined",
             "prepareActiveRoute","saveActiveRoute","retireActiveRoute","readCorrections",
             "saveCorrections","readManualWork","saveManualWork","inbox"]);
         let syncBlockedUntil = 0;
@@ -263,9 +264,10 @@
         const routeOwner=root.document.querySelector('meta[name="fmr-owner-active-route"]')?.content==="enabled";
         const routeTest=root.document.querySelector('meta[name="fmr-isolated-route-test"]')?.content==="frn-284-isolated-acceptance";
         const worker = root.navigator.serviceWorker?.controller;
+        const origin = root.location.origin;
         const workerUrl = origin + "/fmr-workspace-offline-worker.js";
         const unavailable = code => { onUnavailable(diagnosticCode(code)); return false; };
-        if (root.location.origin !== origin || root.location.pathname !== "/app" ||
+        if (!origins.includes(origin) || root.location.pathname !== "/app" ||
             !root.FMRConnectionUI || !root.FMRWorkspaceBrowser) return unavailable("APP_STARTUP_UNAVAILABLE");
         if (worker && (!publicKey || worker.scriptURL !== workerUrl)) return unavailable("APP_UPDATE_REQUIRED");
         if (!publicKey && root.navigator.onLine === false) return unavailable("OFFLINE_VERIFICATION_REQUIRED");

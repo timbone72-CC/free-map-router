@@ -24,6 +24,11 @@ test("workbook refresh status distinguishes pending, refused, older, and empty r
         formatWorkbookRefreshStatus("pending", 1),
         "New Route Available — 1 address",
     );
+    const addition = { routeAddition: "base", routeIds: ["a", "b"], orderIdsByStopId: { a: ["1", "2"], b: ["3"] } };
+    assert.equal(formatWorkbookRefreshStatus("pending", 59, addition), "New Jobs Available — 3 jobs at 2 stops");
+    assert.equal(formatWorkbookRefreshStatus("newer", 59, { routeIds: ["a"] }), "New Route Available — 1 address");
+    assert.equal(formatWorkbookRefreshStatus("pending", 59, null), "Workbook route is up to date.");
+    assert.match(formatWorkbookRefreshStatus("local-pending", 59), /Shared publication not confirmed/);
     assert.equal(
         formatWorkbookRefreshStatus("not-approved", 2),
         "Workbook route was not loaded.",
@@ -709,7 +714,7 @@ test("stalled backend workbook checks time out with a manual recovery instructio
             error instanceof GoogleRouteBrowserError &&
             error.statusCode === 408 &&
             error.code === "WORKBOOK_INBOX_TIMEOUT" &&
-            error.message.includes("Check Workbook Route"),
+            error.message.includes("Check for New Jobs"),
     );
 });
 
@@ -815,6 +820,7 @@ test("manual workbook check uses shared session and existing import owner, not b
         updatedAt: "2026-11-29T12:00:00Z", planningDate: "2026-12-01", addresses: [{ address: "100 Main St, Elk City, OK" }] };
     let applied;
     const context = {
+        routeHistory: { pending: null },
         FMRStartup: {}, FMRRouteConnection: { async request(kind) { assert.equal(kind, "workbookInbox"); return inbox; } },
         els: { checkWorkbookRoute: { disabled: false }, workbookRouteCheckStatus: { textContent: "" } },
         requestDriveToken() { assert.fail("legacy token requested"); },

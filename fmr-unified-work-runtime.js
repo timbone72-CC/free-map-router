@@ -39,6 +39,9 @@
             typeof transport.save==="function"&&
             typeof store?.replacePair==="function","UNIFIED_WORK_CONFIG");
         const key="active-route-device:"+JSON.stringify([scope.environment,scope.workspaceId,scope.subject,scope.deviceId]);
+        const journalKey="active-route-local-work:"+JSON.stringify(
+            Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
+        );
         const allowed=()=>{if(outbound)check(canUseLocal()===true,"ROUTE_DEVICE_DENIED");};
         const online=()=>{allowed();if(outbound)check(isConnected()===true,"ROUTE_DEVICE_OFFLINE");};
         const serial=fn=>locks.request("fnr-active-route:"+key,{mode:"exclusive"},async()=>{allowed();return fn();});
@@ -70,10 +73,10 @@
                 planning:b.before.planning===null?[]:JSON.parse(b.before.planning)
             };
         }
-        async function remote(mapping,{retire=false}={}){
+        async function remote(mapping,{retire=false,observed=null,unchangedBase=null}={}){
             online();
             let r;
-            try{r=await transport.read();}
+            try{r=observed??await transport.read();}
             catch(error){
                 if(retire!==true||error?.code!=="ROUTE_SYNC_REFERENCE_CONFLICT"||
                     typeof transport.retireDeletedReferences!=="function")throw error;
@@ -92,7 +95,23 @@
             check(Object.hasOwn(record.payload,"work")||
                 record.payload.history.activePlan===null&&record.payload.history.pending===null,
                 "UNIFIED_WORK_LEGACY_REVIEW");
-            const target={...await portable.project(record.payload,mapping,timingContextForDay,crypto),base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
+            // An exact acknowledged base can prove an outbound invalidation
+            // without rehydrating its obsolete schedule. New targets still
+            // require the full portable timing validation.
+            let projected;
+            if(unchangedBase&&semantic(b,unchangedBase)){
+                const {timing:rows,...plain}=record.payload;
+                if(rows!==undefined)portable.validate(record.payload);
+                projected=device.toLocalState(plain,mapping);
+            }else projected=await portable.project(record.payload,mapping,timingContextForDay,crypto);
+            // A recovered work identity can be exact while its corrected pin
+            // is still awaiting ordinary projection. Never validate a timed
+            // Day against the old pin instead of the confirmed shared pin.
+            const deferredPins=mappingEvidence.get(mapping)?.deferredPins;
+            if(deferredPins?.length)check(!record.payload.timing?.some(row=>
+                record.payload.history.activePlan?.days.find(day=>day.dayId===row.dayId)
+                    ?.google?.routeIds.some(id=>deferredPins.includes(id))),"ROUTE_TIMING_STALE");
+            const target={...projected,base:{epoch:b.epoch,revision:b.revision,digest:b.digest}};
             return {target,base:copy(b),payload:copy(record.payload)};
         }
         const MAX_TAIL=63, DRAIN_LIMIT=16;
@@ -212,7 +231,8 @@
             await store.replacePair(
                 key,copy(next),journal.journalKey,null
             );
-            if(b)writerGate.clearBoundary(b);
+            if(b?.kind==="compound-address-delete")writerGate.clearAddressDeletion(b);
+            else if(b)writerGate.clearBoundary(b);
         }
         function progress(s,r,m){
             if(s)check(s.addressEpoch===m.workspaceEpoch&&r.base.epoch===s.base.epoch&&r.base.revision>=s.base.revision&&
@@ -285,7 +305,11 @@
             progress(s,r,m);
             if(!s?.pending)return s;
             const p=s.pending;
-            check(p.proof===null||p.receipt!==null,"ROUTE_DEVICE_UNCONFIRMED");
+            // A verified newer retirement makes an old route-only request
+            // stale even if its response was lost. Mixed and same-plan work
+            // must still establish the original receipt.
+            if(p.proof!==null&&p.receipt===null)
+                check(retirementTarget(s,r)&&await routeOnlyQueue(s,true),"ROUTE_DEVICE_UNCONFIRMED");
             if(!p.receipt)return s;
             const expected=await expectedPayload(s,p);
             const receipt=p.receipt;
@@ -369,11 +393,35 @@
                 ...(deletedRouted.length?{deletedRoutedGigs:deletedRouted}:{})};
         }
 
-        function withProjection(fn,connected=true){
+        function withProjection(fn,connected=true,combined=false,locationPending=false,addressDeletion=false,recoveryPins=false){
             return serial(async()=>{
                 if(connected)online();
+                // Single use under the address owner's lock. Later target
+                // confirmation and recovery always read fresh.
+                let observed=null;
+                const readFresh=combined&&connected&&outbound&&!boundary()&&
+                    typeof transport.readCombined==="function"?async()=>{
+                    let pair;
+                    try{pair=await transport.readCombined();}
+                    catch(error){
+                        // Old server or canonical retirement: retain the
+                        // original independently authorized read path.
+                        if(error?.statusCode===404||error?.code==="ROUTE_SYNC_REFERENCE_CONFLICT")return null;
+                        throw error;
+                    }
+                    online();
+                    check(exact(pair,["route","shared"])&&rev(pair.shared?.record?.revision)&&
+                        pair.route?.addressRevision===pair.shared.record.revision&&
+                        pair.route?.record?.addressEpoch===pair.shared.record.epoch,"UNIFIED_WORK_TARGET");
+                    observed=pair.route;
+                    return pair.shared;
+                }:null;
+                const recoveringPins=recoveryPins&&outbound&&connected&&!boundary()&&await store.read(journalKey)!==null;
                 return addressController.withVerifiedRouteMapping({
-                    online:connected,...(outbound&&connected?{allowDisplayPending:true,allowUnrelated:true}:{})
+                    online:connected,...(outbound&&connected?{allowDisplayPending:true,allowUnrelated:true}:{}),
+                    ...(recoveringPins?{recoveryPins:true}:{}),
+                    ...(!connected&&locationPending?{allowLocationPending:true}:{}),
+                    ...(readFresh?{readFresh}:{})
                 },async (mapping,evidence)=>{
                 if(evidence)mappingEvidence.set(mapping,evidence);
                 check(canProject()===true,"LOCAL_WORK_BUSY");
@@ -388,10 +436,11 @@
                             reviewedTarget(basis,r,mapping),expected
                         );
                     },returnSnapshot:outbound,writerGate,
+                    addressDeletion:addressDeletion&&boundary()?.kind==="compound-address-delete"?boundary():null,
                     commitProjection:outbound
                         ?journal=>commitProjection(journal,mapping)
                         :null});
-                    return fn(projection,mapping);
+                    return fn(projection,mapping,observed);
                 });
             });
         }
@@ -455,8 +504,15 @@
             check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
             const target=reviewedTarget(s,r,m);
             const review=await p.inspect(target);
-            const prior=retirementPrior??await portable.project(
-                s.payload,m,timingContextForDay,crypto);
+            // Prior work is used only for identity and exact row comparison.
+            // Validate the acknowledged timing shape without rebuilding its
+            // schedule against inputs that may have legitimately changed.
+            let prior=retirementPrior;
+            if(!prior){
+                const {timing:rows,...plain}=s.payload;
+                if(rows!==undefined)portable.validate(s.payload);
+                prior=device.toLocalState(plain,m);
+            }
             const knownGigs=new Map(prior.work.gigs.map(g=>[g.id,g]));
             const knownPlans=new Map(prior.work.planning.map(v=>
                 [v.kind+":"+v.workItemId,v]));
@@ -478,78 +534,272 @@
             return review;
         }
 
-        async function verifiedHomeInvalidation(s,m,current){
-            try{
-                const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
-                if(await digest({...current,history:prior.history})!==s.localDigest)return null;
-                const expected=copy(prior.history),p=expected.activePlan,next=current.history.activePlan;
-                if(!p||!next||p.planId!==next.planId||!Number.isFinite(Date.parse(next.updatedAt)))return null;
-                let changed=false;
-                for(const day of p.days){
-                    let dayChanged=false;
-                    for(const slot of ["google","basic"]){
-                        const row=day[slot];
-                        if(!row?.routeIds.length||(row.optimizationStatus==="not_optimized"&&!row.schedule))continue;
-                        day[slot]={...row,optimizationStatus:"not_optimized",schedule:null};
-                        dayChanged=true;
-                    }
-                    if(dayChanged){day.revision++;day.updatedAt=next.updatedAt;changed=true;}
-                }
-                if(!changed)return null;
-                p.revision++;p.updatedAt=next.updatedAt;
-                expected.pending=current.history.pending;
-                return semantic(expected,current.history)?prior:null;
-            }catch{return null;}
+        // A confirmed fresh workbook start replaces the old plan. Prove the
+        // exact acknowledged work first, then allow only derived invalidations
+        // and monotonic bookkeeping on that superseded plan. Never mask a
+        // changed stop, order, assignment, completion, gig, or planning row.
+        // A known workbook planning row that belongs exclusively to the
+        // retired plan need not block replacement. Reconstruct the exact
+        // acknowledged digest using its prior value, but leave the real
+        // local row untouched. Never do this for gigs or incoming work.
+        async function matchesReplacementBasis(acknowledged,prior,current,targetHistory){
+            const baseline={...current,history:prior.history};
+            if(await digest(baseline)===acknowledged)return true;
+            const incoming=work.refs(targetHistory);
+            const old=new Map(prior.work.planning.filter(p=>p.kind==="workbook")
+                .map(p=>["workbook:"+p.workItemId,p]));
+            const planning=current.planning.map(p=>{
+                const key=p.kind+":"+p.workItemId;
+                return !incoming.has(key)&&old.has(key)?old.get(key):p;
+            });
+            return await digest({...baseline,planning})===acknowledged;
         }
-        async function verifiedReceivedPreview(s,r,m,current){
+        async function verifiedReceivedPreview(s,r,m,current,retire=false){
             const pending=current.history.pending;
-            if(!pending)return false;
+            if(!pending||r.base.revision<=s.base.revision)return false;
             try{
-                const {timing:_timing,...plain}=s.payload;
-                const prior=device.toLocalState(plain,m).history;
-                const exactPreview=await digest({...current,history:{...current.history,pending:prior.pending}})===s.localDigest;
-                const target=r.target.history;
-                if(!exactPreview&&(!await verifiedHomeInvalidation(s,m,current)||target.pending!==null))return false;
-                if(exactPreview&&semantic(target.pending,pending))return true;
-                // Only the exact fresh start consumes a locally staged
-                // preview. Different or newer pending work needs review.
+                const target=r.target.history,replacement=retirementTarget(s,r);
+                if(retire&&replacement){
+                    const localPlan=current.history.activePlan;
+                    // A different, locally started plan is not merely a
+                    // retired preview unless its export is strictly older.
+                    if(localPlan&&localPlan.planId!==s.payload.history.activePlan?.planId&&
+                        localPlan.planId!==target.activePlan?.planId&&!emptyActive(current.history)){
+                        const stamp=localPlan.days.flatMap(d=>[d.google?.sourceUpdatedAt,d.basic?.sourceUpdatedAt])
+                            .filter(Boolean).sort().at(-1);
+                        if(!stamp||routes.workbookRouteRelation(target,stamp)!=="older")return false;
+                    }
+                    if(routes.workbookRouteRelation(target,pending.sourceUpdatedAt)==="older")return true;
+                }else{
+                    // Without a local-only marker or verified retirement
+                    // context, keep the existing protection for unrecorded
+                    // local changes. Derived timing and old-plan metadata
+                    // can be reconstructed here, not in a separate recovery.
+                    const {timing:_timing,...plain}=s.payload;
+                    const priorHistory=device.toLocalState(plain,m).history;
+                    if(await digest({...current,history:{...current.history,pending:priorHistory.pending}})!==s.localDigest){
+                        if(!replacement||target.pending!==null)return false;
+                        const prior=await portable.project(s.payload,m,timingContextForDay,crypto);
+                        if(!await matchesReplacementBasis(s.localDigest,prior,current,target))return false;
+                        const p=copy(prior.history.activePlan),next=current.history.activePlan;
+                        if(!p||!next||p.planId!==next.planId||p.days.length!==next.days.length)return false;
+                        const bookkeeping=(a,b)=>{
+                            if(!rev(b.revision)||b.revision<a.revision||
+                                !Number.isFinite(Date.parse(b.updatedAt))||
+                                Date.parse(b.updatedAt)<Date.parse(a.updatedAt))return false;
+                            a.revision=b.revision;a.updatedAt=b.updatedAt;
+                            return true;
+                        };
+                        if(!bookkeeping(p,next))return false;
+                        for(const [i,day] of p.days.entries()){
+                            const localDay=next.days[i];
+                            if(day.dayId!==localDay.dayId||!bookkeeping(day,localDay))return false;
+                            for(const slot of ["google","basic"]){
+                                if(day[slot]?.routeIds.length&&localDay[slot]?.optimizationStatus==="not_optimized"&&
+                                    localDay[slot].schedule===null)
+                                    day[slot]={...day[slot],optimizationStatus:"not_optimized",schedule:null};
+                            }
+                        }
+                        if(!semantic(p,next))return false;
+                    }
+                }
+                if(semantic(target.pending,pending))return true;
+                if(!replacement){
+                    // A same-plan addition may already have been inserted or
+                    // completed remotely. Only the acknowledged preview may
+                    // be retired; receive the authoritative plan, never insert it again.
+                    const plan=current.history.activePlan;
+                    const day=target.activePlan?.days.find(d=>d.dayId===plan?.activeDayId);
+                    if(!pending.routeAddition||target.pending!==null||!plan||
+                        target.activePlan?.planId!==plan.planId||
+                        day?.google?.sourceUpdatedAt!==pending.sourceUpdatedAt)return false;
+                    const history=routes.normalizeRouteHistory(current.history);
+                    return pending.routeIds.every(stopId=>{
+                        const addition=routes.workbookAdditionForStop(history,stopId);
+                        return addition&&addition.ids.every(id=>
+                            (day.google.orderIdsByStopId[stopId]??[]).includes(id)||
+                            (day.completedWorkItems??[]).some(w=>
+                                w.kind==="workbook"&&w.workItemId===id&&w.stopId===stopId));
+                    });
+                }
                 const day=target.activePlan?.days?.[0];
                 if(target.pending!==null||target.activePlan?.days.length!==1||!day||
                     (pending.planningDate&&day.dayContext?.routeDate!==pending.planningDate))return false;
+                // A receiver may miss the initial publication and see an
+                // already completed stop. Prove exact workbook identities
+                // from the temporary completion records, never resurrect it.
+                const completed=(day.completedWorkItems??[]).filter(w=>w.kind==="workbook");
+                const expectedOrders=new Map();
+                for(const [stopId,ids] of Object.entries(pending.orderIdsByStopId))
+                    for(const id of ids){
+                        if(expectedOrders.has(id))return false;
+                        expectedOrders.set(id,stopId);
+                    }
+                const planOrders=target.activePlan.workItems.filter(w=>w.kind==="workbook");
+                const matches=w=>expectedOrders.get(w.workItemId)===w.stopId;
+                if(planOrders.length!==expectedOrders.size||
+                    new Set(planOrders.map(w=>w.workItemId)).size!==expectedOrders.size||
+                    !planOrders.every(matches)||!completed.every(matches))return false;
+                const completedIds=new Set(completed.map(w=>w.workItemId));
+                const completedStandalone=new Set((day.completedStandaloneStops??[]).map(w=>w.stopId));
+                const completedStops=new Set(pending.routeIds.filter(stopId=>{
+                    const ids=pending.orderIdsByStopId[stopId]??[];
+                    return ids.length?ids.every(id=>completedIds.has(id)):completedStandalone.has(stopId);
+                }));
+                // A partial exact-work completion must not hide a changed
+                // assignment at a physical stop.
+                if(completed.some(w=>!completedStops.has(w.stopId)))return false;
+                const remaining=pending.routeIds.filter(id=>!completedStops.has(id));
+                const remainingMap=map=>Object.fromEntries(
+                    Object.entries(map).filter(([id])=>!completedStops.has(id)));
                 return [day.google,day.basic].every(slot=>slot&&
                     slot.sourceUpdatedAt===pending.sourceUpdatedAt&&
-                    semantic(slot.orderIdsByStopId,pending.orderIdsByStopId)&&
-                    semantic(slot.workbookPayByStopId,pending.workbookPayByStopId)&&
-                    semantic(slot.routeIds.filter(id=>pending.routeIds.includes(id)).sort(),[...pending.routeIds].sort())&&
+                    semantic(slot.orderIdsByStopId,remainingMap(pending.orderIdsByStopId))&&
+                    semantic(slot.workbookPayByStopId,remainingMap(pending.workbookPayByStopId))&&
+                    semantic(slot.routeIds.filter(id=>pending.routeIds.includes(id)).sort(),[...remaining].sort())&&
                     slot.routeIds.every(id=>pending.routeIds.includes(id)||
                         (slot.gigIdsByStopId?.[id]??[]).length>0));
             }catch{return false;}
         }
+        async function verifiedSupersededRouteBoundary(s,r,m,current,b){
+            if(b?.kind!=="route-slot"||r.base.revision<=s.base.revision||
+                r.target.history.pending!==null||!r.target.history.activePlan||
+                r.target.history.activePlan.planId===current.history.activePlan?.planId)
+                return false;
+            try{
+                const before=boundaryBefore(b);
+                // A route-slot boundary contains only temporary route state.
+                // Its before-image must be the acknowledged state, allowing
+                // only the existing superseded-workbook planning exception;
+                // independent gigs and any other work remain exact.
+                if(writerGate.boundaryState(b)==="changed")return false;
+                if(await digest(before)===s.localDigest)return true;
+                const {timing:_timing,...plain}=s.payload;
+                const prior=device.toLocalState(plain,m);
+                return await matchesReplacementBasis(s.localDigest,prior,before,r.target.history);
+            }catch{return false;}
+        }
+        function deletionMapping(b,m){
+            const evidence=mappingEvidence.get(m)?.retired;
+            return b.event.addressEpoch===m.workspaceEpoch&&b.event.references.every(ref=>
+                evidence?.some(t=>t.serverId===ref.serverId&&t.generation===ref.generation)&&
+                !m.references.some(r=>r.localId===ref.localId||
+                    r.serverId===ref.serverId&&r.generation===ref.generation));
+        }
+        function payloadRetired(payload,b){
+            return b.event.references.every(ref=>payload.generations[ref.serverId]!==ref.generation&&
+                !(payload.independentGigs??[]).some(row=>row.gig.stopId===ref.serverId&&row.generation===ref.generation));
+        }
+        // An unscheduled received timing invalidation needs no extra
+        // writer record when the exact acknowledged local work can be
+        // reconstructed from its existing portable payload.
+        async function verifiedDerivedTiming(s,m,current){
+            try{
+                if(s.payload.timing?.length)return false;
+                const {timing:_timing,...plain}=s.payload;
+                const prior=device.toLocalState(plain,m).history;
+                return routes.onlyDerivedTimingChanged(prior,current.history)&&
+                    await digest({...current,history:prior})===s.localDigest;
+            }catch{return false;}
+        }
         function receiveNewer(){
             check(outbound,"UNIFIED_WORK_CONFIG");
-            return withProjection(async(p,m)=>{
+            return withProjection(async(p,m,observed)=>{
                 const s=await noPending(p);
                 if(!s)return {status:"review",code:"ROUTE_DEVICE_JOIN"};
                 const b=boundary();
-                if(b&&b.kind!=="local-only")return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                if(b&&b.kind!=="local-only"&&b.kind!=="route-slot"&&b.kind!=="compound-address-delete")
+                    return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
                 const current=snapshot();
-                // Other local-only actions are not evidence of a workbook
-                // preview. Avoid unnecessary route reads when no preview exists.
-                if(b&&!current.history.pending)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
-                const r=await remote(m,{retire:!b});
+                if(b?.kind==="compound-address-delete"){
+                    check(deletionMapping(b,m),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    // The only bypass is the exact acknowledged before-image
+                    // and the recorded, fully committed removal. A completed
+                    // prior projection may have committed ack before clearing.
+                    const currentDigest=await digest(current);
+                    const alreadyAcknowledged=currentDigest===s.localDigest&&payloadRetired(s.payload,b);
+                    if(!alreadyAcknowledged)check(writerGate.verifyAddressDeletion(b)&&
+                        writerGate.boundaryState(b)==="committed"&&
+                        await digest(boundaryBefore(b))===s.localDigest,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    const r=await remote(m,{retire:true});
+                    progress(s,r,m);
+                    check(payloadRetired(r.payload,b),"ROUTE_DEVICE_GENERATION");
+                    if(alreadyAcknowledged&&r.base.revision===s.base.revision){
+                        writerGate.clearAddressDeletion(b);
+                        return {status:"synced"};
+                    }
+                    check(r.base.revision>s.base.revision,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    const review=await automaticReview(p,s,r,m,current,retirementWork(s,m));
+                    await p.apply(review);
+                    return {status:"synced",projected:true};
+                }
+                const timingBoundary=routes.isTimingInvalidationBoundary(b)&&
+                    writerGate.boundaryState(b)==="committed"&&
+                    await digest(boundaryBefore(b))===s.localDigest;
+                const r=await remote(m,{retire:!b,observed:b?null:observed,
+                    unchangedBase:timingBoundary?s.base:null});
                 progress(s,r,m);
-                const preview=!!b&&r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current);
-                if(b&&!preview)return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                if(timingBoundary&&r.base.revision>s.base.revision){
+                    // A verified derived invalidation is not competing work.
+                    // Incoming authoritative state must still pass exact
+                    // projection and prior-work checks.
+                    const review=await automaticReview(p,s,r,m,current);
+                    await p.apply(review);
+                    return {status:"synced",projected:true};
+                }
+                // An intentionally cleared route is not a competing edit.
+                // Do not restore an unchanged old shared plan.
+                if(locallyCleared(current)&&retirementTarget(s,r)){
+                    const review=await automaticReview(p,s,r,m,current,retirementWork(s,m));
+                    await p.apply(review);
+                    return {status:"synced",projected:true};
+                }
                 const changed=await digest(current)!==s.localDigest;
-                const prior=changed&&!preview?await verifiedRetirementPrior(s,r,m,current):null;
-                if(changed&&!prior&&!preview)
+                if(!b&&changed&&await verifiedDerivedTiming(s,m,current)){
+                    if(r.base.revision===s.base.revision){
+                        check(equal(snapshot(),current),"ROUTE_DEVICE_LOCAL_CHANGED");
+                        await acknowledge(r,m,await digest(current));
+                        return {status:"synced"};
+                    }
+                    const review=await automaticReview(p,s,r,m,current);
+                    await p.apply(review);
+                    return {status:"synced",projected:true};
+                }
+                // Recovery may have committed the new acknowledged plan
+                // before clearing the old same-plan route-slot record.
+                if(b?.kind==="route-slot"&&!changed&&r.base.revision===s.base.revision&&
+                    current.history.pending===null&&current.history.activePlan&&
+                    semantic(current.history,r.target.history)&&writerGate.boundaryState(b)==="changed"){
+                    const old=boundaryBefore(b).history.activePlan?.planId;
+                    if(old&&old!==current.history.activePlan.planId&&
+                        JSON.parse(b.afterHistory).activePlan?.planId===old){
+                        writerGate.clearBoundary(b);
+                        return {status:"synced"};
+                    }
+                }
+                const preview=r.base.revision>s.base.revision&&await verifiedReceivedPreview(s,r,m,current,b?.kind==="local-only");
+                const supersededBoundary=r.base.revision>s.base.revision&&
+                    await verifiedSupersededRouteBoundary(s,r,m,current,b);
+                // An unchanged local-only marker is not pending work. A
+                // verified consumed/retired preview likewise is not a
+                // competing edit; the projection clears its marker.
+                const emptyMarker=b?.kind==="local-only"&&!changed;
+                if(b&&!emptyMarker&&!preview&&!supersededBoundary)
+                    return {status:"review",code:"ROUTE_DEVICE_LOCAL_BOUNDARY"};
+                const prior=changed&&!preview&&!supersededBoundary?await verifiedRetirementPrior(s,r,m,current):null;
+                if(changed&&!prior&&!preview&&!supersededBoundary)
                     return {status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"};
-                if(r.base.revision===s.base.revision)
+                if(r.base.revision===s.base.revision){
+                    if(emptyMarker)writerGate.clearBoundary(b);
                     return {status:"unchanged"};
-                const review=await automaticReview(p,s,r,m,current,prior);
+                }
+                const review=await automaticReview(p,s,r,m,current,
+                    supersededBoundary||preview&&retirementTarget(s,r)?retirementWork(s,m):prior);
+                // Keep the existing boundary until commitProjection durably
+                // acknowledges the replacement using the existing journal.
                 await p.apply(review);
                 return {status:"synced",projected:true};
-            });
+            },true,true,false,true);
         }
 
         // Explicit first-device seed only while the verified remote plan
@@ -801,6 +1051,31 @@
             });
         }
 
+        // The existing explicit Clear Entire Route Plan confirmation permits
+        // discarding an interrupted temporary slot edit, not unrelated work.
+        function discardInterruptedRoute(expectedHistory){
+            expectedHistory=copy(expectedHistory);
+            return withProjection(async(p,m)=>{
+                const s=await state(),b=boundary();
+                check(s&&!s.pending&&!s.tail&&b?.kind==="route-slot"&&
+                    (b.action??"route-slot")==="route-slot"&&!b.localOnlyBefore&&
+                    writerGate.boundaryState(b)==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
+                const v=await conflictReview(s,p,m),current=v.review.local;
+                const target=v.review.projection.target.history,prior=boundaryBefore(b);
+                check(semantic(current.history,expectedHistory)&&
+                    semantic(current.gigs,prior.gigs)&&semantic(current.planning,prior.planning)&&
+                    semantic(s.base,v.r.base)&&
+                    current.history.activePlan?.planId===target.activePlan?.planId&&
+                    semantic(current.history.pending,target.pending)&&
+                    await digest({...current,history:target})===s.localDigest&&
+                    v.review.projection.differences.length===0&&
+                    equal(boundary(),b)&&writerGate.boundaryState(b)==="committed",
+                    "ROUTE_DEVICE_LOCAL_BOUNDARY");
+                await p.apply(v.review.projection);
+                return copy(snapshot().history);
+            });
+        }
+
         function inspectSuperseded(){
             check(outbound,"UNIFIED_WORK_CONFIG");
 
@@ -838,13 +1113,33 @@
             return withProjection(async(p,m)=>{
                 const s=outbound?await state():null;
                 const had=await p.pending();
+                const b=boundary();
+                if(b?.kind==="compound-address-delete")
+                    check(had&&s&&!s.pending&&deletionMapping(b,m)&&
+                        await digest(boundaryBefore(b))===s.localDigest,"ROUTE_DEVICE_LOCAL_BOUNDARY");
 
                 check(!s?.pending||had,
                     "ROUTE_DEVICE_PENDING");
 
-                const result=await p.recover();
+                let result;
+                try{result=await p.recover();}
+                catch(error){
+                    if(!outbound||!had||error?.code!=="LOCAL_WORK_TARGET_CHANGED"||!s||s.pending)throw error;
+                    const r=await remote(m);
+                    const basis=await conflictBase(s,r,m);
+                    const review=await p.inspectSuperseded(reviewedTarget(basis,r,m));
+                    // The existing exact journal review already verifies
+                    // revision, original basis and every partial local write.
+                    // Auto-replace only when no gig/planning row would change
+                    // and no distinct newer local preview would be lost.
+                    if(!semantic(review.current.gigs,review.proposed.gigs)||
+                        !semantic(review.current.planning,review.proposed.planning)||
+                        (review.current.history.pending&&
+                            !await verifiedReceivedPreview(s,r,m,review.current,true)))throw error;
+                    result=await p.acceptSuperseded(review);
+                }
                 const {snapshot:_snapshot,...status}=result;return status;
-            });
+            },true,false,false,true,true);
         }
         function canonicalRoute(current,m){
             return portable.capture(current.history,work.capture(current.history,current.gigs,current.planning),m,timingContextForDay,crypto);
@@ -905,16 +1200,17 @@
                 const pendingOnly={...before,history:{...before.history,pending:prior.pending}};
                 let proven=await digest(pendingOnly)===acknowledged;
                 if(!proven){
-                    const priorHistory=timing===undefined?prior:
-                        (await portable.project(tip.payload,m,timingContextForDay,crypto)).history;
-                    proven=await digest({...before,history:priorHistory})===acknowledged;
+                    // The initiating owner explicitly authorized discarding
+                    // the old plan. Prove the acknowledged work basis, not
+                    // an exact copy of the superseded local route.
+                    const projected=timing===undefined?device.toLocalState(plain,m):
+                        await portable.project(tip.payload,m,timingContextForDay,crypto);
+                    proven=await matchesReplacementBasis(acknowledged,projected,before,current.history);
                 }
                 if(!proven)return false;
                 const ids=new Set(m.references.map(ref=>ref.localId));
-                let next=routes.startPendingRoute(before.history,ids,
-                    routes.normalizeRouteHistory(current.history).dayContext).history;
-                for(const gig of before.gigs)if(gig.routeIncluded)
-                    next=routes.setGigRouteMembership(next,gig,true,ids);
+                const next=routes.startPendingRoute(before.history,ids,
+                    routes.normalizeRouteHistory(current.history).dayContext,before.gigs).history;
                 const expected=routes.prepareRouteHistoryWrite({getItem:()=>b.before.history},next,ids);
                 const comparable=h=>{
                     const value=copy(h);
@@ -938,6 +1234,7 @@
                 const b=boundary(),compound=b?.kind==="compound-gig"&&
                     b.event.kind==="route"&&b.event.action==="clear-manual-work";
                 const planCompound=b?.kind==="compound-plan",scheduled=b?.kind==="compound-scheduled";
+                const explicitClear=b?.kind==="route-slot"&&ownerAction==="clear-plan";
                 if(!b&&(routeWrite===true||clearIndependentSelections===true)&&writerGate?.readBoundary){
                     // A slot notification without a write-ahead record is
                     // a no-op only if the exact acknowledged tip matches.
@@ -965,27 +1262,45 @@
                         return {pending:!!root.pending};
                     }
                     check(phase==="committed","ROUTE_DEVICE_LOCAL_BOUNDARY");
-                    if(await digest(current)===acknowledged){
+                    const alreadyStagedClear=explicitClear&&root.pending&&
+                        membership.isClearedPlan((await queueTip(root)).payload);
+                    if((!explicitClear||alreadyStagedClear)&&await digest(current)===acknowledged){
                         // Staging committed before a restart; never duplicate it.
                         writerGate.clearBoundary(b);
                         return {pending:!!root.pending};
                     }
-                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged;
+                    const beforeMatches=await digest(boundaryBefore(b))===acknowledged||
+                        !root.pending&&!b.localOnlyBefore&&
+                        await verifiedDerivedTiming(root,m,boundaryBefore(b));
                     const verifiedStart=ownerAction==="workbook-start"&&
                         (b.localOnlyBefore||!beforeMatches)&&
                         await acknowledgedWorkbookStart(root,b,m,current,acknowledged);
-                    if(b.localOnlyBefore&&!verifiedStart){
-                        // Preserve the local result and the original fence;
-                        // the operator can still review it through the
-                        // existing recovery controls. No intent was staged.
-                        writerGate.restoreLocalOnly(b);
-                        check(false,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    let verifiedPending=false;
+                    if(ownerAction==="workbook-pending"&&b.localOnlyBefore){
+                        const tip=root.pending?await queueTip(root):root;
+                        const {timing:_timing,...plain}=tip.payload;
+                        const prior=device.toLocalState(plain,m).history;
+                        verifiedPending=!!current.history.pending&&
+                            await digest({...current,history:{...current.history,pending:prior.pending}})===acknowledged;
                     }
-                    check(beforeMatches||verifiedStart,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    if(explicitClear){
+                        check(current.history.pending===null&&emptyActive(current.history),"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    }else{
+                        if(b.localOnlyBefore&&!verifiedStart&&!verifiedPending){
+                            writerGate.restoreLocalOnly(b);
+                            check(false,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                        }
+                        check(beforeMatches||verifiedStart||verifiedPending,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+                    }
                 }
                 const payload=await canonicalRoute(current,m);
                 let s=root,queuedState=null;
-                if(root.pending&&(compound||planCompound||scheduled||b?.kind==="route-slot"&&ownerAction!=="route-slot")){
+                if(explicitClear&&root.pending){
+                    check(root.pending.proof===null&&root.pending.receipt===null&&await routeOnlyQueue(root,true),
+                        "ROUTE_DEVICE_PENDING");
+                    const {tail:_tail,...base}=root;
+                    s={...base,pending:null};
+                }else if(root.pending&&(compound||planCompound||scheduled||b?.kind==="route-slot"&&ownerAction!=="route-slot")){
                     // The recorded before snapshot was verified above.
                     // Keep all prior queue entries immutable and append
                     // this exact owner transition rather than coalescing.
@@ -1049,14 +1364,14 @@
                             row.planning??null),"UNIFIED_WORK_LOCAL_CHANGED");
                     }
                 }
-                if(semantic(expected,s.payload)&&!s.pending){
+                if(semantic(expected,s.payload)&&!s.pending&&!explicitClear){
                     check(!b,"ROUTE_DEVICE_LOCAL_BOUNDARY");
                     return {pending:false};
                 }
                 const result=await stage(s,m,current,{payload,...(transfers.length?{transfers}:{})},expected,queuedState);
                 if(b)writerGate.clearBoundary(b);
                 return result;
-            },isConnected()===true);
+            },isConnected()===true,false,true);
         }
         function captureGigOwner(event){
             check(exact(event,["kind","action","before","after",
@@ -1117,24 +1432,37 @@
             const acknowledged=root.tail?.at(-1)?.localDigest??root.pending?.localDigest??root.localDigest;
             const current=snapshot();
             const scheduled=b.kind==="compound-scheduled",localOnly=b.localOnly===true;
+            const wholeClear=b.kind==="compound-gig"&&b.event.kind==="route"&&
+                clear.isWholePlanClear(boundaryBefore(b).history,JSON.parse(b.after.history));
             if(scheduled)check(gigOwner.verifyScheduledLocal?.(b)===true,"ROUTE_DEVICE_LOCAL_BOUNDARY");
-            if(phase==="prepared"&&!scheduled&&!localOnly){
+            if(phase==="prepared"&&!scheduled&&!localOnly&&!wholeClear){
                 check(await digest(current)===await digest(boundaryBefore(b)),"ROUTE_DEVICE_LOCAL_BOUNDARY");
                 writerGate.clearBoundary(b);
                 return {done:true,current};
             }
-            check(phase==="partial"||phase==="committed"||(scheduled||localOnly)&&phase==="prepared","ROUTE_DEVICE_LOCAL_BOUNDARY");
+            check(phase==="partial"||phase==="committed"||(scheduled||localOnly||wholeClear)&&phase==="prepared","ROUTE_DEVICE_LOCAL_BOUNDARY");
             if(phase==="committed"&&!b.localOnly&&await digest(current)===acknowledged){
                 writerGate.clearBoundary(b);
                 return {done:true,current};
             }
-            check(localOnly||await digest(boundaryBefore(b))===acknowledged,"ROUTE_DEVICE_LOCAL_BOUNDARY");
+            let beforeMatches=await digest(boundaryBefore(b))===acknowledged;
+            if(!beforeMatches&&!localOnly&&wholeClear){
+                // Confirmed full retirement may discard an unpublished route
+                // preview, never an unrelated unacknowledged gig edit.
+                const tip=root.pending?await queueTip(root):root;
+                const {timing,...plain}=tip.payload;
+                const prior=timing===undefined?device.toLocalState(plain,m):
+                    await portable.project(tip.payload,m,timingContextForDay,crypto);
+                beforeMatches=await matchesReplacementBasis(acknowledged,prior,boundaryBefore(b),
+                    JSON.parse(b.after.history));
+            }
+            check(localOnly||beforeMatches,"ROUTE_DEVICE_LOCAL_BOUNDARY");
             const ids=new Set(m.references.map(r=>r.localId));
             const history=JSON.parse(b.after.history),gigs=JSON.parse(b.after.gigs??"[]"),
                 planning=JSON.parse(b.after.planning??"[]");
             check(semantic(history,copy(routes.normalizeRouteHistory(history,ids)))&&
                 (b.kind==="compound-plan"||gigs.every(g=>ids.has(g.stopId))),"ROUTE_DEVICE_GENERATION");
-            if(scheduled||localOnly||phase==="partial")writerGate.finishCompound(b,{
+            if(scheduled||localOnly||phase==="partial"||wholeClear&&phase==="prepared")writerGate.finishCompound(b,{
                 gigs:()=>gigOwner.applySyncGigs(current.gigs,gigs),
                 planning:()=>planningOwner.applySyncPlanning(current.planning,planning),
                 history:()=>routes.writeRouteHistory(routeStorage,routes.markRestoreReplacement(history),ids),
@@ -1338,6 +1666,68 @@
                 return commit({gigIntent},{...s.payload,independentGigs:result.gigs});
             },isConnected()===true);
         }
+        // An empty plan can retain an export watermark, but no route work.
+        const emptyActive=history=>membership.isClearedPlan({
+            history:{...history,pending:null},generations:{}
+        });
+        function retirementTarget(s,r){
+            const before=s.payload.history,target=r.target.history;
+            return r.base.revision>s.base.revision&&(
+                target.pending===null&&target.activePlan?.planId!==before.activePlan?.planId||
+                emptyActive(target)&&(!emptyActive(before)||!!before.pending||!!target.pending)
+            );
+        }
+        function locallyCleared(current){
+            return boundary()?.kind==="local-only"&&current.history.pending===null&&emptyActive(current.history);
+        }
+        // Validate every queued operation for independent changes. Obsolete
+        // route snapshots need neither exact old route bytes nor old mappings.
+        async function routeOnlyQueue(s,explicitClear=false){
+            if(!s.pending)return null;
+            const oldPlan=s.payload.history.activePlan?.planId;
+            const rows=payload=>orderedWork(payload.work?.gigs??[],payload.work?.planning??[]);
+            let tip=s;
+            for(const entry of [s.pending,...(s.tail??[])]){
+                if(!Object.hasOwn(entry.operation,"payload")||Object.hasOwn(entry.operation,"gigIntent")||
+                    (entry.operation.transfers??[]).length)return null;
+                const next=await expectedPayload(tip,entry);
+                if((!explicitClear&&next.history.activePlan?.planId!==oldPlan)||
+                    !semantic(rows(next),rows(tip.payload))||
+                    !semantic(next.independentGigs??[],tip.payload.independentGigs??[]))return null;
+                tip={...tip,payload:next};
+            }
+            return tip;
+        }
+        // Review independent rows without projecting retired workbook stops.
+        function retirementWork(s,m){
+            const mapGig=(gig,generation)=>{
+                const ref=m.references.find(v=>v.serverId===gig.stopId&&v.generation===generation);
+                return ref?{...gig,stopId:ref.localId}:null;
+            };
+            return {work:{gigs:(s.payload.work?.gigs??[]).map(g=>mapGig(g,s.payload.generations[g.stopId])).filter(Boolean),
+                planning:s.payload.work?.planning??[]},
+                independentGigs:(s.payload.independentGigs??[]).flatMap(row=>{
+                    const gig=mapGig(row.gig,row.generation);
+                    return gig?[{...row,gig}]:[];
+                })};
+        }
+        async function adoptSupersededQueue(s,r,m,p){
+            if(!retirementTarget(s,r))return false;
+            const current=snapshot(),cleared=locallyCleared(current);
+            if(boundary()&&!cleared)return false;
+            const tip=await routeOnlyQueue(s,cleared);
+            if(!tip)return false;
+            if(!cleared){
+                if(!s.payload.history.activePlan||current.history.activePlan?.planId!==s.payload.history.activePlan.planId)return false;
+                if(current.history.pending&&!await verifiedReceivedPreview(s,r,m,current,true))return false;
+            }
+            const basis=await conflictBase(s,r,m);
+            if(r.base.revision<=basis.base.revision)return false;
+            const review=await automaticReview(p,basis,r,m,current,retirementWork(basis,m));
+            // Retire queue and old route together through the existing journal.
+            await p.apply(review);
+            return true;
+        }
         function resumeOutbound(){
             check(outbound,"UNIFIED_WORK_CONFIG");
             return withProjection(async(p,m)=>{
@@ -1345,12 +1735,22 @@
                 let s=await state();check(s&&s.addressEpoch===m.workspaceEpoch,"ROUTE_DEVICE_JOIN");
                 if(!s.pending)return {pending:false};
                 for(let n=0;n<DRAIN_LIMIT;n++){
-                    const pending=s.pending;
+                    const pending=s.pending,received=!!pending.receipt;
+                    // Receive retirement before validating or replaying
+                    // obsolete route references.
+                    const expected=await expectedPayload(s,pending);
+                    const invalidatesTiming=Array.isArray(s.payload.timing)&&
+                        Array.isArray(expected.timing)&&expected.timing.length<s.payload.timing.length&&
+                        expected.timing.every(row=>s.payload.timing.some(old=>semantic(row,old)));
+                    const observed=await remote(m,{unchangedBase:invalidatesTiming?s.base:null});
+                    progress(s,observed,m);
+                    if(await adoptSupersededQueue(s,observed,m,p))
+                        return {pending:false,localChanged:false,projected:true};
                     requireMappedPayload(s.payload,m);
-                    requireMappedPayload(await expectedPayload(s,pending),m);
+                    requireMappedPayload(expected,m);
                     await device.dispatchPending(pending,s.base,{transport,online,receiptValid,
-                        readBase:async()=>{const r=await remote(m);progress(s,r,m);return r.base;},persist:()=>persist(s)});
-                    const r=await remote(m);progress(s,r,m);
+                        readBase:async()=>observed.base,persist:()=>persist(s)});
+                    const r=received?observed:await remote(m);progress(s,r,m);
                     check(r.base.revision===pending.receipt.receipt.revision&&r.base.digest===pending.receipt.digest&&
                         await digest(r.payload)===pending.expectedDigest,"ROUTE_DEVICE_REMOTE_CHANGED");
                     const next=await acknowledgment(r,m,pending.localDigest);
@@ -1391,14 +1791,11 @@
         function recoverRouteWrite(event=null){
             const b=boundary(),action=b?.action??"route-slot";
             check(!event||semantic(event,{kind:"route",action}),"ROUTE_DEVICE_LOCAL_BOUNDARY");
-            return captureRoute({coalesceUnsent:true,routeWrite:true,ownerAction:action});
+            return captureRoute({coalesceUnsent:true,routeWrite:true,ownerAction:action,retainSelection:action==="clear-plan"});
         }
         function localReviewStatus(){
             return serial(async()=>{
                 const s=await state();
-                const journalKey="active-route-local-work:"+JSON.stringify(
-                    Object.fromEntries(["environment","workspaceId","subject","deviceId"].map(k=>[k,scope[k]]))
-                );
                 if(await store.read(journalKey)!==null)return {recovery:true};
                 const b=boundary();
                 if(!s)return {joined:false,...(b?{boundary:b.kind}:{})};
@@ -1409,7 +1806,7 @@
         }
         function status(){return serial(async()=>{const s=await state();return {joined:!!s,pending:!!s?.pending};});}
         return Object.freeze({inspect,inspectOperator,inspectUncapturedRoute,stageUncapturedRoute,inspectLocalJoin,joinLocal,inspectPristineMigration,joinPristineMigration,receiveNewer,apply,recover,captureRoute,captureGig,captureGigOwner,capturePlanningOwner,recoverRouteWrite,recoverWorkWrite,resumeOutbound,
-            inspectConflict,acceptRemote,
+            inspectConflict,acceptRemote,discardInterruptedRoute,
             inspectSuperseded,acceptSuperseded,status,localReviewStatus});
     }
     return Object.freeze({createUnifiedWorkRuntime});

@@ -12,10 +12,10 @@ const app = read("app.js");
 const googleBrowser = read("google-route-browser.js");
 
 function routeTools() {
-    const start = html.indexOf('<details class="plannerUtilities">');
-    const end = html.indexOf("</details>", start);
+    const start = html.indexOf('<div class="plannerUtilities">');
+    const end = html.indexOf('<div id="googleRouteSignIn"', start);
     assert.ok(start > -1 && end > start, "Route tools dropdown exists");
-    return html.slice(start, end + "</details>".length);
+    return html.slice(start, end);
 }
 
 test("both optimizers and Google sign-in live near the top inside route tools", () => {
@@ -34,12 +34,12 @@ test("both optimizers and Google sign-in live near the top inside route tools", 
     ]) {
         assert.equal(html.split('id="' + id + '"').length - 1, 1, id + " stays unique");
     }
-    assert.ok(html.indexOf('id="googleRouteSignIn"') > html.indexOf("</details>"));
+    assert.ok(html.indexOf('id="googleRouteSignIn"') > html.indexOf('id="routeClearTools"'));
     assert.ok(html.indexOf('id="googleRouteSignIn"') < html.indexOf('id="routePlanControls"'));
     assert.doesNotMatch(tools, /id="googleRouteSignIn"/,
         "sign-in remains renderable even when dropdown is closed");
     assert.match(tools, /id="routeOptimizeFeedback"[^>]*role="status"[^>]*aria-live="polite"/);
-    assert.ok(html.indexOf('id="routePlanControls"') > html.indexOf('<details class="plannerUtilities">'));
+    assert.ok(html.indexOf('id="routePlanControls"') > html.indexOf('<div class="plannerUtilities">'));
 });
 
 test("general route status remains outside the dropdown for non-optimization actions", () => {

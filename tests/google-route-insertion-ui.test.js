@@ -213,16 +213,16 @@ test("the existing Google optimize action is separate and the new saved-stop con
     assert.match(html, /id="googleInsertStopChoice"/);
     assert.match(html, /id="googleInsertStop"/);
     const driving = html.indexOf('<section class="plannerActionSection"');
-    const panelStart = html.indexOf('<details id="manualRouteInsertion">', driving);
+    const panelStart = html.indexOf('<details id="manualRouteInsertion" class="frnDisclosure">', driving);
     const panelEnd = html.indexOf("</details>", panelStart);
     const drivingEnd = html.indexOf("</section>", driving);
     assert.ok(driving >= 0 && driving < panelStart && panelStart < panelEnd && panelEnd < drivingEnd);
     const panel = html.slice(panelStart, panelEnd);
-    assert.match(panel, /Add Job to Current Route/);
-    assert.match(panel, /Select Google Route above/);
-    assert.match(panel, /Continue or Cancel/);
-    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Enter New Address/);
-    assert.match(panel, /Manual Gigs and Include in Route/);
+    assert.match(panel, /Add Stop to Route/);
+    assert.match(panel, /Select Google Route/);
+    assert.match(panel, /or cancel/);
+    assert.match(panel, /id="manualRouteNewAddress"[^>]*>Use Entered Address/);
+    assert.match(panel, /Manual Jobs and Include in Route/);
     for (const id of ["googleInsertStopSearch", "googleInsertStopCity", "googleInsertStopCounty", "googleInsertStopChoice", "googleInsertStop"]) {
         assert.match(panel, new RegExp('id="' + id + '"'));
         assert.equal(html.split('id="' + id + '"').length - 1, 1);
@@ -251,8 +251,11 @@ async function runAuthenticatedInsertion({
     originEcho = true,
     missingHome = false,
     signedIn = true,
+    bulk = false,
+    insertionDecision = null,
 } = {}) {
     let authorize = null;
+    let requestCount = 0;
     let insertClick = null;
     let applied = null;
     let request = null;
@@ -283,6 +286,8 @@ async function runAuthenticatedInsertion({
                 position: elements.googleInsertionPreviewPosition.textContent,
                 map: elements.googleInsertionPreviewMap.textContent,
                 backtrack: elements.googleInsertionPreviewBacktrack.textContent,
+                detailsOpen: elements.googleInsertionPreviewDetails.open,
+                detailsSummaryHidden: elements.googleInsertionPreviewDetailsSummary.hidden,
             };
             assert.equal(applied, null, "opening the preview must not commit a route");
             if (changeDuringPreview) guard = "changed";
@@ -307,6 +312,8 @@ async function runAuthenticatedInsertion({
         manualRouteInsertionStatus: { set textContent(value) { localMessages.push(value); } },
         googleInsertionPreviewDialog: previewDialog,
         googleInsertionPreviewAddress: { textContent: "" },
+        googleInsertionPreviewDetails: { open: true },
+        googleInsertionPreviewDetailsSummary: { hidden: false },
         googleInsertionPreviewPosition: { textContent: "" },
         googleInsertionPreviewMap: { textContent: "" },
         googleInsertionPreviewBacktrack: { textContent: "", dataset: {} },
@@ -327,6 +334,7 @@ async function runAuthenticatedInsertion({
         },
         localStorage: { getItem() { return null; } },
         addEventListener() {},
+        FMRGoogleRouteBrowser: {},
         FMRRouting: require("../routing.js"),
         FMRRemainingReplan: require("../remaining-replan.js"),
         FMRAssumedRouteLocation: {
@@ -334,6 +342,11 @@ async function runAuthenticatedInsertion({
         },
         FMRRouteHistory: {
             readRouteHistory() { return history; },
+            googleInsertionWorkbookSnapshot(_history, selected) {
+                if (!bulk) return null;
+                assert.deepEqual(selected, ["s1", "new", "new2"]);
+                return { routeIds: ["s1", "s2", "new", "new2"] };
+            },
             validateDayContext(value) {
                 return { ok: true, dayContext: value };
             },
@@ -343,8 +356,9 @@ async function runAuthenticatedInsertion({
                 return {
                     complete: true,
                     stops: [
-                        { stopId: "s1", serviceMinutes: 5, items: [] },
+                        { stopId: "s1", serviceMinutes: bulk ? 10 : 5, items: [] },
                         { stopId: "s2", serviceMinutes: 5, items: [] },
+                        ...(bulk ? [{ stopId: "new", serviceMinutes: 5 }, { stopId: "new2", serviceMinutes: 5 }] : []),
                     ],
                 };
             },
@@ -365,6 +379,7 @@ async function runAuthenticatedInsertion({
                     dayId: "day",
                     originalIds: ["s1", "s2"],
                     newStopId,
+                    decision: insertionDecision,
                     guard,
                 };
             },
@@ -377,9 +392,11 @@ async function runAuthenticatedInsertion({
                     stops: [
                         { id: "s1", address: "100 Main St" },
                         { id: "s2", address: "200 Main St" },
-                        { id: newStopId, address: "150 New Ave" },
+                        { id: bulk ? "new" : newStopId, address: "150 New Ave" },
+                        ...(bulk ? [{ id: "new2", address: "250 New Ave" }] : []),
                     ],
-                    insertion: { newStopId },
+                    insertion: bulk ? { newStopIds: ["new", "new2"] } : { newStopId },
+                    ...(bulk ? { workbookAdditionIds: newStopId } : {}),
                 };
             },
             applyGoogleInsertionResult(value) {
@@ -402,6 +419,7 @@ async function runAuthenticatedInsertion({
     globalThis.fetch = async (url, options) => {
         assert.match(url, /\/optimize$/);
         request = JSON.parse(options.body);
+        requestCount++;
         if (changeDuringCalculation) guard = "changed";
         return {
             ok: true,
@@ -410,7 +428,7 @@ async function runAuthenticatedInsertion({
                 return {
                     requestId: request.requestId,
                     ...(request.origin && originEcho ? { origin: request.origin } : {}),
-                    orderedStopIds: ["s1", "new", "s2"],
+                    orderedStopIds: bulk ? ["new2", "s1", "new", "s2"] : ["s1", "new", "s2"],
                     skippedStopIds: [],
                     totalDistanceMeters: 16093,
                     totalDurationSeconds: 1800,
@@ -421,11 +439,12 @@ async function runAuthenticatedInsertion({
     try {
         assert.equal(GoogleBrowser.initializeBrowserUi(root), true);
         if (signedIn) await authorize({ credential: "approved-test-token" });
-        await insertClick();
+        if (bulk) await root.FMRGoogleRouteBrowser.findBestPosition(["s1", "new", "new2"]);
+        else await insertClick();
     } finally {
         globalThis.fetch = originalFetch;
     }
-    return { applied, request, status, preview: previewSnapshot, localMessages };
+    return { applied, request, requestCount, status, preview: previewSnapshot, localMessages };
 }
 
 test("signed-in insertion sends the unchanged two-stop chain plus new address and applies only the validated answer", async () => {
@@ -498,7 +517,7 @@ test("new stop review requires Continue and Cancel controls before a route write
     ]) {
         assert.match(html, new RegExp('id="' + id + '"'));
     }
-    assert.match(html, /google-route-browser\.js\?v=1\.13\.3/);
+    assert.match(html, /google-route-browser\.js\?v=\d+\.\d+\.\d+/);
 });
 
 
@@ -647,7 +666,7 @@ test("signed-in field insertion uses a chosen origin, previews it and preserves 
     assert.deepEqual(r.request.home, { latitude: 35, longitude: -99 });
     assert.deepEqual(r.request.insertion, { newStopId: "new" });
     assert.deepEqual(r.applied.response.orderedStopIds, ["s1", "new", "s2"]);
-    assert.match(r.preview.position, /Start: Heading Here — 200 Main St/);
+    assert.match(r.preview.position, /Start: 200 Main St/);
     assert.equal(r.applied.schedule, null);
 });
 
@@ -815,7 +834,7 @@ test("actual field insertion bridge refuses a mismatched origin or changed assum
     const changed = f.h.storage.count();
     assert.throws(() => f.sandbox.bridge.applyGoogleInsertionResult({
         expected, request, response: { ...response, origin: request.origin },
-    }), /Heading Here changed/);
+    }), /Saved location changed/);
     assert.equal(f.h.storage.count(), changed);
 });
 
@@ -840,4 +859,343 @@ test("insertion feedback is local throughout progress, preview, success, cancell
     assert.equal(unauthorized.request, null);
     assert.equal(unauthorized.applied, null);
     assert.match(unauthorized.localMessages.at(-1), /Sign in with the company Google account first/);
+});
+
+test("manual gig insertion moves the existing physical stop once, retaining all work and completion", () => {
+    const h = setup();
+    let current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.setGigRouteMembership(h.current(), { id: "NEW-GIG", stopId: "new" }, true, ids), ids);
+    current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.setGigRouteMembership(current, { id: "SECOND-GIG", stopId: "new" }, true, ids), ids);
+    current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.setGigRouteMembership(current, { id: "SHARED-GIG", stopId: "s2" }, true, ids), ids);
+    current = RouteHistory.writeRouteHistory(h.storage,
+        RouteHistory.completeActivePlanStop(current, "s1", ids), ids);
+    assert.deepEqual(current.google.routeIds, ["s2", "s3", "new"]);
+    assert.equal(RouteHistory.canInsertSavedStop(current, "new"), false);
+    assert.equal(RouteHistory.canInsertSavedStop(current, "new", { repositionGig: true }), true);
+    for (const id of ["s1", "s2", "s3"]) {
+        assert.equal(RouteHistory.canInsertSavedStop(current, id, { repositionGig: true }), false);
+    }
+    const input = {
+        planId: current.activePlan.planId, planRevision: current.activePlan.revision,
+        dayId: current.activePlan.activeDayId, originalIds: current.google.routeIds.slice(),
+        newStopId: "new", orderedIds: ["s2", "new", "s3"],
+    };
+    const raw = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const count = h.storage.count();
+    for (const orderedIds of [["s3", "new", "s2"], ["s2", "new", "new"], ["s2", "s3"]]) {
+        assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, { ...input, orderedIds }, ids), /order/);
+    }
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage,
+        { ...input, newStopId: "s2", orderedIds: ["s3", "s2", "new"] }, ids), /no longer available/);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), raw);
+    assert.equal(h.storage.count(), count);
+    const result = RouteHistory.commitGoogleInsertion(h.storage, input, ids);
+    assert.equal(h.storage.count(), count + 1);
+    assert.deepEqual(result.google, { ...current.google, routeIds: input.orderedIds, optimizationStatus: "google_optimized", schedule: null });
+    assert.deepEqual(result.basic, current.basic);
+    assert.deepEqual(result.activePlan.workItems, current.activePlan.workItems);
+    assert.deepEqual(result.activePlan.standaloneStops, current.activePlan.standaloneStops);
+    assert.deepEqual(result.activePlan.days[0].completedWorkItems, current.activePlan.days[0].completedWorkItems);
+    assert.deepEqual(result.pending, current.pending);
+    assert.deepEqual(h.current().google.gigIdsByStopId.new, ["NEW-GIG", "SECOND-GIG"]);
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, input, ids), /route changed during calculation/);
+    assert.equal(h.storage.count(), count + 1);
+});
+
+test("actual gig placement uses default and explicit durations without saving planning, keeping the original route until Apply", async () => {
+    const f = fieldAppFixture();
+    let current = RouteHistory.writeRouteHistory(f.h.storage,
+        RouteHistory.setGigRouteMembership(f.h.current(), { id: "NEW-GIG", stopId: "new" }, true, ids), ids);
+    const replan = RouteHistory.prepareRemainingReplan(f.h.storage, "google", ids);
+    current = RouteHistory.commitRemainingReplan(f.h.storage, replan, ["s1", "new", "s2", "s3"], ids);
+    f.setHeading("s2");
+    const selecting = f.sandbox.chooseGoogleInsertionOrigin("new");
+    f.get("googleInsertionUseHeading").click();
+    const choice = await selecting;
+    const expected = f.sandbox.googleInsertionContext("new", choice);
+    const snapshot = f.sandbox.prepareGoogleInsertionSnapshot("new", choice);
+    assert.deepEqual(Array.from(snapshot.stops, s => s.id), ["s1", "s2", "s3", "new"]);
+    const before = f.h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const count = f.h.storage.count();
+    const root = {
+        localStorage: f.h.storage, FMRRouteHistory: RouteHistory,
+        FMRRemainingReplan: require("../remaining-replan.js"),
+        FMRWorkItemPlanningRuntime: { projectRoute(route) {
+            assert.deepEqual(route.gigIdsByStopId.new, ["NEW-GIG"]);
+            assert.deepEqual(route.routeIds, ["s1", "new", "s2", "s3"]);
+            return require("../route-work-planning.js").buildRoutePlanningProjection(route, [
+                require("../work-item-planning.js").createPlanningRecord({
+                    kind: "gig", workItemId: "GIG-3", serviceMinutes: 17,
+                }),
+            ]);
+        } },
+        FMRWorkdayContext: {},
+    };
+    const prepared = await GoogleBrowser.prepareTimeAwareSnapshot({
+        prepareGoogleInsertionSnapshot: f.sandbox.prepareGoogleInsertionSnapshot,
+    }, { root, insertionStopId: "new", fieldOrigin: choice, enforceHomeBy: false });
+    assert.equal(prepared.snapshot.stops.find(s => s.id === "new").serviceDurationSeconds, 300);
+    assert.equal(prepared.snapshot.stops.find(s => s.id === "s3").serviceDurationSeconds, 1020);
+    const request = GoogleBrowser.buildBrowserRequest(prepared.snapshot, "gig-placement");
+    assert.equal(new Set(request.stops.map(s => s.id)).size, 4);
+    assert.equal(f.h.storage.getItem(RouteHistory.STORAGE_KEY), before);
+    assert.equal(f.h.storage.count(), count);
+    const response = { requestId: request.requestId, origin: request.origin,
+        orderedStopIds: ["s1", "s2", "new", "s3"], totalDistanceMeters: 1000, totalDurationSeconds: 100 };
+    f.sandbox.bridge.applyGoogleInsertionResult({ expected, request, response });
+    assert.equal(f.h.storage.count(), count + 1);
+    const result = f.h.current();
+    assert.deepEqual(result.google.routeIds, response.orderedStopIds);
+    assert.deepEqual(result.google.gigIdsByStopId, current.google.gigIdsByStopId);
+    assert.deepEqual(result.basic, current.basic);
+});
+
+test("existing Workbook panel shows the added address and Find Best Position, then disappears on acceptance", () => {
+    const vm = require("node:vm");
+    const fragment = app.slice(app.indexOf("function renderNewRouteAvailable()"), app.indexOf("async function addPendingWorkbookJob()"));
+    const h = setup();
+    const current = h.current();
+    const sourceUpdatedAt = "2026-11-20T16:00:00.000Z";
+    const staged = RouteHistory.stageWorkbookRoute(current, ["new"], sourceUpdatedAt, ids,
+        { new: ["NEW-ORDER"] }, { new: { expectedPay: 10, expectedPayComplete: true } },
+        null, current.google.sourceUpdatedAt).history;
+    RouteHistory.writeRouteHistory(h.storage, staged, ids);
+    const context = { routeHistory: h.current(), googleInsertionBusy: false,
+        jobs: [{ id: "new", address: "150 New Ave" }], FMRRouteHistory: RouteHistory,
+        els: { newRouteAvailable: {}, newRouteAvailableStatus: {}, startNewRoute: {} } };
+    vm.runInNewContext(fragment + "\nthis.render = renderNewRouteAvailable;", context);
+    context.render();
+    assert.equal(context.els.newRouteAvailable.hidden, false);
+    assert.equal(context.els.newRouteAvailableStatus.textContent, "New Job Available — 150 New Ave");
+    assert.equal(context.els.startNewRoute.textContent, "Find Best Position");
+    assert.equal(context.els.startNewRoute.disabled, false);
+    const pending = h.current();
+    context.routeHistory = RouteHistory.commitGoogleInsertion(h.storage, {
+        ...h.insertion(), planRevision: pending.activePlan.revision,
+    }, ids);
+    context.render();
+    assert.equal(context.els.newRouteAvailable.hidden, true);
+    assert.equal(context.els.startNewRoute.textContent, "Start New Route");
+});
+
+test("bulk workbook action submits one request, reviews all new positions, and attaches work without another shipment", async () => {
+    const result = await runAuthenticatedInsertion({ bulk: true });
+    assert.equal(result.requestCount, 1);
+    assert.deepEqual(result.request.insertion, { newStopIds: ["new", "new2"] });
+    assert.deepEqual(result.request.stops.map(stop => [stop.id, stop.serviceDurationSeconds]),
+        [["s1", 600], ["s2", 300], ["new", 300], ["new2", 300]]);
+    assert.deepEqual(result.applied.response.orderedStopIds, ["new2", "s1", "new", "s2"]);
+    assert.deepEqual(result.applied.expected.newStopId, ["s1", "new", "new2"]);
+    assert.equal(result.preview.address, "2 new stops · Work added at 1 existing stop. Existing stop order preserved.");
+    assert.equal(result.preview.detailsOpen, false);
+    assert.equal(result.preview.detailsSummaryHidden, false);
+    assert.match(result.preview.position, /150 New Ave[\s\S]*250 New Ave[\s\S]*100 Main St \(existing stop\)/);
+    assert.match(result.preview.position, /Proposed Map/);
+    assert.equal(result.preview.map, "");
+    assert.match(result.status, /Workbook jobs inserted/);
+    for (const options of [{ decision: "cancel" }, { changeDuringCalculation: true }, { changeDuringPreview: true }]) {
+        const rejected = await runAuthenticatedInsertion({ bulk: true, ...options });
+        assert.equal(rejected.requestCount, 1);
+        assert.equal(rejected.applied, null);
+    }
+});
+
+test("actual Workbook button passes all eligible pending addresses once and directly commits existing-stop-only work", async () => {
+    const f = fieldAppFixture();
+    const vm = require("node:vm");
+    const { sandbox, h } = f;
+    sandbox.els = { newRouteAvailable: {}, newRouteAvailableStatus: {}, startNewRoute: {}, workbookRouteCheckStatus: {} };
+    sandbox.googleInsertionBusy = false;
+    const choices = [];
+    sandbox.FMRGoogleRouteBrowser = { async findBestPosition(selected) { choices.push(Array.from(selected)); } };
+    const start = app.indexOf("function renderNewRouteAvailable()");
+    const end = app.indexOf("function renderHome()", start);
+    vm.runInNewContext(app.slice(start, end), sandbox);
+    const stage = (stopIds, orderIds, stamp) => {
+        const current = h.current();
+        const next = RouteHistory.stageWorkbookRoute(current, stopIds, stamp, ids, orderIds,
+            null, null, current.google.sourceUpdatedAt).history;
+        sandbox.routeHistory = RouteHistory.writeRouteHistory(h.storage, next, ids);
+    };
+    stage(["new", "s2"], { new: ["NEW"], s2: ["S2-NEW"] }, "2026-11-20T15:00:00.000Z");
+    sandbox.renderNewRouteAvailable();
+    assert.match(sandbox.els.newRouteAvailableStatus.textContent, /2 jobs at 2 stops/);
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(choices, [["new", "s2"]]);
+    assert.deepEqual(h.current().pending.routeIds, ["new", "s2"]);
+    // New exact assignments at existing stops are one route write, no optimization.
+    stage(["s1", "s2"], { s1: ["S1-NEW"], s2: ["S2-NEW"] }, "2026-11-20T16:00:00.000Z");
+    const writes = h.storage.count();
+    await sandbox.addPendingWorkbookJob();
+    assert.equal(h.storage.count(), writes + 1);
+    assert.equal(choices.length, 1);
+    assert.equal(h.current().pending, null);
+    assert.deepEqual(h.current().google.routeIds, ["s1", "s2", "s3"]);
+    assert.deepEqual(h.current().google.orderIdsByStopId.s1, ["ORDER-1", "S1-NEW"]);
+    assert.deepEqual(h.current().google.orderIdsByStopId.s2, ["ORDER-2", "S2-NEW"]);
+    sandbox.renderNewRouteAvailable();
+    assert.equal(sandbox.els.newRouteAvailable.hidden, true);
+});
+
+test("pending workbook selection groups assignments at an address and preserves unchecked work", async () => {
+    const { sandbox, h } = fieldAppFixture();
+    const vm = require("node:vm");
+    function element() {
+        return {
+            children: [], dataset: {}, style: {}, checked: false, hidden: false,
+            append(...children) {
+                this.children.push(...children);
+                children.forEach((child, i) => { child.nextElementSibling = children[i + 1]; });
+            },
+            replaceChildren(...children) { this.children = children; },
+            querySelectorAll() { return this.children.map(label => label.children[0]); },
+            addEventListener(name, handler) { this[name] = handler; },
+        };
+    }
+    sandbox.document = { createElement: element };
+    sandbox.els = { newRouteAvailable: {}, newRouteAvailableStatus: {}, startNewRoute: {},
+        workbookRouteCheckStatus: {}, pendingWorkbookSelections: element(),
+        pendingWorkbookStopChoices: element() };
+    sandbox.googleInsertionBusy = false;
+    const calls = [];
+    sandbox.FMRGoogleRouteBrowser = { async findBestPosition(selected) { calls.push(Array.from(selected)); } };
+    const start = app.indexOf("function renderNewRouteAvailable()");
+    vm.runInNewContext(app.slice(start, app.indexOf("function renderHome()", start)), sandbox);
+    const current = h.current();
+    const staged = RouteHistory.stageWorkbookRoute(current, ["s1", "new"], "2026-11-20T15:00:00.000Z", ids,
+        { s1: ["NEW-A", "NEW-B"], new: ["NEW-C"] }, null, null, current.google.sourceUpdatedAt).history;
+    sandbox.routeHistory = RouteHistory.writeRouteHistory(h.storage, staged, ids);
+    sandbox.renderNewRouteAvailable();
+    const choices = sandbox.els.pendingWorkbookStopChoices;
+    const [group, other] = choices.querySelectorAll("input");
+    assert.equal(group.checked, true);
+    assert.equal(other.checked, true);
+    assert.match(group.nextElementSibling.textContent, /\(2 jobs\)/);
+    assert.equal(sandbox.els.pendingWorkbookSelections.hidden, false);
+    group.checked = false;
+    group.change();
+    sandbox.renderNewRouteAvailable();
+    assert.equal(choices.querySelectorAll("input")[0], group);
+    assert.equal(group.checked, false);
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(calls, [["new"]]);
+    other.checked = false;
+    other.change();
+    assert.equal(sandbox.els.startNewRoute.disabled, true);
+    await sandbox.addPendingWorkbookJob();
+    assert.equal(calls.length, 1);
+    group.checked = true;
+    group.change();
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(h.current().google.orderIdsByStopId.s1, ["ORDER-1", "NEW-A", "NEW-B"]);
+    assert.deepEqual(h.current().google.routeIds, current.google.routeIds);
+    assert.deepEqual(h.current().pending.routeIds, ["new"]);
+    assert.deepEqual(h.current().pending.orderIdsByStopId.new, ["NEW-C"]);
+    sandbox.renderNewRouteAvailable();
+    assert.equal(sandbox.els.pendingWorkbookSelections.hidden, true);
+    await sandbox.addPendingWorkbookJob();
+    assert.deepEqual(calls, [["new"], ["new"]]);
+});
+
+test("confirmed paid revisit is navigation only and completion remains exact", () => {
+    const h = setup();
+    const completed = RouteHistory.completeActivePlanStop(h.current(), "s1", ids, "2026-11-20T18:00:00.000Z");
+    RouteHistory.writeRouteHistory(h.storage, completed, ids);
+    const before = h.current();
+    const facts = before.activePlan.days[0].completedWorkItems;
+    const insertion = {
+        planId: before.activePlan.planId, planRevision: before.activePlan.revision,
+        dayId: before.activePlan.activeDayId, originalIds: before.google.routeIds,
+        newStopId: "s1", orderedIds: ["s2", "s1", "s3"],
+    };
+    assert.equal(RouteHistory.googleInsertionDecision(before, "s1").kind, "revisit");
+    const raw = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    assert.throws(() => RouteHistory.commitGoogleInsertion(h.storage, insertion, ids), /no longer available/);
+    assert.throws(() => RouteHistory.replaceRoute(before, "google", insertion.orderedIds, ids), /confirmed revisit/);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), raw);
+    const after = RouteHistory.commitGoogleInsertion(h.storage, {...insertion, confirmedAction:"revisit"}, ids);
+    assert.deepEqual(after.google.routeIds, insertion.orderedIds);
+    assert.deepEqual(after.activePlan.workItems, before.activePlan.workItems);
+    assert.deepEqual(after.activePlan.days[0].completedWorkItems, facts);
+    assert.equal(after.google.orderIdsByStopId.s1, undefined);
+    assert.equal(after.google.workbookPayByStopId.s1, undefined);
+    assert.equal(after.google.gigIdsByStopId.s1, undefined);
+    assert.deepEqual(RouteHistory.summarizeRouteExpectedPay(after.google), RouteHistory.summarizeRouteExpectedPay(before.google));
+    assert.deepEqual(after.basic, before.basic);
+    assert.deepEqual(h.current().activePlan, after.activePlan);
+    const doneAgain = RouteHistory.completeActivePlanStop(after, "s1", ids, "2026-11-20T19:00:00.000Z");
+    assert.deepEqual(doneAgain.activePlan.days[0].completedWorkItems, facts);
+    assert.deepEqual(doneAgain.google.routeIds, before.google.routeIds);
+});
+
+test("confirmed standalone revisit reopens only the selected temporary completion", () => {
+    const h = setup();
+    RouteHistory.commitGoogleInsertion(h.storage, h.insertion(), ids);
+    const completed = RouteHistory.completeActivePlanStop(h.current(), "new", ids, "2026-11-20T18:00:00.000Z");
+    RouteHistory.writeRouteHistory(h.storage, completed, ids);
+    const before = h.current();
+    const insertion = { planId: before.activePlan.planId, planRevision: before.activePlan.revision,
+        dayId: before.activePlan.activeDayId, originalIds: before.google.routeIds,
+        newStopId: "new", orderedIds: ["s1", "new", "s2", "s3"], confirmedAction:"revisit" };
+    assert.equal(RouteHistory.googleInsertionDecision(before, "new").kind, "revisit");
+    const after = RouteHistory.commitGoogleInsertion(h.storage, insertion, ids);
+    assert.equal(after.activePlan.days[0].completedStandaloneStops, undefined);
+    assert.deepEqual(after.activePlan.workItems, before.activePlan.workItems);
+    assert.deepEqual(after.basic, before.basic);
+    assert.deepEqual(after.google.routeIds, insertion.orderedIds);
+});
+
+test("confirmed Day move prepares one exact paid assignment and preserves unrelated Day and existing order", () => {
+    const h = setup();
+    const current = h.current();
+    const plan = RoutePlanDays.planFromAssignments({
+        plan: current.activePlan, dayContexts: RoutePlanDays.buildDayContexts(context(), 3),
+        assignmentByStopId: { s1: "2026-11-20", s2: "2026-11-21", s3: "2026-11-22" },
+        activeRouteDate: "2026-11-20", replaceIdentity: true, identitySeed:"move-test",
+        now:"2026-11-20T18:00:00.000Z",
+    });
+    plan.days[1].google.workbookPayByStopId.s2 = { expectedPay: 23, expectedPayComplete: true };
+    plan.days[1].basic.workbookPayByStopId.s2 = { expectedPay: 23, expectedPayComplete: true };
+    RouteHistory.writeRouteHistory(h.storage, RouteHistory.normalizeRouteHistory({ version:7, activePlan:plan, pending:null }), ids);
+    const before = h.current();
+    const planning = require("../work-item-planning.js");
+    const beforePlanning = [
+        planning.createPlanningRecord({kind:"workbook",workItemId:"ORDER-2",assignedDate:"2026-11-21",lockedDay:true,serviceMinutes:5},{now:"2026-11-20T17:00:00.000Z"}),
+    ];
+    const decision = RouteHistory.googleInsertionDecision(before, "s2");
+    assert.equal(decision.kind, "move");
+    assert.match(decision.message, /2026-11-21.*2026-11-20/);
+    const raw = h.storage.getItem(RouteHistory.STORAGE_KEY);
+    const move = RoutePlanDays.moveStop({plan:before.activePlan, planningRecords:beforePlanning,
+        stopId:"s2",routeDate:decision.targetDate,preserveRoutes:true,now:"2026-11-20T19:00:00.000Z"});
+    assert.equal(move.planningRecords.length, 1);
+    assert.equal(move.planningRecords[0].assignedDate, "2026-11-20");
+    assert.equal(move.planningRecords[0].lockedDay, true);
+    assert.equal(move.planningRecords[0].serviceMinutes, 5);
+    const insertion = {planId:before.activePlan.planId,planRevision:before.activePlan.revision,
+        dayId:before.activePlan.activeDayId,originalIds:before.google.routeIds,newStopId:"s2",orderedIds:["s2","s1"]};
+    assert.throws(() => RouteHistory.prepareGoogleInsertion(before, {...insertion,movedPlan:move.plan}, ids), /no longer available/);
+    const next = RouteHistory.prepareGoogleInsertion(before, {...insertion,confirmedAction:"move",movedPlan:move.plan}, ids);
+    assert.equal(h.storage.getItem(RouteHistory.STORAGE_KEY), raw, "preparing or cancelling changes neither Day");
+    assert.deepEqual(next.activePlan.days[2], before.activePlan.days[2]);
+    assert.deepEqual(next.activePlan.workItems, before.activePlan.workItems);
+    assert.deepEqual(next.google.routeIds, ["s2","s1"]);
+    assert.deepEqual(next.google.orderIdsByStopId.s2, ["ORDER-2"]);
+    assert.equal(next.google.workbookPayByStopId.s2.expectedPay, 23);
+    assert.ok(!next.activePlan.days[1].google?.routeIds.includes("s2"));
+    assert.ok(!next.activePlan.days[1].basic?.routeIds.includes("s2"));
+});
+
+test("existing placement review explicitly presents revisit and Day move confirmation and cancel writes nothing", async () => {
+    for (const insertionDecision of [
+        { kind:"revisit", message:"This stop was previously completed. Add it back to your route? Navigation only. Completed work and pay stay unchanged." },
+        { kind:"move", message:"Move this stop from 2026-11-21 to 2026-11-20?" }
+    ]) {
+        const result = await runAuthenticatedInsertion({insertionDecision,decision:"cancel"});
+        assert.match(result.preview.position, new RegExp(insertionDecision.kind === "revisit" ? "previously completed" : "2026-11-21 to 2026-11-20"));
+        assert.equal(result.applied, null);
+        assert.equal(result.requestCount, 1);
+    }
 });

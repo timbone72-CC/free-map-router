@@ -77,3 +77,15 @@ test("account link is hidden until server routing access is verified and hides a
     assert.equal(f.nodes.workspaceOpenApp.hidden,true);
     assert.equal(calls,2);
 });
+
+test("canonical account startup uses the same existing connection controls", async () => {
+    const f = fixture();
+    f.root.location.origin = "https://fmr-route-optimizer-nigrg27taq-uc.a.run.app";
+    f.root.location.hostname = new URL(f.root.location.origin).hostname;
+    await mount(f.root);
+    assert.deepEqual(f.calls, ["/", "create", true]);
+    const foreign = fixture();
+    foreign.root.location.origin = "https://foreign.example";
+    await mount(foreign.root);
+    assert.deepEqual(foreign.calls, []);
+});

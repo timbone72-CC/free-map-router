@@ -120,7 +120,7 @@ function buildGoogleOptimizeToursRequest(backendRequest, { now } = {}) {
             ...(request.insertion
                 ? {
                       precedenceRules: request.stops
-                          .slice(0, -2)
+                          .slice(0, -(1 + (request.insertion.newStopIds?.length || 1)))
                           .map((_, index) => ({
                               firstIndex: index,
                               secondIndex: index + 1,

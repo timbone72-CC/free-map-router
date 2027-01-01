@@ -32,7 +32,7 @@
         "STALE_GENERATION","STALE_DELETION","IDENTITY_CONFLICT","DELETED_OR_CONFLICTING_IDENTITY",
         "ALIAS_HISTORY_REQUIRED","SHARED_ACCESS_DENIED","SHARED_RECORD_CHANGED","SHARED_RECOVERY_REQUIRED",
         "SHARED_REFERENCE_CHECK_REQUIRED","SHARED_LIMIT","INVALID_SHARED_DATA","INVALID_BASE","OPERATION_ID_REUSED",
-        "DUPLICATE_CHANGE","PROTECTED_REFERENCE"]);
+        "DUPLICATE_CHANGE","PROTECTED_REFERENCE","ROUTE_SYNC_REFERENCE_CONFLICT"]);
 
     // Dedicated origin-local installation storage. No localStorage, export,
     // business backup, cloud synchronization, or automatic replacement.
@@ -241,7 +241,7 @@
             return once(async () => {
                 const operations = {
                     readSharedSync: ["shared-sync", "GET"], saveSharedSync: ["shared-sync", "POST"],
-                    readActiveRoute: ["active-route", "GET"], prepareActiveRoute: ["active-route/intent", "POST"],
+                    readActiveRoute: ["active-route", "GET"], readActiveRouteCombined: ["active-route/combined", "GET"], prepareActiveRoute: ["active-route/intent", "POST"],
                     saveActiveRoute: ["active-route", "POST"], retireActiveRoute: ["active-route/retire", "POST"],
                     appEntry: ["app-entry", "GET"], isolatedRouteTestEntry:["app-entry/isolated-route-test","GET"], optimize: ["optimize", "POST"], inbox: ["workbook-inbox", "GET"],
                     readCorrections: ["address-corrections", "GET"], saveCorrections: ["address-corrections", "POST"],
@@ -278,7 +278,7 @@
         async function changeManagement(intent, observedVersion, prepare = false) {
             return once(async () => {
                 const actions = ["device.approve", "device.revoke", "device.replace", "member.assignRole",
-                    "member.revoke", "member.invite", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor"];
+                    "member.revoke", "member.invite", "sharing.manage", "sharing.setCeiling", "admin.enrollFactor", "owner.enrollProductionFactor"];
                 if (!actions.includes(intent?.action) || !version(observedVersion) || (prepare && intent.action !== "member.invite")) throw failure("MANAGEMENT_DENIED");
                 // Snapshot exactly what the operator selected. Never change
                 // the intent or version after issuing the passkey challenge.
@@ -297,7 +297,7 @@
                         throw failure("AUTH_UNAVAILABLE");
                     return { invitationPending: true, accepted: result.accepted, expiresAt: result.expiresAt };
                 }
-                if (body.intent.action === "admin.enrollFactor") {
+                if (["admin.enrollFactor", "owner.enrollProductionFactor"].includes(body.intent.action)) {
                     if (result.enrollmentPending !== true || !Number.isSafeInteger(result.expiresAt))
                         throw failure("AUTH_UNAVAILABLE");
                     return { enrollmentPending: true, expiresAt: result.expiresAt };

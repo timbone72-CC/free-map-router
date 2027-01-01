@@ -57,7 +57,7 @@ function createOwnerDeliveryProof({ environment, verifyIdentity, passkeys, store
         if (!validFactor(factor, context.identity) || factor.status !== "active") throw denied();
         const challenge = randomBytes(32).toString("base64url"), createdAt = now(), expiresAt = createdAt + TTL_MS;
         if (await storage("create", digest(challenge), { binding: binding(context, challenge, factor), createdAt, expiresAt }) !== true) throw unavailable();
-        return { options: { challenge, rpId: new URL(ORIGINS[environment]).hostname,
+        return { options: { challenge, rpId: passkeys.rpID,
             allowCredentials: [{ id: factor.id, type: "public-key" }], userVerification: "required", timeout: TTL_MS }, expiresAt };
     }
     async function verify(context, proof, factor) {

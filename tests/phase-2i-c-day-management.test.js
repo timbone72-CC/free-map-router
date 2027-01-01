@@ -116,7 +116,7 @@ test("2I-C builds consecutive per-Day Workday contexts without UTC date drift", 
     assert.equal(contexts[1].timeZone, "America/Chicago");
 });
 
-test("automatic Day count is a deterministic minimum from known service and never counts unknown gig duration as zero", () => {
+test("automatic Day count includes the five-minute manual-gig default", () => {
     const result = RoutePlanDays.recommendDayCount({
         plan: oneDayPlan(),
         planningRecords: planningRecords(),
@@ -124,9 +124,9 @@ test("automatic Day count is a deterministic minimum from known service and neve
         baseDayContext: dayContext(),
     });
     assert.equal(result.dayCount, 2);
-    assert.equal(result.knownServiceMinutes, 180);
-    assert.deepEqual(result.unknownStopIds, ["s3"]);
-    assert.equal(result.incomplete, true);
+    assert.equal(result.knownServiceMinutes, 185);
+    assert.deepEqual(result.unknownStopIds, []);
+    assert.equal(result.incomplete, false);
 });
 
 test("local assignment is deterministic, keeps same-address exact work together, and respects a locked Day", () => {
@@ -148,12 +148,8 @@ test("local assignment is deterministic, keeps same-address exact work together,
     assert.deepEqual(first, second);
     assert.equal(first.assignmentByStopId.s2, "2026-09-09");
     assert.equal(first.assignmentByStopId.s1, "2026-09-08");
-    assert.equal(
-        first.unassigned.some(
-            (item) => item.stopId === "s3" && item.reason === "unknown_service",
-        ),
-        true,
-    );
+    assert.ok(first.assignmentByStopId.s3);
+    assert.equal(first.unassigned.some(item => item.stopId === "s3"), false);
 });
 
 test("actual due date can prioritize manual work without inventing workbook due dates", () => {
@@ -217,7 +213,7 @@ test("building a multi-day replacement preserves exact work pool and creates sel
     assert.equal(nextPlan.days[1].google.routeIds.includes("s2"), true);
     assert.equal(
         nextPlan.days.some((day) => day.google?.routeIds.includes("s3")),
-        false,
+        true,
     );
     assert.equal(
         nextPlanning.find((record) => record.workItemId === "ORDER-A").assignedDate,
@@ -399,8 +395,14 @@ test("2I-C Build Route controls are bounded, load before app.js, and contain no 
     ]) {
         assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1);
     }
-    assert.ok(html.indexOf("route-plan-days.js?v=1.0.0") < html.indexOf("route-history.js?v=7.2.3"));
-    assert.ok(html.indexOf("route-plan-controls.js?v=1.0.2") < html.indexOf("app.js?v=3.36.31"));
+    const routePlanDaysMatch = html.match(/route-plan-days\.js\?v=\d+\.\d+\.\d+/);
+    const routeHistoryMatch = html.match(/route-history\.js\?v=\d+\.\d+\.\d+/);
+    const routePlanControlsMatch = html.match(/route-plan-controls\.js\?v=\d+\.\d+\.\d+/);
+    const appMatch = html.match(/app\.js\?v=\d+\.\d+\.\d+/);
+    assert.ok(routePlanDaysMatch && routeHistoryMatch);
+    assert.ok(html.indexOf(routePlanDaysMatch[0]) < html.indexOf(routeHistoryMatch[0]));
+    assert.ok(routePlanControlsMatch && appMatch);
+    assert.ok(html.indexOf(routePlanControlsMatch[0]) < html.indexOf(appMatch[0]));
     assert.doesNotMatch(controls, /fetch\s*\(/);
     assert.doesNotMatch(controls, /FMRGoogleRouteBrowser/);
     assert.doesNotMatch(pure, /fetch\s*\(/);
@@ -412,7 +414,7 @@ test("ordinary one-day route hides Day assignment controls until a multi-day pla
     const fs=require("node:fs");
     const html=fs.readFileSync(require.resolve("../index.html"),"utf8");
     const source=fs.readFileSync(require.resolve("../route-plan-controls.js"),"utf8");
-    assert.match(html,/<details id="routePlanControls" class="panel">\s*<summary>Plan across multiple days \(optional\)<\/summary>/);
+    assert.match(html,/<details id="routePlanControls" class="panel frnDisclosure">\s*<summary>Multi-Day Planning/);
     assert.match(html,/<details id="routePlanAssignments" hidden>/);
     assert.match(source,/plan\.days\.length>1/);
     assert.match(source,/assignments\.hidden=!multiDay/);

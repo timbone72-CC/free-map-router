@@ -40,7 +40,7 @@ const denied = () => Object.assign(Error("Permission change is not authorized.")
 const stale = () => Object.assign(Error("Workspace permissions changed. Reload before editing."), { code: "WORKSPACE_POLICY_STALE" });
 
 function createFirestoreWorkspaceStore({ environment, request, allowProvisioning = false,
-    verifyPrivileged = null, verifyLicenseChange = null, verifyMemberIdentity = null, verifyOwnerBootstrap = null, ownerRecovery = null, ownerDelivery = null, adminEnrollment = null,
+    verifyPrivileged = null, verifyLicenseChange = null, verifyMemberIdentity = null, verifyOwnerBootstrap = null, ownerRecovery = null, ownerDelivery = null, adminEnrollment = null, ownerProductionEnrollment = null,
     allowDeviceRegistration = false, allowMembershipChanges = false, clock = Date.now } = {}) {
     if (!["candidate", "production"].includes(environment) || typeof allowProvisioning !== "boolean" ||
         (request !== undefined && typeof request !== "function") ||
@@ -51,6 +51,7 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         (ownerRecovery !== null && (typeof ownerRecovery.authorize !== "function" || typeof ownerRecovery.verify !== "function")) ||
         (ownerDelivery !== null && (typeof ownerDelivery.begin !== "function" || typeof ownerDelivery.verify !== "function")) ||
         (adminEnrollment !== null && (typeof adminEnrollment.begin !== "function" || typeof adminEnrollment.verify !== "function")) ||
+        (ownerProductionEnrollment !== null && (environment !== "candidate" || typeof ownerProductionEnrollment.begin !== "function" || typeof ownerProductionEnrollment.verify !== "function")) ||
         typeof allowMembershipChanges !== "boolean" ||
         typeof allowDeviceRegistration !== "boolean" || typeof clock !== "function") throw Error("Invalid workspace store configuration.");
     const send = request || defaultRequest();
@@ -1045,26 +1046,34 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
 
     // Owner approval is for one named administrator, approved installation,
     // workspace revision and prior factor version. No enrollment from login alone.
-    async function adminEnrollmentContext(row, targetIdentity, targetDeviceId, ownerDeviceId) {
+    async function adminEnrollmentContext(row, targetIdentity, targetDeviceId, ownerDeviceId, productionOwner = false) {
         const { state } = row;
         const target = state.memberships.find(member => member.subject === targetIdentity.subject);
         const owner = state.memberships.find(member => member.subject === state.workspace.ownerSubject);
-        if (target?.role !== "admin" || target.status !== "active" || owner?.role !== "owner" ||
-            owner.status !== "active" || state.ownerDelivery ||
+        if (target?.role !== (productionOwner ? "owner" : "admin") || target.status !== "active" || owner?.role !== "owner" ||
+            owner.status !== "active" || state.ownerDelivery || targetDeviceId === ownerDeviceId ||
             !records(state).some(d => d.deviceId === targetDeviceId && d.subject === targetIdentity.subject && d.status === "approved") ||
             !records(state).some(d => d.deviceId === ownerDeviceId && d.subject === owner.subject && d.status === "approved")) throw denied();
         requireCapacity(state, now());
-        const { createFirestorePasskeyStore } = require("./fmr-workspace-passkeys.js");
-        const prior = await createFirestorePasskeyStore({ environment, request: send }).read(targetIdentity);
-        if (prior?.factor.status === "active") throw denied();
-        return { prior, context: Object.freeze({ identity: Object.freeze({ ...targetIdentity }),
-            deviceId: targetDeviceId, ownerDeviceId, version: row.version, factorVersion: prior?.version ?? null }) };
+        const { createFirestorePasskeyStore, createProductionOwnerPasskeyStore, ownerFactorAnchor } = require("./fmr-workspace-passkeys.js");
+        const primary = await createFirestorePasskeyStore({ environment, request: send }).read(targetIdentity);
+        let prior = primary, anchor;
+        if (productionOwner) {
+            if (targetIdentity.subject !== state.workspace.ownerSubject || primary?.factor.status !== "active") throw denied();
+            anchor = ownerFactorAnchor(primary.factor);
+            prior = await createProductionOwnerPasskeyStore({ request: send }).readAdditional(targetIdentity);
+            if (prior?.factor.status === "active" && prior.anchor === anchor) throw denied();
+        } else if (prior?.factor.status === "active") throw denied();
+        return { prior, primary, context: Object.freeze({ identity: Object.freeze({ ...targetIdentity }),
+            deviceId: targetDeviceId, ownerDeviceId, version: row.version, factorVersion: prior?.version ?? null,
+            ...(productionOwner ? { anchor } : {}) }) };
     }
 
-    async function beginAdminEnrollment(identity, credential, intent, expectedVersion) {
-        if (!allowMembershipChanges || !verifyPrivileged || !adminEnrollment || !validIdentity(identity) ||
+    async function beginAdminEnrollment(identity, credential, intent, expectedVersion, productionOwner = false) {
+        const ceremony = productionOwner ? ownerProductionEnrollment : adminEnrollment;
+        if (!allowMembershipChanges || !verifyPrivileged || !ceremony || !validIdentity(identity) ||
             !exact(credential, ["deviceId", "secret"]) || !stamp(expectedVersion) ||
-            !exact(intent, ["action", "targetSubject", "deviceId"]) || intent.action !== "admin.enrollFactor" ||
+            !exact(intent, ["action", "targetSubject", "deviceId"]) || intent.action !== (productionOwner ? "owner.enrollProductionFactor" : "admin.enrollFactor") ||
             !subject(intent.targetSubject) || !deviceKey(intent.deviceId)) throw denied();
         identity = Object.freeze({ ...identity });
         credential = Object.freeze({ ...credential });
@@ -1075,18 +1084,19 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         if (identity.subject !== row.state.workspace.ownerSubject ||
             matchDevice(row.state, identity, credential)?.status !== "approved") throw denied();
         const target = { ...identity, subject: intent.targetSubject };
-        const { context } = await adminEnrollmentContext(row, target, intent.deviceId, credential.deviceId);
+        const { context } = await adminEnrollmentContext(row, target, intent.deviceId, credential.deviceId, productionOwner);
         const time = now();
         let verified;
         try { verified = await verifyPrivileged({ identity, actorDeviceId: credential.deviceId, intent, version: expectedVersion }); }
         catch { throw denied(); }
         if (verified !== true || now() < time) throw denied();
         requireCapacity(row.state, now());
-        return adminEnrollment.begin(context);
+        return ceremony.begin(context);
     }
 
-    async function finishAdminEnrollment(identity, credential, ownerDeviceId, expectedVersion, proof) {
-        if (!allowMembershipChanges || !adminEnrollment || !validIdentity(identity) ||
+    async function finishAdminEnrollment(identity, credential, ownerDeviceId, expectedVersion, proof, productionOwner = false) {
+        const ceremony = productionOwner ? ownerProductionEnrollment : adminEnrollment;
+        if (!allowMembershipChanges || !ceremony || !validIdentity(identity) ||
             !exact(credential, ["deviceId", "secret"]) || !deviceKey(ownerDeviceId) || !stamp(expectedVersion)) throw denied();
         identity = Object.freeze({ ...identity });
         credential = Object.freeze({ ...credential });
@@ -1094,15 +1104,16 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         if (!row) throw denied();
         if (row.version !== expectedVersion) throw stale();
         if (matchDevice(row.state, identity, credential)?.status !== "approved") throw denied();
-        const { prior, context } = await adminEnrollmentContext(row, identity, credential.deviceId, ownerDeviceId);
+        const { prior, primary, context } = await adminEnrollmentContext(row, identity, credential.deviceId, ownerDeviceId, productionOwner);
         const time = now();
         let verified;
-        try { verified = await adminEnrollment.verify(context, proof); } catch { throw denied(); }
-        const { validFactor, passkeyDocumentPath } = require("./fmr-workspace-passkeys.js");
+        try { verified = await ceremony.verify(context, proof); } catch { throw denied(); }
+        const { validFactor, passkeyDocumentPath, productionOwnerPasskeyPath, ownerFactorAnchor } = require("./fmr-workspace-passkeys.js");
         const factor = verified?.factor;
         const changedAt = now();
         if (!validFactor(factor, identity) || factor.status !== "active" ||
             (prior && (prior.factor.id === factor.id || prior.factor.publicKey === factor.publicKey)) ||
+            (productionOwner && (primary.factor.id === factor.id || primary.factor.publicKey === factor.publicKey)) ||
             !Number.isSafeInteger(verified.expiresAt) || changedAt < time || changedAt >= verified.expiresAt) throw denied();
         requireCapacity(row.state, changedAt);
         // Change a non-authorizing generation marker so every previously
@@ -1111,21 +1122,30 @@ function createFirestoreWorkspaceStore({ environment, request, allowProvisioning
         await validateState(next, identity.workspaceId);
         const write = createWrite(path(identity.workspaceId), "state", next);
         write.currentDocument = { updateTime: row.version };
-        const factorWrite = createWrite(passkeyDocumentPath(identity), "factor", factor);
+        const factorWrite = createWrite(productionOwner ? productionOwnerPasskeyPath(identity) : passkeyDocumentPath(identity), "factor", factor);
+        if (productionOwner) factorWrite.update.fields.anchor = { stringValue: context.anchor };
         if (prior) factorWrite.currentDocument = { updateTime: prior.version };
         const audit = createWrite("fmr_workspace_member_audit/" + randomUUID(), "event", {
             schemaVersion: 1, environment, workspaceId: identity.workspaceId, actor: row.state.workspace.ownerSubject,
             actorDeviceId: ownerDeviceId, target: identity.subject, targetDeviceId: credential.deviceId,
-            action: "admin.enrollFactor", at: new Date(changedAt).toISOString(),
+            action: productionOwner ? "owner.enrollProductionFactor" : "admin.enrollFactor", at: new Date(changedAt).toISOString(),
         });
         const finalTime = now();
         if (finalTime < changedAt || finalTime >= verified.expiresAt) throw denied();
         requireCapacity(row.state, finalTime);
-        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes: [write, audit, factorWrite] } },
+        const writes = [write, audit, factorWrite];
+        if (productionOwner) {
+            const current = await require("./fmr-workspace-passkeys.js").createFirestorePasskeyStore({ environment, request: send }).read(identity);
+            const commitTime = now();
+            if (current?.factor.status !== "active" || ownerFactorAnchor(current.factor) !== context.anchor || commitTime < finalTime || commitTime >= verified.expiresAt) throw denied();
+            requireCapacity(row.state, commitTime);
+            writes.push({ verify: ROOT + "/" + passkeyDocumentPath(identity), currentDocument: { updateTime: current.version } });
+        }
+        const result = await call({ method: "POST", url: BASE + ":commit", data: { writes } },
             ["FAILED_PRECONDITION", "NOT_FOUND", "ABORTED", "ALREADY_EXISTS"]);
         if (!result) throw stale();
         if (!stamp(result.data?.commitTime) || !Array.isArray(result.data.writeResults) ||
-            result.data.writeResults.length !== 3 || result.data.writeResults.some(item => !stamp(item?.updateTime))) throw unavailable();
+            result.data.writeResults.length !== writes.length || result.data.writeResults.slice(0, 3).some(item => !stamp(item?.updateTime))) throw unavailable();
         return { enrolled: true, version: result.data.writeResults[0].updateTime };
     }
 

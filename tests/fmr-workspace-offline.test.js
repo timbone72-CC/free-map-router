@@ -127,3 +127,17 @@ test("actual signed lease with a slow clock authorizes offline bridge reopen wit
     assert.equal(await reopened.offline(),false);
     assert.equal(reopened.canUseLocal(),false);
 });
+
+test("canonical lease works for the existing owner but cannot reopen on candidate origin", async () => {
+    const canonical = "https://fmr-route-optimizer-nigrg27taq-uc.a.run.app";
+    const signer = createOfflineLeaseSigner({ privateKey, hostEnvironment: "production", durationMs: MAX_MS, clock: () => start });
+    const lease = signer.issue({ actor, credential, decision: { ...actor, role: "owner", deviceId: credential.deviceId,
+        entitlementExpiresAt: start + 120000 }, sessionExpiresAt: start + 180000, activeRouteEnabled: true });
+    const rows = new Map(), storage = { getItem: k => rows.get(k) ?? null, setItem: (k,v) => rows.set(k,v), removeItem: k => rows.delete(k) };
+    const store = createLeaseStore({ storage, vault: { async read() { return credential; } }, crypto: webcrypto,
+        origin: canonical, publicKey: signer.publicKey, clock: () => start });
+    await store.save(lease);
+    assert.equal(store.activeRouteEnabled(), true);
+    assert.equal(store.scope().environment, "candidate");
+    await assert.rejects(fixture().store.save(lease));
+});

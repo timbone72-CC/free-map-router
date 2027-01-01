@@ -13,7 +13,7 @@ const marker = "/* Route Builder color accents:";
 function theme() {
     const start = css.indexOf(marker);
     assert.ok(start >= 0, "Route Builder accent block exists");
-    return css.slice(start);
+    return css.slice(start, css.indexOf("/* Consolidated FRN presentation:", start));
 }
 
 test("Route Builder color accents are scoped to Route Builder only", () => {
@@ -48,7 +48,7 @@ test("Route Builder has distinct colors for sections, optimizers, and visible pr
     assert.match(accents, /#routePage #routeOptimizeFeedback\s*\{[^}]*background:/s);
     assert.match(accents, /#routePage #optimizeRoute\s*\{[^}]*color:\s*#fff/s);
     assert.match(accents, /#routePage #googleOptimizeRoute\s*\{[^}]*color:\s*#fff/s);
-    assert.match(html, /styles\.css\?v=1\.2\.14/);
+    assert.match(html, /styles\.css\?v=1\.2\.15/);
     assert.match(html, /id="routePage"/);
     assert.match(html, /id="routeOptimizeFeedback"/);
 });

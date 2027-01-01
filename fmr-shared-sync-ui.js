@@ -54,6 +54,9 @@
             const message=storageMessage(state);if(message)return message;
             if(["SYNC_ROUTE_REVIEW","SYNC_PROTECTED_REFERENCE"].includes(state.code))
                 return "Sync waiting for route or work review. Saved work kept.";
+            if(state.code==="IDENTITY_CONFLICT"||state.code==="FIELD_CONFLICT")
+                return (state.code==="IDENTITY_CONFLICT"?"Address conflict":"Shared data conflict")+
+                    " — Settings > Review pending changes. Saved work kept.";
             return "Sync needs review. Saved work kept.";
         }
         const count=state.pending??state.count??0;
@@ -63,6 +66,32 @@
     }
     function addLine(doc,container,text){
         const p=doc.createElement("p");p.textContent=text;container.appendChild(p);
+    }
+    function addressIdentity(v){
+        return v&&typeof v==="object"&&Object.keys(v).length===2&&
+            typeof v.address==="string"&&Array.isArray(v.addressAliases)&&
+            v.addressAliases.every(alias=>typeof alias==="string");
+    }
+    function showPendingField(doc,container,f){
+        const evidence=f.field+": This device: "+format(f.local)+" | Shared: "+format(f.shared);
+        if(f.field!=="identity"||!addressIdentity(f.local)||!addressIdentity(f.shared)){
+            addLine(doc,container,evidence);
+            return;
+        }
+        if(f.local.address===f.shared.address)
+            addLine(doc,container,"Saved address: matches ("+f.local.address+")");
+        else{
+            addLine(doc,container,"This device — saved address: "+f.local.address);
+            addLine(doc,container,"Shared — saved address: "+f.shared.address);
+        }
+        const aliases=v=>v.addressAliases.length?v.addressAliases.join("; "):"None";
+        addLine(doc,container,"This device — alternate spellings: "+aliases(f.local));
+        addLine(doc,container,"Shared — alternate spellings: "+aliases(f.shared));
+        const diagnostic=doc.createElement("details"),summary=doc.createElement("summary");
+        summary.textContent="Technical identity details";
+        diagnostic.appendChild(summary);
+        addLine(doc,diagnostic,evidence);
+        container.appendChild(diagnostic);
     }
     function showDifferences(doc,container,review){
         container.replaceChildren();
@@ -74,7 +103,7 @@
         const doc=root.document;
         const section=doc.createElement("section");
         const heading=doc.createElement("h4");
-        heading.textContent="Route and gig synchronization";
+        heading.textContent="Route and job synchronization";
         section.appendChild(heading);
         const status=doc.createElement("p");
         status.setAttribute?.("role","status");
@@ -86,6 +115,18 @@
         const eventStatus=doc.createElement("p");
         eventStatus.setAttribute?.("role","status");
         section.appendChild(eventStatus);
+        const tools=doc.createElement("details");
+        tools.className="frnDisclosure frnRecoveryTools";
+        const summary=doc.createElement("summary");
+        summary.textContent="Recovery Tools";
+        const description=doc.createElement("span");
+        description.className="frnDisclosureDescription";
+        description.textContent="Review conflicts and recover interrupted saves.";
+        summary.appendChild(description);
+        tools.appendChild(summary);
+        const controls=doc.createElement("div");
+        controls.className="btnRow";
+        tools.appendChild(controls);
         const details=doc.createElement("div");
         const buttons=[],detailButtons=[];
         let busy=false,disposed=false,sequence=0,stateVersion=0;
@@ -95,7 +136,7 @@
             lifecycleStatus.textContent=s.recovery?"Interrupted incoming recovery needs review. Saved work is protected.":
                 interrupted(s)?"An interrupted local work save is being kept for exact recovery.":
                 s.boundary==="local-only"?"This work remains on this device only. Review before publishing.":
-                !s.joined?"Review shared work before joining route synchronization.":
+                !s.joined?"Review shared route or Review publishing this device’s route in Recovery Tools. Saved work is kept.":
                 s.localChanged?"Local route or gig changes are not acknowledged. Review before applying shared work.":
                 s.pending?"An earlier shared save is pending. Retry when connected.":"No unresolved route recovery was found.";
         }
@@ -172,8 +213,23 @@
                 pending:history?.pending??null
             };
         }
+        function showRouteReview(label,history){
+            const summary=historySummary(history),plan=summary.activePlan;
+            const count=(n,word)=>n+" "+word+(n===1?"":"s");
+            const stops=snapshot=>Array.isArray(snapshot?.routeIds)?count(snapshot.routeIds.length,"stop"):"not set";
+            const parts=[plan?count(summary.days,"planned day"):"no active plan"];
+            const index=plan?.days?.findIndex(day=>day.dayId===plan.activeDayId)??-1;
+            if(index>=0){
+                const day=plan.days[index],date=day.dayContext?.routeDate;
+                parts.push("active Day "+(index+1)+(date?" ("+date+")":""),
+                    "Google: "+stops(day.google),"Basic: "+stops(day.basic));
+            }
+            parts.push(summary.pending?"pending workbook preview: "+stops(summary.pending):"no pending workbook preview");
+            addLine(doc,details,label+": "+parts.join("; ")+".");
+            show(label,summary);
+        }
         function reviewButton(label,inspect,accept,mode){
-            const b=addButton(section,label,()=>run(async()=>{
+            const b=addButton(controls,label,()=>run(async()=>{
                 invalidate();
                 const generation=sequence;
                 const review=await inspect();
@@ -189,8 +245,8 @@
                         show("Exact queued operations",review.queuedOperations);
                     }
                 }
-                show("Current route",historySummary(current.history));
-                show("Shared route",historySummary(projection.target.history));
+                showRouteReview("Current route",current.history);
+                showRouteReview("Shared route",projection.target.history);
                 if(mode==="superseded"){
                     show("Current work records",{gigs:current.gigs,planning:current.planning});
                     show("Proposed work records",{gigs:review.proposed.gigs,planning:review.proposed.planning});
@@ -223,7 +279,7 @@
         reviewButton("Review newer recovery target",()=>runtime.inspectSuperseded(),
             r=>runtime.acceptSuperseded(r),"superseded");
         if(typeof runtime.inspectUncapturedRoute==="function"){
-            buttons.push(addButton(section,"Review unsynchronized local route",()=>run(async()=>{
+            buttons.push(addButton(controls,"Review unsynchronized local route",()=>run(async()=>{
                 invalidate();
                 const generation=sequence,review=await runtime.inspectUncapturedRoute();
                 if(disposed||generation!==sequence)return;
@@ -244,7 +300,7 @@
             })));
         }
         if(typeof runtime.inspectLocalJoin==="function"){
-            buttons.push(addButton(section,"Review publishing this device's route",()=>run(async()=>{
+            buttons.push(addButton(controls,"Review publishing this device's route",()=>run(async()=>{
                 invalidate();
                 const generation=sequence;
                 const review=await runtime.inspectLocalJoin();
@@ -271,7 +327,7 @@
             })));
         }
         if(typeof runtime.inspectPristineMigration==="function"){
-            buttons.push(addButton(section,"Review initial local gig migration",()=>run(async()=>{
+            buttons.push(addButton(controls,"Review initial local gig migration",()=>run(async()=>{
                 invalidate();
                 const generation=sequence;
                 const review=await runtime.inspectPristineMigration();
@@ -299,7 +355,7 @@
             ["Retry pending save","resumeOutbound","Retry the exact previously staged saves in order? No unstaged work will be submitted."],
             ["Resume interrupted recovery","recoverInterrupted","Resume the exact recorded local save or reviewed incoming recovery? No unrelated queued save will be submitted."]
         ]){
-            buttons.push(addButton(section,label,()=>run(async()=>{
+            buttons.push(addButton(controls,label,()=>run(async()=>{
                 invalidate();
                 if(!root.confirm(message)){
                     status.textContent="Cancelled. Saved work unchanged.";
@@ -325,7 +381,8 @@
                     :"Recovery or save checked. Review again if needed.";
             })));
         }
-        section.appendChild(details);
+        tools.appendChild(details);
+        section.appendChild(tools);
         container.appendChild(section);
         refreshReviewState();
         return Object.freeze({stateMessage,dispose(){
@@ -341,9 +398,23 @@
         const panel=doc.getElementById("fmrSharedSyncPanel"),header=doc.getElementById("fmrSharedSyncHeader");
         if(!controls||!status||!sync||!reviewButton||!details||!panel||!header)throw Error("Shared sync controls unavailable.");
         let state={status:"pending",count:0},running=null,runningPeriodic=false,followup=null,disposed=false;
+        let routeOutcome=null;
         const resolve=doc.getElementById("fmrSharedSyncResolve");
         const routePaused=()=>Boolean((state.paused||state.status==="paused")&&state.code==="SYNC_ROUTE_REVIEW");
-        const display=()=>{const message=describe(state,connection.isConnected());
+        const display=()=>{
+            let message=describe(state,connection.isConnected());
+            // Address status still owns retry decisions; route outcomes only
+            // qualify what the operator sees.
+            if(routeOutcome&&!["synced","unchanged"].includes(routeOutcome.status)){
+                const routeMessage={
+                    queued:"Route or gig saves queued.",
+                    offline:"Route or gig changes saved on this device.",
+                    review:routeOutcome.code==="ROUTE_DEVICE_JOIN"?"Route membership needs review — Settings > Recovery Tools.":"Route or gig sync needs review. Saved work kept.",
+                    paused:"Route or gig sync paused. Saved work kept."
+                }[routeOutcome.status]??"Checking route and gig sync…";
+                if(message==="Shared data synced")message="Addresses synced";
+                message+=" — "+routeMessage;
+            }
             if(status.textContent!==message)status.textContent=message;
             if(header.textContent!==message)header.textContent=message;
             if(resolve&&resolve.hidden===routePaused())resolve.hidden=!routePaused();};
@@ -351,17 +422,34 @@
         const initial=await controller.onboarding();
         async function start(){
             let recoveryControls=null;
+            const showRouteOutcome=event=>{
+                if(event){routeOutcome=event;display();}
+            };
             const activeRoute=await root.FMRStartup
-                ?.prepareActiveRoute?.(controller,event=>
-                    recoveryControls?.stateMessage(event));
+                ?.prepareActiveRoute?.(controller,event=>{
+                    showRouteOutcome(event);
+                    recoveryControls?.stateMessage(event);
+                });
 
-            if(activeRoute)
+            if(activeRoute){
+                routeOutcome??={status:"pending"};
                 recoveryControls=mountRouteRecovery(root,panel,activeRoute.runtime,activeRoute.recoverInterrupted);
+            }
 
             const corrections=root.FMRConnectionUI.createCorrectionQueue({storage:root.localStorage,scope,
                 api:root.FMRPermanentRecords,parse:root.FMRAddressCorrections.parseCorrectionRecord,
                 canUseLocal:()=>connection.canUseLocal()&&sameScope(connection.sharedScope(),scope),isConnected:connection.isConnected});
-            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:()=>controller.resume()}),corrections);
+            controls.bind(Object.freeze({...controller,resume,resumeFresh,resumeAfterImport:resumeFresh,resumeAddresses:async({settleOnly=false}={})=>{
+                const deletion=activeRoute?.writerGate.readBoundary?.()?.kind==="compound-address-delete";
+                const result=await controller.resume(deletion||settleOnly?{settleOnly:true}:undefined);
+                if(activeRoute&&!result.paused&&!result.pending&&
+                    activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete"){
+                    const route=await activeRoute.refresh();
+                    if(activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete")
+                        return {...result,paused:true,code:route?.code??"LOCAL_WORK_PENDING"};
+                }
+                return result;
+            }}),corrections);
             panel.hidden=false;header.hidden=false;
             sync.addEventListener("click",()=>void resume());
             async function reviewChanges(){
@@ -393,13 +481,14 @@
                     const review=await controller.reviewPending();
                     if(Number.isInteger(review.localCount)&&Number.isInteger(review.sharedCount))
                         addLine(doc,details,review.localCount+" local addresses; "+review.sharedCount+" shared addresses.");
-                    if(state.code)addLine(doc,details,"Sync status: "+state.code);
+                    if(state.code)addLine(doc,details,state.code==="IDENTITY_CONFLICT"?
+                        "Address identity needs review (IDENTITY_CONFLICT)":"Sync status: "+state.code);
                     if(!review.entries.length){addLine(doc,details,"No pending address operations. If sync is deferred, finish the protected route or edit, then Sync now.");return;}
                     for(const e of review.entries){
                         addLine(doc,details,(e.confirmed?"Confirmed, awaiting local application":"Pending")+" — "+e.operationId);
                         for(const c of e.changes){
                             addLine(doc,details,(c.address??c.kind));
-                            for(const f of c.fields??[])addLine(doc,details,f.field+": This device: "+format(f.local)+" | Shared: "+format(f.shared));
+                            for(const f of c.fields??[])showPendingField(doc,details,f);
                         }
                     }
                     if(review.resolvable){
@@ -443,18 +532,46 @@
                 display();
                 return state;
             }
+            async function refreshRouteMembership(){
+                let routeResult=await activeRoute.refresh();
+                if(routeResult?.code==="ROUTE_DEVICE_JOIN"){
+                    const runtime=activeRoute.runtime;
+                    try{
+                        const membership=await runtime.localReviewStatus();
+                        const gate=activeRoute.writerGate;
+                        const boundary=membership.boundary==="route-slot"?gate.readBoundary():null;
+                        const phase=boundary&&!boundary.localOnlyBefore?gate.boundaryState(boundary):null;
+                        // A recorded route-slot write is not itself a conflict.
+                        // The existing projection can acknowledge membership and
+                        // resolve the record in one commit, before normal sync.
+                        if(membership.joined===false&&(!membership.boundary||
+                            phase==="prepared"||phase==="committed")){
+                            const {current,projection}=await runtime.inspectOperator();
+                            const history=current.history;
+                            const before=phase==="committed"?JSON.parse(boundary.before.history):null;
+                            // Do not interpret a committed clear of local work
+                            // as an empty, newly initialized device.
+                            if((JSON.stringify(history)===JSON.stringify(projection.target.history)||
+                                (!history.activePlan&&!history.pending&&
+                                    !before?.activePlan&&!before?.pending))&&
+                                projection.differences.every(d=>d.local===null)){
+                                await runtime.apply(projection);
+                                root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");
+                                routeResult=await activeRoute.refresh();
+                            }
+                        }
+                    }catch(error){
+                        routeResult={status:"paused",code:storageCode(error)??"ROUTE_RUNTIME_UNCONFIRMED"};
+                        recoveryControls?.stateMessage(routeResult);
+                    }
+                }
+                showRouteOutcome(routeResult);
+                return routeResult;
+            }
             async function resume({periodic=false}={}){
                 if(disposed)return;
                 if(rememberCooldown())return cooldownState();
                 if(retryRateLimited){periodic=false;retryRateLimited=false;}
-                if(activeRoute?.writerGate.canWrite()===false){
-                    if(connection.isConnected())await activeRoute.refresh();
-                    rememberCooldown();
-                    if(activeRoute.writerGate.canWrite()!==false)return resume({periodic});
-                    state={status:"paused",code:"LOCAL_WORK_PENDING",count:0};
-                    display();
-                    return state;
-                }
                 if(running){
                     // An explicit save or manual sync must not be swallowed by
                     // a read-only periodic pass. Coalesce one full follow-up.
@@ -468,9 +585,75 @@
                 running=(async()=>{
                     sync.disabled=true;
                     try{
+                        if(activeRoute?.writerGate.canWrite()===false){
+                            const boundary=activeRoute.writerGate.readBoundary?.();
+                            if(boundary?.kind==="compound-address-delete"){
+                                state=await controller.resume({incomingOnly:periodic,settleOnly:true});
+                                if(rememberCooldown())return cooldownState();
+                                if(state.paused||state.pending||!connection.isConnected())return state;
+                                await activeRoute.refresh();
+                                if(activeRoute.writerGate.canWrite()===false)
+                                    return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
+                            }else if(root.FMRRouteHistory?.isTimingInvalidationBoundary(boundary)){
+                                // Finish recorded address effects before route
+                                // capture, without pulling an unrelated target
+                                // into this writer fence. No nested locks.
+                                state=await controller.resume({incomingOnly:periodic,settleOnly:true});
+                                if(rememberCooldown())return cooldownState();
+                                if(state.paused)return state;
+                                if(connection.isConnected()){
+                                    if(state.pending)return state;
+                                    await refreshRouteMembership();
+                                }else await activeRoute.events.notify({kind:"route",action:"route-slot"});
+                                if(activeRoute.writerGate.canWrite()===false)
+                                    return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
+                                // Offline intent is already durable. Don't
+                                // immediately drain the same queue again.
+                                if(!connection.isConnected())return state;
+                            }else if(connection.isConnected()){
+                                // A confirmed address receipt may be preventing
+                                // recovery of any local writer boundary. The
+                                // controller reconciles an exact receipt, or
+                                // obtains one for a fully verified equivalent
+                                // mixed intent; no general drain or unrelated projection.
+                                if(activeRoute.writerGate.readBoundary?.()){
+                                    const receipt=await controller.reconcileConfirmedAddressReceipt();
+                                    state=receipt;
+                                    if(rememberCooldown())return cooldownState();
+                                    if(receipt.paused)return state;
+                                }
+                                const route=await refreshRouteMembership();
+                                // An incoming journal can fence the address pull
+                                // that would establish its missing route identities.
+                                // Repair only this exact receiving-side dependency;
+                                // never drain queued operations or cross a local
+                                // writer boundary. Retry the recorded route once.
+                                if(route?.status==="paused"&&route.code==="ROUTE_DEVICE_GENERATION"&&
+                                    !rememberCooldown()&&connection.isConnected()&&
+                                    activeRoute.writerGate.readBoundary?.()===null&&
+                                    (await activeRoute.runtime?.localReviewStatus?.())?.recovery===true&&
+                                    activeRoute.writerGate.readBoundary?.()===null&&
+                                    activeRoute.writerGate.canWrite()===false){
+                                    state=await controller.resume({incomingOnly:true,recoveryPrerequisitesOnly:true});
+                                    if(rememberCooldown())return cooldownState();
+                                    if(state.paused||state.pending||!connection.isConnected())return state;
+                                    await activeRoute.refresh();
+                                }
+                            }
+                            if(rememberCooldown())return cooldownState();
+                            if(activeRoute.writerGate.canWrite()===false)
+                                return state={...state,status:"paused",paused:true,code:"LOCAL_WORK_PENDING"};
+                        }
                         const result=await controller.resume({incomingOnly:periodic});
                         state=result;
                         if(rememberCooldown())return cooldownState();
+                        if(!result.paused&&!result.pending&&connection.isConnected()&&
+                            activeRoute?.writerGate.readBoundary?.()?.kind==="compound-address-delete"){
+                            const route=await activeRoute.refresh();
+                            if(activeRoute.writerGate.readBoundary?.()?.kind==="compound-address-delete")
+                                return state={...result,paused:true,code:route?.code??"LOCAL_WORK_PENDING"};
+                            return state;
+                        }
                         // Permanent-record sync is serialized by its existing owners.
                         // Never pull library/corrections ahead of pending address changes.
                         if(!result.paused&&!result.pending&&connection.isConnected()){
@@ -486,7 +669,7 @@
                             else if(library.restoredCount>0&&!periodic)state=await controller.resume();
                         }
                         if(activeRoute&&connection.isConnected()){
-                            const routeResult=await activeRoute.refresh();
+                            const routeResult=await refreshRouteMembership();
                             rememberCooldown();
                             if(routeResult?.projected)
                                 root.FMRRouteBridge?.setRouteStatus?.("Shared route updated.");

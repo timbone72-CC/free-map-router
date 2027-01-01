@@ -11,10 +11,10 @@ const device = { deviceId: "00000000-0000-4000-8000-000000000001", secret: "a".r
 const login = "A".repeat(43), proof = "B".repeat(42) + "A", session = "C".repeat(43);
 const csrf = "c".repeat(64), expiresAt = 1800000000000;
 const proofCookie = "__Host-fmr-workspace-proof=" + proof, sessionCookie = "__Host-fmr-workspace-session=" + session;
-function fixture({ source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null, enrollment = null, business = null } = {}) {
+function fixture({ hostEnvironment = "candidate", source = async () => "a".repeat(64), consumeSource, consumeActor, authenticate, issue, management = null, enrollment = null, business = null } = {}) {
     const calls = [];
     const handler = createWorkspaceAuthHttpHandler({
-        environment: "candidate", sourceKey: source, management, enrollment, business,
+        environment: "candidate", hostEnvironment, sourceKey: source, management, enrollment, business,
         rateLimiter: {
             async consumeSource(lane, key) { calls.push(["source", lane, key]); await consumeSource?.(lane, key); },
             async consumeActor(lane, actor) { calls.push(["actor", lane, actor]); await consumeActor?.(lane, actor); },
@@ -282,7 +282,7 @@ test("active route HTTP reuses exact device session and CSRF, bounded bodies and
     assert.equal((await f.send(path+"/retire",{headers:h,body:JSON.stringify({extra:"x".repeat(1024)})})).status,413);
     assert.equal((await f.send(path+"?scope=foreign",{method:"GET",headers:h})).status,400);
     assert.equal(dispatched.length,0);
-    for(const [suffix,method,lane] of [["","GET","syncRead"],["/intent","POST","syncWrite"],["","POST","syncWrite"],["/retire","POST","syncWrite"]]){
+    for(const [suffix,method,lane] of [["","GET","syncRead"],["/combined","GET","syncRead"],["/intent","POST","syncWrite"],["","POST","syncWrite"],["/retire","POST","syncWrite"]]){
         f.calls.length=0;
         const response=await f.send(path+suffix,{method,headers:h});
         assert.equal(response.status,200);assert.deepEqual(response.body,{confirmed:true});
@@ -294,5 +294,14 @@ test("active route HTTP reuses exact device session and CSRF, bounded bodies and
     valid=false;
     assert.equal(await dispatched[0].context.revalidateSession(),false);
     assert.equal((await f.send(path,{headers:h})).status,401);
-    assert.equal(dispatched.length,4);
+    assert.equal(dispatched.length,5);
+});
+
+test("canonical workspace HTTP accepts only its configured host and same-origin request", async () => {
+    const f = fixture({ hostEnvironment: "production" });
+    const canonical = { host: new URL(ORIGINS.production).host, origin: ORIGINS.production };
+    assert.equal((await f.send("/workspace-auth/start", { headers: canonical })).status, 200);
+    assert.equal((await f.send("/workspace-auth/start")).status, 403);
+    assert.equal((await f.send("/workspace-auth/start", { headers: { ...canonical, origin } })).status, 403);
+    assert.deepEqual(f.calls.map(x => x[0]), ["source", "begin"]);
 });

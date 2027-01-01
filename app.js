@@ -91,6 +91,7 @@ const {
     formatInboxImportStatus,
     isAddressInboxExportedToday,
     parseAddressInbox,
+    selectWorkbookAddition,
 } = globalThis.FMRInbox;
 const {
     addStreetCorrectionRule,
@@ -423,7 +424,9 @@ function clearNavigationPauseState() {
 }
 
 function renderNavigationPauseStatus() {
-    if (!els.routeStatus || !navigationRoutePaused()) return;
+    if (!navigationRoutePaused()) return;
+    if (els.routePauseControls) els.routePauseControls.open = true;
+    if (!els.routeStatus) return;
     els.routeStatus.textContent =
         "Route paused. FRN cannot pause external Google Maps navigation; close it there if needed. Resume Route when ready.";
 }
@@ -571,6 +574,7 @@ const els = {
     homeForm: document.getElementById("homeForm"),
     homeAddress: document.getElementById("homeAddress"),
     homeStatus: document.getElementById("homeStatus"),
+    homeAddressEditor: document.getElementById("homeAddressEditor"),
     findHomeLocation: document.getElementById("findHomeLocation"),
     homeLocationStatus: document.getElementById("homeLocationStatus"),
     homeLocationMap: document.getElementById("homeLocationMap"),
@@ -656,14 +660,16 @@ const els = {
     newRouteAvailableStatus: document.getElementById(
         "newRouteAvailableStatus",
     ),
+    pendingWorkbookSelections: document.getElementById("pendingWorkbookSelections"),
+    pendingWorkbookStopChoices: document.getElementById("pendingWorkbookStopChoices"),
     startNewRoute: document.getElementById("startNewRoute"),
     routeStatus: document.getElementById("routeStatus"),
     routeOptimizeFeedback: document.getElementById("routeOptimizeFeedback"),
     routeMapLinks: document.getElementById("routeMapLinks"),
     clearRoute: document.getElementById("clearRoute"),
-    clearEntireLocalPlan: document.getElementById("clearEntireLocalPlan"),
     startRouteNavigation: document.getElementById("startRouteNavigation"),
     pauseRoute: document.getElementById("pauseRoute"),
+    routePauseControls: document.getElementById("routePauseControls"),
     resumeRoute: document.getElementById("resumeRoute"),
     completeAndNavigateNext: document.getElementById(
         "completeAndNavigateNext",
@@ -708,15 +714,13 @@ function showPage(pageName) {
 //  - Delete Selected: deletes jobs currently selected (checked) with confirmation,
 //    then clears routeIds
 // ============================================================================
-function clearRouteSelection() {
-    if (globalThis.FMRStartup) {
-        if (!rollingBackupController) {
-            if (els.routeStatus) els.routeStatus.textContent = "Shared backup is not ready. Refresh and retry.";
-            return;
-        }
-        return rollingBackupController.clear(activeRouteSlot);
-    }
-    return clearLocalRouteSelection();
+async function clearRouteSelection() {
+    try {
+        const cleared=await clearEntireLocalRoutePlan(true);
+        if(cleared&&sharedAddressController&&!globalThis.FMRLocalWorkWriterGate)
+            void (sharedAddressController.resumeFresh?.()??sharedAddressController.resume()).catch(()=>{});
+        return cleared;
+    } catch(error) { alert(error.message); return false; }
 }
 
 function clearLocalRouteSelection() {
@@ -823,6 +827,8 @@ function updateCleanupControls() {
     toggle.textContent = addressCleanupMode ? "Back to route selection" : "Select for deletion";
     toggle.setAttribute("aria-pressed", String(addressCleanupMode));
     const clear = document.getElementById("addressSelectionClear");
+    const selectAll = document.getElementById("addressSelectionAll");
+    if (selectAll) selectAll.textContent = addressCleanupMode ? "Select all shown for deletion" : "Add all shown to route";
     const all = document.getElementById("addressDeleteAll");
     if (clear) clear.textContent = addressCleanupMode ? "Clear Selection" : "Clear Route";
     if (all) all.hidden = false;
@@ -936,7 +942,9 @@ function renderAddressDeletion(state) {
         const counts=document.createElement("p");
         counts.textContent=ready.length+" saved addresses and "+gigCount+" attached manual gig"+(gigCount===1?"":"s")+" to delete. Work Library properties, recurring schedules and existing workbook records are unaffected."
             +(routed.length?" "+routed.length+" selected addresses will also be removed from this device's route plan (including their Day and work references).":"")
-            +(routed.length||gigCount?" Local gig and route removals happen before shared address deletion and remain removed if sync fails.":"");
+            +(routed.length||gigCount?(typeof globalThis.FMRLocalWorkWriterGate?.prepareAddressDeletion==="function"?
+                " Local work is removed only after the shared deletion is confirmed.":
+                " Local gig and route removals happen before shared address deletion and remain removed if sync fails."):"");
         list.appendChild(counts);
     }
     state.rows.forEach(row=>deletionRow(list,row));
@@ -1002,6 +1010,36 @@ async function runAddressDeletion(state) {
                 }
             }
             const routed=chunk.filter(row=>row.status==="waiting"&&row.review.kind==="route");
+            const gate=globalThis.FMRLocalWorkWriterGate;
+            if(typeof gate?.prepareAddressDeletion==="function"){
+                // The existing journal binds the exact review to the queued
+                // operation before any route or gig data is removed.
+                const before=readRouteHistory(localStorage);
+                if(JSON.stringify(before)!==state.routeBasis||JSON.stringify(routeIds)!==state.routeSelectionBasis)
+                    throw Error("Route changed during review. Select it again.");
+                const approved=chunk.filter(row=>row.status==="waiting");
+                if(!approved.length)continue;
+                work.verifyAddressDeletionGigs(gigEntries(approved));
+                const evidence=gate.readAddressDeletionWork();
+                attempted=approved;
+                if(await controller.deleteStops(approved.map(r=>r.stop),evidence)!==true)
+                    throw Error("Deletion was not queued.");
+                const result=await resume();
+                const remaining=new Set(readStops(localStorage).stops.map(s=>s.id));
+                for(const row of approved)if(!remaining.has(row.stop.id)){
+                    row.status="deleted";addressCleanupSelected.delete(row.stop.id);
+                    row.removedGigs=row.review.gigs?.length??0;
+                    state.gigsRemoved+=row.removedGigs;
+                    if(row.review.kind==="route")state.routeRemoved++;
+                }
+                state.routeBasis=JSON.stringify(readRouteHistory(localStorage));
+                state.routeSelectionBasis=JSON.stringify(routeIds);
+                globalThis.FMRAddressFilters.savePinReviewHistory(localStorage,jobs);
+                if(approved.some(r=>r.status!=="deleted")||!result||result.paused||result.pending||
+                    ["paused","pending"].includes(result.status))
+                    throw Error("Shared deletion needs synchronization review"+(result?.code?" ("+result.code+")":"")+".");
+                attempted=[];continue;
+            }
             if(routed.length){
                 const before=readRouteHistory(localStorage);
                 if(JSON.stringify(before)!==state.routeBasis||JSON.stringify(routeIds)!==state.routeSelectionBasis||
@@ -1080,7 +1118,8 @@ function ensureSelectionControls() {
 
     const btnSelectAll = document.createElement("button");
     btnSelectAll.type = "button";
-    btnSelectAll.textContent = "Select All";
+    btnSelectAll.id = "addressSelectionAll";
+    btnSelectAll.textContent = "Add all shown to route";
 
     const btnClear = document.createElement("button");
     btnClear.type = "button";
@@ -1096,7 +1135,7 @@ function ensureSelectionControls() {
     // NEW: Delete button beside Clear
     const btnDeleteSelected = document.createElement("button");
     btnDeleteSelected.type = "button";
-    btnDeleteSelected.textContent = "Delete";
+    btnDeleteSelected.textContent = "Delete Selected";
 
     const btnDeleteAll = document.createElement("button");
     btnDeleteAll.type = "button";
@@ -1112,7 +1151,19 @@ function ensureSelectionControls() {
 
     // Insert controls right above the job list
     const parent = els.jobList.parentNode;
-    if (parent) parent.insertBefore(wrap, els.jobList);
+    if (parent) {
+        const manage = document.createElement("details");
+        manage.className = "frnDisclosure";
+        const summary = document.createElement("summary");
+        summary.textContent = "Manage Addresses";
+        const description = document.createElement("span");
+        description.className = "frnDisclosureDescription";
+        description.textContent = "Add addresses to the route, clear the route or delete saved addresses.";
+        summary.appendChild(description);
+        manage.appendChild(summary);
+        manage.appendChild(wrap);
+        parent.insertBefore(manage, els.jobList);
+    }
 
     // Select All = only filtered jobs
     btnSelectAll.addEventListener("click", () => {
@@ -1200,7 +1251,7 @@ function getFilteredAddressRows() {
     updateAddressFilterOptions(
         els.addressTownFilter,
         ["All", ...options.towns],
-        "All towns",
+        "All cities",
     );
     updateAddressFilterOptions(
         els.addressCountyFilter,
@@ -1585,6 +1636,11 @@ function renderJobsList() {
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = checked;
+        const selectionPurpose = addressCleanupMode ? "Select for deletion" : "Include in route";
+        checkbox.setAttribute("aria-label", selectionPurpose + ": " + job.address);
+        const selectionLabel = document.createElement("span");
+        selectionLabel.className = "tiny";
+        selectionLabel.textContent = selectionPurpose;
         checkbox.addEventListener("change", () => {
             if (addressCleanupMode) {
                 if (checkbox.checked && addressCleanupSelected.size < ADDRESS_DELETE_LIMIT) addressCleanupSelected.add(job.id);
@@ -1646,18 +1702,19 @@ function renderJobsList() {
         pinIndicator.className = "tiny";
         const hasPin = globalThis.FMRAddressFilters.hasMapPin(job);
         pinIndicator.textContent = hasPin ? "📍 Map pin saved" :
-            row.needsPinReview ? "Needs review — automatic lookup attempted" : "⚠ Needs map pin";
+            row.needsPinReview ? "Location Needs Review" : "⚠ Needs map pin";
         li.appendChild(pinIndicator);
         if (row.needsPinReview) {
             const retry = document.createElement("button");
             retry.type = "button";
-            retry.textContent = "Retry lookup";
+            retry.textContent = "Find Again";
             retry.style.width = "auto";
             retry.addEventListener("click", () => openBulkPinLookup(job.id));
             li.appendChild(retry);
         }
         li.appendChild(checkbox);
-        li.appendChild(document.createTextNode(" "));
+        li.appendChild(selectionLabel);
+        li.appendChild(document.createTextNode(" — "));
         li.appendChild(sourceLabel);
         li.appendChild(label);
         appendStreetConflictWarning(li, job.address, job.addressAliases || []);
@@ -1702,13 +1759,13 @@ function renderRouteList() {
 
     if (!home) {
         const li = document.createElement("li");
-        li.textContent = "Save your Home / Route Base first.";
+        li.textContent = "Save your Home Address first.";
         list.appendChild(li);
         return;
     }
 
     const start = document.createElement("li");
-    start.textContent = `Start — ${currentReplanMapOrigin()?.label || home.address}`;
+    start.textContent = `Starting from — ${(currentReplanMapOrigin()?.label || home.address).replace(/^(Heading Here|Assumed start) — /, "")}`;
     list.appendChild(start);
 
     if (routeIds.length === 0) {
@@ -1836,7 +1893,8 @@ function googleInsertionCandidates(current = readRouteHistory(localStorage, save
     if (!current.google?.routeIds?.length) return [];
     const routeApi = globalThis.FMRRouteHistory;
     return jobs
-        .filter((job) => routeApi.canInsertSavedStop(current, job.id))
+        .filter((job) => routeApi.googleInsertionDecision(current, job.id, { repositionGig: true }).kind !== "blocked" &&
+            !(current.google.routeIds.includes(job.id) && routeApi.workbookAdditionForStop(current, job.id)))
         .map((job) => ({
             id: job.id,
             address: job.address,
@@ -1846,11 +1904,18 @@ function googleInsertionCandidates(current = readRouteHistory(localStorage, save
         }));
 }
 
+function matchingManualRouteAddresses(address) {
+    const key = addressKey(address);
+    return key ? jobs.filter(job =>
+        [job.address, ...(job.addressAliases || [])].some(value => addressKey(value) === key)) : [];
+}
+
 function renderGoogleInsertionChoices() {
     if (!els.googleInsertStopChoice || !els.googleInsertStop) return;
     const select = els.googleInsertStopChoice;
     const selected = select.value;
     const query = String(els.googleInsertStopSearch?.value || "").trim();
+    const exactMatches = matchingManualRouteAddresses(query);
     // A leading house number must match the start of the saved street address,
     // never a digit in its street, town, ZIP code, label, or notes.
     const houseNumberPrefix = /^\d+(?=\s|$)/.exec(query)?.[0] || "";
@@ -1884,6 +1949,7 @@ function renderGoogleInsertionChoices() {
     const candidates = eligible.filter((candidate) => {
         if (city !== "All" && filters.townForStop(candidate) !== city) return false;
         if (county !== "All" && filters.countyForStop(candidate) !== county) return false;
+        if (exactMatches.length) return exactMatches.some(match => match.id === candidate.id);
         if (houseNumberPrefix &&
             !String(candidate.address || "").trimStart().startsWith(houseNumberPrefix)) {
             return false;
@@ -1906,7 +1972,12 @@ function renderGoogleInsertionChoices() {
     for (const candidate of candidates) {
         const option = document.createElement("option");
         option.value = candidate.id;
-        option.textContent = candidate.address;
+        const decision = globalThis.FMRRouteHistory.googleInsertionDecision(current, candidate.id, { repositionGig: true });
+        option.textContent = candidate.address +
+            (decision.kind === "revisit" ? " — Completed (revisit)" :
+                decision.kind === "move" ? ` — Move from ${decision.sourceDate}` :
+                globalThis.FMRRouteHistory.workbookAdditionForStop(current, candidate.id) ? " — Workbook Job (add)" :
+                current.google.routeIds.includes(candidate.id) ? " — Manual Job (move)" : "");
         select.appendChild(option);
     }
     select.value = candidates.some((entry) => entry.id === selected)
@@ -1933,13 +2004,24 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
     }
     const fieldStart = history.google?.fieldStart === true;
     if (!fieldStart && fieldOrigin) throw new Error("The route starting mode changed. Nothing was inserted.");
-    if (!routeApi.canInsertSavedStop(history, newStopId)) {
-        throw new Error("That address is already routed, assigned to another day, or contains work needing assignment.");
+    const batch = Array.isArray(newStopId);
+    const selectedIds = batch ? newStopId : [newStopId];
+    const decision = !batch ? routeApi.googleInsertionDecision(history, newStopId, { repositionGig: true }) : null;
+    if (!selectedIds.length || (batch && (!routeApi.googleInsertionWorkbookSnapshot(history, selectedIds) ||
+        selectedIds.some(id => !routeApi.canInsertSavedStop(history, id)))) || decision?.kind === "blocked") {
+        throw new Error(decision?.message || "The selected workbook jobs are not available for insertion.");
     }
+    const beforePlanning = decision?.kind === "move"
+        ? globalThis.FMRWorkItemPlanning.readPlanningRecords(localStorage) : null;
+    const move = beforePlanning && globalThis.FMRRoutePlanDays.moveStop({
+        plan: history.activePlan, planningRecords: beforePlanning, stopId: newStopId,
+        routeDate: decision.targetDate, preserveRoutes: true,
+    });
     const currentHome = readHome(localStorage);
     const saved = readStops(localStorage).stops;
     const originalIds = history.google.routeIds.slice();
-    const ids = [...originalIds, newStopId];
+    const movingIds = batch ? selectedIds.filter(id => !originalIds.includes(id)) : selectedIds;
+    const ids = [...originalIds.filter(id => !movingIds.includes(id)), ...movingIds];
     const savedStops = ids.map((id) => saved.find((item) => item.id === id));
     const displayedStops = ids.map((id) => jobs.find((item) => item.id === id));
     if (!currentHome || !savedStops.every(Boolean) ||
@@ -1956,7 +2038,7 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
         globalThis.FMRRemainingReplan.point(fieldOrigin.origin, "Starting location");
         if (fieldOrigin.source === "heading") {
             if (!heading || JSON.stringify(heading) !== JSON.stringify(fieldOrigin.origin)) {
-                throw new Error("Heading Here changed. Nothing was inserted.");
+                throw new Error("Saved location changed. Nothing was inserted.");
             }
         } else if (fieldOrigin.source !== "gps") {
             throw new Error("Choose a valid field starting location.");
@@ -1968,8 +2050,11 @@ function googleInsertionContext(newStopId, fieldOrigin = null) {
         dayId: history.activePlan.activeDayId,
         originalIds,
         newStopId,
+        movingIds,
         fieldStart, fieldOrigin, heading,
+        decision, beforePlanning, move,
         guard: JSON.stringify({
+            decision, beforePlanning,
             activePlan: history.activePlan,
             pending: history.pending,
             home: currentHome,
@@ -1995,8 +2080,8 @@ async function chooseGoogleInsertionOrigin(newStopId) {
     }
     heading.disabled = !initial.heading;
     summary.textContent = initial.heading
-        ? initial.heading.label + " (not GPS)"
-        : "No confirmed Heading Here address with a map pin. Choose GPS, or cancel and set Heading Here.";
+        ? initial.heading.label.replace(/^Heading Here — /, "") + " (not GPS)"
+        : "No saved starting location with a map pin. Choose GPS, or cancel and use Set My Location.";
     const source = await new Promise(resolve => {
         const finish = value => {
             heading.removeEventListener("click", useHeading);
@@ -2037,12 +2122,20 @@ function prepareGoogleInsertionSnapshot(newStopId, fieldOrigin = null) {
     if (home?.latitude == null || home?.longitude == null) {
         throw new Error("Verify the Home location before inserting a stop.");
     }
-    const ids = [...context.originalIds, newStopId];
+    const movingIds = context.movingIds;
+    const ids = [...context.originalIds.filter(id => !movingIds.includes(id)), ...movingIds];
+    const projectionSnapshot = context.move ? globalThis.FMRRouteHistory.prepareGoogleInsertion(
+        readRouteHistory(localStorage, savedJobIds()),
+        { ...context, orderedIds: ids, confirmedAction: "move", movedPlan: context.move.plan },
+        savedJobIds(),
+    ).google : null;
     return {
         home: { ...home },
+        ...(projectionSnapshot ? { projectionSnapshot } : {}),
         ...(fieldOrigin ? { origin: { ...fieldOrigin.origin } } : {}),
         stops: ids.map((id) => ({ ...jobs.find((job) => job.id === id) })),
-        insertion: { newStopId },
+        insertion: movingIds.length === 1 ? { newStopId: movingIds[0] } : { newStopIds: movingIds },
+        ...(Array.isArray(newStopId) ? { workbookAdditionIds: newStopId } : {}),
     };
 }
 
@@ -2084,11 +2177,117 @@ function renderNewRouteAvailable() {
     const pending = routeHistory.pending;
     const hasPending = Boolean(pending?.routeIds.length);
     els.newRouteAvailable.hidden = !hasPending;
+    if (pending?.routeAddition && hasPending) {
+        const eligibleIds = pending.routeIds.filter(id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+        const stopId = eligibleIds[0] || pending.routeIds[0];
+        const address = jobs.find(job => job.id === stopId)?.address || "Saved address";
+        const jobCount = pending.routeIds.reduce((count, id) => count + (pending.orderIdsByStopId[id] || []).length, 0);
+        if (els.newRouteAvailableStatus) els.newRouteAvailableStatus.textContent =
+            (jobCount > 1 ? `New Jobs Available — ${jobCount} jobs at ${pending.routeIds.length} stop${pending.routeIds.length === 1 ? "" : "s"}`
+                : "New Job Available — " + address) +
+            (eligibleIds.length < pending.routeIds.length ? " — some work needs route review" : "");
+        const fieldset = els.pendingWorkbookSelections;
+        const choices = els.pendingWorkbookStopChoices;
+        if (fieldset && choices) {
+            fieldset.hidden = pending.routeIds.length < 2;
+            const entries = pending.routeIds.map(id => ({
+                id, key: JSON.stringify([id, pending.orderIdsByStopId[id] || []]),
+                label: (jobs.find(job => job.id === id)?.address || "Saved address") +
+                    ((pending.orderIdsByStopId[id] || []).length > 1 ? ` (${pending.orderIdsByStopId[id].length} jobs)` : ""),
+            }));
+            const previous = Array.from(choices.querySelectorAll("input"));
+            if (fieldset.hidden) {
+                choices.replaceChildren();
+            } else {
+                const checkedByKey = new Map(previous.map(input => [input.dataset.selectionKey, input.checked]));
+                if (entries.length !== previous.length || entries.some((entry, index) => entry.key !== previous[index].dataset.selectionKey)) {
+                    choices.replaceChildren(...entries.map(entry => {
+                        const label = document.createElement("label");
+                        label.style.display = "block";
+                        const input = document.createElement("input");
+                        input.type = "checkbox";
+                        input.value = entry.id;
+                        input.dataset.selectionKey = entry.key;
+                        input.checked = checkedByKey.get(entry.key) ?? true;
+                        input.addEventListener("change", () => {
+                            els.startNewRoute.disabled = googleInsertionBusy || !selectedPendingWorkbookIds().length;
+                        });
+                        label.append(input, document.createElement("span"));
+                        return label;
+                    }));
+                }
+                Array.from(choices.querySelectorAll("input")).forEach((input, index) => {
+                    input.disabled = googleInsertionBusy || !eligibleIds.includes(input.value);
+                    input.nextElementSibling.textContent = " " + entries[index].label +
+                        (!eligibleIds.includes(input.value) ? " — needs route review" : "");
+                });
+            }
+        }
+        if (els.startNewRoute) {
+            els.startNewRoute.textContent = "Find Best Position";
+            els.startNewRoute.disabled = !selectedPendingWorkbookIds().length || googleInsertionBusy;
+        }
+        return;
+    }
+    if (els.pendingWorkbookSelections) els.pendingWorkbookSelections.hidden = true;
+    els.pendingWorkbookStopChoices?.replaceChildren();
+    if (els.startNewRoute) els.startNewRoute.textContent = "Start New Route";
     if (els.startNewRoute) els.startNewRoute.disabled = !hasPending;
     if (els.newRouteAvailableStatus) {
         els.newRouteAvailableStatus.textContent = hasPending
             ? `New Route Available — ${pending.routeIds.length} job${pending.routeIds.length === 1 ? "" : "s"}.`
             : "";
+    }
+}
+
+function selectedPendingWorkbookIds() {
+    const pending = routeHistory.pending;
+    if (!pending?.routeAddition) return [];
+    const choices = els.pendingWorkbookStopChoices;
+    const chosen = choices && !els.pendingWorkbookSelections?.hidden
+        ? new Set(Array.from(choices.querySelectorAll("input")).filter(input => input.checked).map(input => input.dataset.selectionKey))
+        : null;
+    return pending.routeIds.filter(id => (!chosen || chosen.has(JSON.stringify([id, pending.orderIdsByStopId[id] || []]))) &&
+        globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+}
+
+async function addPendingWorkbookJob() {
+    if (!routeHistory.pending?.routeAddition || googleInsertionBusy) return;
+    const stopIds = selectedPendingWorkbookIds();
+    if (!stopIds.length) return;
+    const selectedWork = stopIds.map(id => globalThis.FMRRouteHistory.workbookAdditionForStop(routeHistory, id));
+    const status = els.workbookRouteCheckStatus || els.routeStatus;
+    try {
+        // A background-only preview does not authorize a shared route write.
+        // Use the existing explicit workbook check to publish it first.
+        if (globalThis.FMRLocalWorkWriterGate?.readBoundary()?.kind === "local-only") {
+            const result = await checkWorkbookRouteFromDrive();
+            if (!["newer", "pending"].includes(result)) return;
+        }
+        const history = readRouteHistory(localStorage, savedJobIds());
+        if (!stopIds.every((id, index) => JSON.stringify(globalThis.FMRRouteHistory.workbookAdditionForStop(history, id)) === JSON.stringify(selectedWork[index]))) {
+            throw new Error("The added jobs changed or need route review. Existing route kept.");
+        }
+        if (activeRouteSlot !== "google") throw new Error("Choose Google Route to find the best position.");
+        if (stopIds.every(id => history.google.routeIds.includes(id))) {
+            // New assignments at remaining stops require no road lookup.
+            const expected = googleInsertionContext(stopIds);
+            routeHistory = globalThis.FMRRouteHistory.commitGoogleInsertion(localStorage, {
+                ...expected, orderedIds: expected.originalIds,
+            }, savedJobIds(), { ownerAction: "google-insert" });
+            routeIds = routeHistory.google.routeIds.slice();
+            renderAll();
+            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
+            catch { /* keep accepted local work */ }
+            if (status) status.textContent = stopIds.length === 1
+                ? "Workbook job added at its existing stop. Route order kept."
+                : "Workbook jobs added at existing stops. Route order kept.";
+            return;
+        }
+        if (!globalThis.FMRGoogleRouteBrowser?.findBestPosition) throw new Error("Find Best Position is not ready. Check the Google connection and Home location.");
+        await globalThis.FMRGoogleRouteBrowser.findBestPosition(stopIds);
+    } catch (error) {
+        if (status) status.textContent = error?.message || "The added job could not be inserted. Existing route kept.";
     }
 }
 
@@ -2099,13 +2298,19 @@ function renderHome() {
 
     if (els.homeStatus) {
         els.homeStatus.textContent = home
-            ? `Saved privately in this browser: ${home.address}`
+            ? `Saved on this device: ${home.address}`
             : "Required before building a round trip.";
     }
 
     homeDraftLatitude = home?.latitude ?? null;
     homeDraftLongitude = home?.longitude ?? null;
     homeDraftPinStatus = home?.pinStatus || "unverified";
+    const editor = els.homeAddressEditor;
+    if (editor) {
+        const configured = Boolean(home?.address && homeDraftLatitude != null && homeDraftLongitude != null);
+        if (!editor.dataset.initialized || !configured) editor.open = !configured;
+        editor.dataset.initialized = "true";
+    }
 
     if (els.homeLocationStatus) {
         const hasSavedPin = homeDraftLatitude != null && homeDraftLongitude != null;
@@ -2187,7 +2392,7 @@ function selectRequestedRouteVersion(requested) {
     if (els.routeStatus) els.routeStatus.textContent =
         routeChoiceName(requested) + " created from " + routeChoiceName(sourceSlot) +
         " — " + routeIds.length + " remaining stops, Not Optimized. " +
-        routeChoiceName(sourceSlot) + " kept. Optimize or Replan Remaining From Here.";
+        routeChoiceName(sourceSlot) + " kept. Optimize or Replan Remaining Stops.";
     return true;
 }
 
@@ -2201,6 +2406,10 @@ els.reverseRoute?.addEventListener("click", reverseSelectedRoute);
 
 if (els.startNewRoute) {
     els.startNewRoute.addEventListener("click", () => {
+        if (routeHistory.pending?.routeAddition) {
+            void addPendingWorkbookJob();
+            return;
+        }
         const pendingCount = routeHistory.pending?.routeIds.length || 0;
         if (pendingCount === 0) return;
         if (
@@ -2215,23 +2424,20 @@ if (els.startNewRoute) {
             routeHistory,
             savedJobIds(),
             globalThis.FMRWorkdayContext.defaultDayContext(),
+            globalThis.FMRLocalWorkWriterGate
+                ? globalThis.FMRManualGigs.readSyncGigs()
+                : [],
         );
-        let nextHistory=started.history;
-        if(globalThis.FMRLocalWorkWriterGate){
-            // Include selected gigs BEFORE the one durable route commit.
-            for(const gig of globalThis.FMRManualGigs.readSyncGigs())
-                if(gig.routeIncluded)nextHistory=globalThis.FMRRouteHistory.setGigRouteMembership(
-                    nextHistory,gig,true,savedJobIds());
-        }
         routeHistory = writeRouteHistory(
             localStorage,
-            nextHistory,
+            started.history,
             savedJobIds(),
             {ownerAction:"workbook-start"},
         );
         clearNavigationPauseState();
+        let sharedStart=null;
         if(globalThis.FMRLocalWorkWriterGate)
-            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
+            try { sharedStart=globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-start"}); } catch { /* keep committed local work */ }
         activeRouteSlot = "google";
         routeIds = routeHistory.google?.routeIds.slice() || [];
         renderAll();
@@ -2239,8 +2445,20 @@ if (els.startNewRoute) {
             els.workbookRouteOrderStatus.textContent = "";
         }
         if (els.routeStatus) {
-            els.routeStatus.textContent =
-                `New route started with ${routeIds.length} job${routeIds.length === 1 ? "" : "s"}. Google Route selected; both versions are Not Optimized.`;
+            const message=`New route started with ${routeIds.length} job${routeIds.length === 1 ? "" : "s"}. Google Route selected; both versions are Not Optimized.`;
+            const shared=Boolean(globalThis.FMRLocalWorkWriterGate);
+            const pendingMessage=message+" Started on this device; shared confirmation pending.";
+            els.routeStatus.textContent=shared?pendingMessage:message;
+            if(shared&&sharedStart){
+                const planId=routeHistory.activePlan?.planId;
+                Promise.resolve(sharedStart).then(result=>{
+                    if(routeHistory.activePlan?.planId!==planId||els.routeStatus.textContent!==pendingMessage)return;
+                    if(result?.status==="synced"&&result.pending===false)
+                        els.routeStatus.textContent=message+" Shared route confirmed.";
+                    else if(result?.status==="review"||result?.status==="paused")
+                        els.routeStatus.textContent=message+" Shared route not confirmed; check Shared data.";
+                }).catch(()=>{ /* the existing sync owner retains pending work */ });
+            }
         }
     });
 }
@@ -2580,6 +2798,8 @@ function openManualRouteAddress() {
         alert(busy || "Finish the current address operation first.");
         return;
     }
+    const address = normalizeAddress(els.googleInsertStopSearch?.value);
+    if (useExistingManualRouteAddress(address)) return;
     if (editingJobId || [els.address, els.label, els.latitude, els.longitude, els.notes]
         .some(field => String(field?.value || "").trim())) {
         alert("An address draft is open. Finish it in Addresses before entering a new route address.");
@@ -2593,6 +2813,8 @@ function openManualRouteAddress() {
     dialog.showModal();
     manualRouteAddressHome = formHome;
     els.manualRouteAddressFormHost.appendChild(form);
+    if (els.address) els.address.value = address;
+    refreshAddressSuggestions();
     if (els.manualRouteInsertionStatus) els.manualRouteInsertionStatus.textContent = "";
     els.address?.focus();
 }
@@ -2609,12 +2831,45 @@ function cancelManualRouteAddress() {
     els.manualRouteNewAddress?.focus();
 }
 
-function finishManualRouteAddress(stopId) {
+function useExistingManualRouteAddress(address) {
+    const matches = matchingManualRouteAddresses(address);
+    if (!matches.length) return false;
+
+    if (els.manualRouteAddressDialog?.open) {
+        // Reuse the saved record, never apply new-address draft details to it.
+        if ([els.label, els.latitude, els.longitude, els.notes]
+            .some(field => String(field?.value || "").trim()) &&
+            !confirm("This address is already saved. Use the saved address and pin instead of the unsaved details?")) return true;
+        resetForm();
+        restoreManualRouteAddressForm();
+        els.manualRouteAddressDialog.close();
+    }
+
+    if (matches.length === 1) {
+        finishManualRouteAddress(matches[0].id, true);
+    } else {
+        // Keep ambiguous identities explicit; don't select one even if only
+        // one is eligible for this route.
+        const select = els.googleInsertStopChoice;
+        if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = address;
+        if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
+        if (els.googleInsertStopCounty) els.googleInsertStopCounty.value = "All";
+        if (select) select.value = "";
+        renderGoogleInsertionChoices();
+        select?.dispatchEvent(new Event("change"));
+        if (els.manualRouteInsertionStatus) els.manualRouteInsertionStatus.textContent =
+            "More than one saved address matches. Choose the intended saved address if available for this route.";
+        select?.focus();
+    }
+    return true;
+}
+
+function finishManualRouteAddress(stopId, existing = false) {
     restoreManualRouteAddressForm();
-    els.manualRouteAddressDialog.close();
+    if (els.manualRouteAddressDialog?.open) els.manualRouteAddressDialog.close();
     const status = els.manualRouteInsertionStatus;
     const select = els.googleInsertStopChoice;
-    // Select only the exact newly saved ID through the existing eligibility
+    // Select only the exact saved ID through the existing eligibility
     // renderer. A stale or remapped ID never becomes an inferred route target.
     if (els.googleInsertStopSearch) els.googleInsertStopSearch.value = "";
     if (els.googleInsertStopCity) els.googleInsertStopCity.value = "All";
@@ -2622,7 +2877,11 @@ function finishManualRouteAddress(stopId) {
     if (select) select.value = "";
     renderGoogleInsertionChoices();
     if (!select || select.disabled || !Array.from(select.options).some(option => option.value === stopId)) {
-        if (status) status.textContent = "Address saved. It is not available for insertion into the current route. Review the saved address and route.";
+        if (status) {
+            const decision = globalThis.FMRRouteHistory.googleInsertionDecision(
+                readRouteHistory(localStorage, savedJobIds()), stopId, { repositionGig: true });
+            status.textContent = decision.message || "Select the active Google Route to continue.";
+        }
         els.manualRouteNewAddress?.focus();
         return;
     }
@@ -2630,7 +2889,8 @@ function finishManualRouteAddress(stopId) {
     renderGoogleInsertionChoices();
     select.dispatchEvent(new Event("change"));
     if (status) status.textContent = select.value === stopId
-        ? "Address saved and selected. Tap Optimize New Stop Only to review its position. Nothing has been added to the route yet."
+        ? (existing ? "Saved address selected. Tap Find Best Position to review its placement. Your route has not changed."
+            : "Address saved and selected. Tap Find Best Position to review its placement. Nothing has been added to the route yet.")
         : "Address saved. Select an eligible address to continue.";
     select.focus();
 }
@@ -3040,7 +3300,7 @@ function exportToGoogleMaps() {
         return;
     }
     if (!home) {
-        alert("Save your Home / Route Base first.");
+        alert("Save your Home Address first.");
         return;
     }
 
@@ -3076,7 +3336,7 @@ function completeCurrentStopAndNavigate() {
         return;
     }
     if (!home) {
-        alert("Save your Home / Route Base first.");
+        alert("Save your Home Address first.");
         return;
     }
 
@@ -3135,7 +3395,7 @@ function startCurrentStopNavigation() {
         return;
     }
     if (!home) {
-        alert("Save your Home / Route Base first.");
+        alert("Save your Home Address first.");
         return;
     }
 
@@ -3181,7 +3441,7 @@ globalThis.FMRSettings?.bindAvoidTollsControl?.({
         if (routeIds.length) renderRouteList();
         else renderGoogleMapsActions();
         writeOptimizationFeedback("Avoid tolls " + (avoidTolls ? "ON" : "OFF") +
-            " saved. Optimize Google Route again to apply the choice to your route.");
+            " saved. Optimize Route (Google) again to apply the choice to your route.");
     },
 });
 // The authorized startup composition owns installation of this controller.
@@ -3191,6 +3451,10 @@ let sharedAddressController = null;
 let sharedCorrectionQueue = null;
 let sharedAddressSaveBusy = false;
 let sharedProjectionBlock = null;
+// Only the Manual Job new-address owner may temporarily project one exact
+// previously unknown stop while a remaining-route preview is open. Existing
+// edits and deleted-address re-adds never receive this authorization.
+let independentAddressSaveId = null;
 function routeProjectionBusyReason() {
     if (sharedAddressSaveBusy) return "An address or Home save is finishing.";
     if (typeof pendingBulkPins !== "undefined" && pendingBulkPins?.running) return "A missing-pin lookup is finishing.";
@@ -3198,7 +3462,7 @@ function routeProjectionBusyReason() {
     if (routeOrderSendPromise) return "The route order is being sent to the workbook.";
     if (workbookInboxApplying) return "Workbook route import is applying saved addresses.";
     if (googleInsertionBusy) return "Google route insertion is in progress.";
-    if (pendingAssumedRouteLocation) return "Confirm or cancel the Heading Here action.";
+    if (pendingAssumedRouteLocation) return "Confirm or cancel Set My Location.";
     if (pendingRemainingReplan) return "Apply or cancel the remaining-route preview.";
     return null;
 }
@@ -3236,8 +3500,24 @@ function verifyIncomingDeletionGigs(ids) {
     work.verifyIncomingAddressDeletionGigs(entries);
     return entries;
 }
-function applyIncomingDeletionReferences(stops) {
+function applyIncomingDeletionReferences(stops,boundary=null) {
     const ids=stops.map(stop=>stop.id),removed=new Set(ids);
+    if(boundary){
+        const gate=globalThis.FMRLocalWorkWriterGate,work=globalThis.FMRManualGigs;
+        if(!gate||!work||!gate.verifyAddressDeletion(boundary)||
+            boundary.event.references.length!==ids.length||
+            !boundary.event.references.every(ref=>removed.has(ref.localId)))
+            throw Error("Reviewed shared deletion changed.");
+        gate.finishAddressDeletion(boundary,{
+            gigs:()=>work.applySyncGigs(work.readSyncGigs(),JSON.parse(boundary.after.gigs??"[]")),
+            history:()=>writeRouteHistory(localStorage,globalThis.FMRRouteHistory.markRestoreReplacement(
+                JSON.parse(boundary.after.history??"null")))
+        });
+        routeHistory=readRouteHistory(localStorage);
+        routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
+        return !readGigs(localStorage).some(gig=>removed.has(gig.stopId))&&
+            !ids.some(id=>currentProtectedRouteIds(routeHistory).has(id));
+    }
     const entries=verifyIncomingDeletionGigs(ids);
     const before=readRouteHistory(localStorage);
     const protectedIds=currentProtectedRouteIds(before);
@@ -3257,36 +3537,76 @@ function applyIncomingDeletionReferences(stops) {
     }
     return !readGigs(localStorage).some(gig=>removed.has(gig.stopId));
 }
-function clearEntireLocalRoutePlan() {
+function clearEntireLocalRoutePlan(publish=false) {
     if (routeProjectionBusy()) throw Error("Finish the current edit or route operation first.");
-    const before=readRouteHistory(localStorage,savedJobIds());
+    const shared=publish===true&&Boolean(globalThis.FMRLocalWorkWriterGate);
+    if(shared&&!globalThis.FMRActiveRouteOwnerEvents)throw Error("Shared route synchronization is not ready.");
+    if(publish&&globalThis.FMRDeviceRecovery?.sharedManaged(localStorage)&&!shared)
+        throw Error("Shared route synchronization is not ready.");
+    const gigOwner=globalThis.FMRManualGigs;
+    const readRows=()=>gigOwner?.readSyncGigs?.()??globalThis.FMRGigContract.readGigs(localStorage);
+    const before=readRouteHistory(localStorage,savedJobIds()),beforeGigs=readRows();
     const count=currentProtectedRouteIds(before).size;
-    if (!count) return false;
-    if (!confirm("Clear the entire route plan on this device? This discards both route versions, all Day assignments, temporary completion progress and any pending workbook route ("+count+" referenced addresses). Saved addresses, pins, manual gigs, planning preferences, workbook records and the shared backup are kept. Only continue if you no longer need this route.")) return false;
-    if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(before))
-        throw Error("The route changed during review. Review it again before clearing.");
-    const validIds=savedJobIds();
-    const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(before,validIds);
-    globalThis.FMRLocalWorkWriterGate?.markLocalOnly();
-    const saved=writeRouteHistory(localStorage,cleared,validIds);
-    const persisted=readRouteHistory(localStorage,validIds);
-    if (JSON.stringify(persisted)!==JSON.stringify(cleared) ||
-        JSON.stringify(saved)!==JSON.stringify(persisted) ||
-        currentProtectedRouteIds(persisted,[]).size)
-        throw Error("Entire local route plan could not be verified as cleared. Check the saved route.");
-    routeHistory=persisted;
-    activeRouteSlot="google";
-    routeIds=[];
-    renderAll();
-    if (els.routeStatus) els.routeStatus.textContent="Entire local route plan cleared. Saved addresses and work records kept.";
-    return true;
+    if (!count&&!beforeGigs.some(g=>g.routeIncluded)&&!shared) return false;
+    const scope=shared?"on all approved devices":"on this device";
+    if (!confirm("Clear Route "+scope+"? This clears both route versions, all Days, temporary progress, the pending workbook route and all route selections, including manual gigs. Saved addresses, pins, gig records, planning preferences, workbook records and the shared backup are kept.")) return false;
+    const finish = expected => {
+        if (routeProjectionBusy() || JSON.stringify(readRouteHistory(localStorage,savedJobIds()))!==JSON.stringify(expected)||
+            JSON.stringify(readRows())!==JSON.stringify(beforeGigs))
+            throw Error("The route or gigs changed during review. Review them again before clearing.");
+        const validIds=savedJobIds(),gate=globalThis.FMRLocalWorkWriterGate;
+        const cleared=globalThis.FMRRouteWorkClear.clearEntireLocalPlan(expected,validIds);
+        const at=new Date().toISOString();
+        const rows=beforeGigs.map(g=>g.routeIncluded?{...g,routeIncluded:false,updatedAt:at}:g);
+        const selected=beforeGigs.some(g=>g.routeIncluded);
+        // Keep the existing journal/action format for simultaneous gig
+        // deselection and route writes, including restart recovery.
+        const event={kind:"route",action:selected?"clear-manual-work":"clear-plan"};
+        const writeRows=()=>{
+            if(gigOwner?.applySyncGigs)gigOwner.applySyncGigs(beforeGigs,rows);
+            else globalThis.FMRGigContract.writeGigs(localStorage,rows,validIds);
+        };
+        if(!shared)gate?.markLocalOnly();
+        if(selected&&gate){
+            const marker=gate.prepareCompound(JSON.stringify(rows),JSON.stringify(cleared),event,{publishWholePlan:shared});
+            gate.finishCompound(marker,{
+                gigs:writeRows,
+                history:()=>writeRouteHistory(localStorage,cleared,validIds)
+            });
+        }else{
+            if(selected)writeRows();
+            writeRouteHistory(localStorage,cleared,validIds,shared?{ownerAction:"clear-plan"}:{});
+        }
+        const persisted=readRouteHistory(localStorage,validIds);
+        if (JSON.stringify(persisted)!==JSON.stringify(cleared)||
+            JSON.stringify(readRows())!==JSON.stringify(rows)||
+            readRows().some(g=>g.routeIncluded)||currentProtectedRouteIds(persisted,[]).size)
+            throw Error("Route and gig selections could not be verified as cleared.");
+        routeHistory=persisted;
+        activeRouteSlot="google";
+        routeIds=[];
+        clearNavigationPauseState();
+        renderAll();
+        if(els.workbookRouteOrderStatus)els.workbookRouteOrderStatus.textContent="";
+        if (els.routeStatus) els.routeStatus.textContent=shared
+            ?"Route cleared on this device; shared retirement pending."
+            :"Entire local route plan cleared. Saved addresses and work records kept.";
+        if(shared){
+            const message="Route cleared on this device; shared retirement pending.";
+            Promise.resolve(globalThis.FMRActiveRouteOwnerEvents.notify(event)).then(result=>{
+                if(els.routeStatus?.textContent!==message)return;
+                els.routeStatus.textContent=result?.status==="synced"||result?.status==="unchanged"
+                    ?"Shared route retired. Saved addresses and work records kept."
+                    :"Local route cleared; shared retirement not confirmed. Check Shared data.";
+            }).catch(()=>{if(els.routeStatus?.textContent===message)els.routeStatus.textContent="Local route cleared; shared retirement not confirmed. Check Shared data.";});
+        }
+        return true;
+    };
+    if(shared&&globalThis.FMRLocalWorkWriterGate.readBoundary?.()?.kind==="route-slot"){
+        return globalThis.FMRActiveRouteOwnerEvents.discardInterruptedRoute(before).then(finish);
+    }
+    return finish(before);
 }
-els.clearEntireLocalPlan?.addEventListener("click",()=>{
-    try {
-        if(clearEntireLocalRoutePlan() && sharedAddressController)
-            void (sharedAddressController.resumeFresh?.() ?? sharedAddressController.resume()).catch(()=>{});
-    } catch(e) { alert(e.message); }
-});
 
 globalThis.FMRSharedAddressControls = Object.freeze({
     bind(controller, corrections = null) {
@@ -3305,16 +3625,31 @@ globalThis.FMRSharedAddressControls = Object.freeze({
     openSyncReview() { showPage("settings"); },
     async saveStops(next, expected) { return saveSharedStopList(next, expected); },
     async ensureLibraryStop(stop) {
-        if (!sharedAddressController || routeProjectionBusyReason()) throw Error("Finish the current edit and connect before adding work.");
+        // A remaining-route preview is temporary route UI state. The shared
+        // address owner still decides whether this new property is independent
+        // of the protected route; do not make an unrelated Manual Job wait for
+        // Apply or Cancel before it can be saved permanently.
         const controller=sharedAddressController;
+        if (!controller) throw Error("Finish the current edit and connect before adding work.");
         const deleted=await controller.wasDeleted(stop);
-        if(deleted)await controller.readdStop(stop);
-        else await controller.saveStop(stop,null);
-        const result=await (controller.resumeAddresses?.()??controller.resume());
-        if(result?.paused||result?.pending)throw Error("Address add needs shared synchronization review.");
-        const matches=jobs.filter(j=>[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>[stop.address,...(stop.addressAliases||[])].map(addressKey).includes(k)));
-        if(matches.length!==1)throw Error("Saved address could not be verified.");
-        return matches[0];
+        const stopKeys=[stop.address,...(stop.addressAliases||[])].map(addressKey);
+        const known=jobs.some(j=>j.id===stop.id||[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>stopKeys.includes(k)));
+        const busyReason=routeProjectionBusyReason();
+        const independentNewAddress=busyReason === "Apply or cancel the remaining-route preview." && !deleted && !known;
+        if (busyReason && !independentNewAddress) throw Error("Finish the current edit and connect before adding work.");
+        const previousIndependentAddressSaveId=independentAddressSaveId;
+        independentAddressSaveId=independentNewAddress?stop.id:null;
+        try {
+            if(deleted)await controller.readdStop(stop);
+            else await controller.saveStop(stop,null);
+            const result=await (controller.resumeAddresses?.()??controller.resume());
+            if(result?.paused||result?.pending)throw Error("Address add needs shared synchronization review.");
+            const matches=jobs.filter(j=>[j.address,...(j.addressAliases||[])].map(addressKey).some(k=>stopKeys.includes(k)));
+            if(matches.length!==1)throw Error("Saved address could not be verified.");
+            return matches[0];
+        } finally {
+            independentAddressSaveId=previousIndependentAddressSaveId;
+        }
     },
     async savePreference(value, expected) {
         if (!sharedAddressController) throw Error("Shared preferences are unavailable.");
@@ -3350,26 +3685,32 @@ globalThis.FMRSharedAddressControls = Object.freeze({
     local: Object.freeze({
         readStops: () => readStops(localStorage).stops,
         readHome: () => readHome(localStorage),
+        addressDeletionGate:()=>globalThis.FMRLocalWorkWriterGate??null,
+        prepareTimingProjection(target) {
+            // One exact derived invalidation for the address owner's
+            // verified target, even when several location inputs change.
+            const fields=["address","latitude","longitude","pinStatus","placeId"];
+            const previous=new Map(readStops(localStorage).stops.map(s=>[s.id,s]));
+            const stopIds=Object.values(target.stops??{}).filter(s=>{
+                const old=previous.get(s.id);
+                return old&&fields.some(k=>old[k]!==s[k]);
+            }).map(s=>s.id);
+            const oldHome=Object.hasOwn(target,"home")?readHome(localStorage):null;
+            const homeChanged=Object.hasOwn(target,"home")&&fields.some(k=>oldHome?.[k]!==target.home?.[k]);
+            const preferenceChanged=Object.hasOwn(target,"homeByEnabled")&&
+                globalThis.FMRWorkdayContext.readHomeByPreference(localStorage)!==target.homeByEnabled;
+            if(stopIds.length||homeChanged||preferenceChanged)
+                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{stopIds,homeChanged,preferenceChanged});
+            return true;
+        },
         writeStops(next) {
-            // Shared local intents and incoming journal projection use this
-            // same owner. Clear stale derived facts before any changed
-            // route location is persisted, including a corrected address.
-            const previous = new Map(readStops(localStorage).stops.map(s => [s.id,s]));
-            const changedLocations = next.filter(s => {
-                const old = previous.get(s.id);
-                return old && ["address","latitude","longitude","pinStatus","placeId"].some(k => old[k] !== s[k]);
-            }).map(s => s.id);
-            if (changedLocations.length) {
-                routeHistory = globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage, {stopIds:changedLocations});
-            }
+            // Local intent and incoming projection use the same owner.
+            globalThis.FMRSharedAddressControls.local.prepareTimingProjection({stops:next});
             jobs = writeStops(localStorage, next);
             return true;
         },
         writeHome(next) {
-            const previous=readHome(localStorage);
-            if (["address","latitude","longitude","pinStatus","placeId"].some(k=>previous?.[k]!==next?.[k])) {
-                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{homeChanged:true});
-            }
+            globalThis.FMRSharedAddressControls.local.prepareTimingProjection({home:next});
             home = writeHome(localStorage, next);
             if (JSON.stringify(readHome(localStorage))!==JSON.stringify(home))
                 throw Error("Shared Home could not be verified.");
@@ -3385,9 +3726,7 @@ globalThis.FMRSharedAddressControls = Object.freeze({
         writePreference(value) {
             if (typeof value!=="boolean") throw Error("Invalid Home By preference.");
             const workday=globalThis.FMRWorkdayContext;
-            if (workday.readHomeByPreference(localStorage)!==value) {
-                routeHistory=globalThis.FMRRouteHistory.invalidateSharedTiming(localStorage,{preferenceChanged:true});
-            }
+            globalThis.FMRSharedAddressControls.local.prepareTimingProjection({homeByEnabled:value});
             workday.writeHomeByPreference(localStorage, value);
             workday.refreshHomeByPreference(document, localStorage);
             renderRouteList();
@@ -3398,12 +3737,19 @@ globalThis.FMRSharedAddressControls = Object.freeze({
             // stable; never replace a draft being edited.
             sharedProjectionBlock=null;
             const busyReason=routeProjectionBusyReason();
-            if (busyReason) {
+            const storedHistory=readRouteHistory(localStorage);
+            const protectedIds=currentProtectedRouteIds(storedHistory);
+            const independentAddressDuringReplan=Boolean(
+                busyReason === "Apply or cancel the remaining-route preview." &&
+                !homeChanged && !preferenceChanged && independentAddressSaveId &&
+                Array.isArray(changedLocalIds) && changedLocalIds.length === 1 &&
+                changedLocalIds[0] === independentAddressSaveId &&
+                !protectedIds.has(independentAddressSaveId),
+            );
+            if (busyReason && !independentAddressDuringReplan) {
                 sharedProjectionBlock={reason:busyReason+" Then Sync now.",addresses:[],canClearPlan:false};
                 return false;
             }
-            const storedHistory=readRouteHistory(localStorage);
-            const protectedIds=currentProtectedRouteIds(storedHistory);
             const confirmed=new Set(confirmedRemovedIds);
             if(confirmed.size){
                 try {verifyIncomingDeletionGigs(confirmedRemovedIds);}
@@ -3509,6 +3855,15 @@ if (els.homeForm) {
             home = writeHome(localStorage, nextHome);
         }
         renderAll();
+        if (els.homeAddressEditor && home?.address === nextHome.address && home?.latitude === nextHome.latitude && home?.longitude === nextHome.longitude && home?.latitude != null && home?.longitude != null) {
+            els.homeAddressEditor.open = false;
+        }
+    });
+}
+
+if (els.homeAddressEditor) {
+    els.homeAddressEditor.addEventListener("toggle", () => {
+        if (els.homeAddressEditor.open) homeLocationMap?.invalidateSize?.();
     });
 }
 
@@ -3741,7 +4096,7 @@ async function loadPermanentAddressCorrections() {
     const token = currentDriveToken();
     if (!token) {
         throw new Error(
-            "Tap Check Workbook Route to connect Google Drive and safely load saved address corrections.",
+            "Tap Check for New Jobs to connect Google Drive and safely load saved address corrections.",
         );
     }
 
@@ -3916,9 +4271,11 @@ async function syncWorkbookInboxFrom(
 ) {
     if (driveInboxSyncPromise) return driveInboxSyncPromise;
 
+    let publishPreview=allowDeletedReaddConfirmation;
     driveInboxSyncPromise = (async () => {
         const rawInbox=await loadInbox();
         let inbox = parseAddressInbox(rawInbox);
+        let additionBase = null;
         // Recover shared operations first. A known unrelated review may
         // permit a strictly read-only, independently verified route stage.
         let isolatedReview = false;
@@ -3942,12 +4299,20 @@ async function syncWorkbookInboxFrom(
         }
         const corrections = await loadPermanentAddressCorrections();
         streetCorrectionRecord = corrections;
-        inbox = applyCorrectionsToInbox(inbox, corrections);
-
+        if (inbox.routeAddition) additionBase = globalThis.FMRRouteHistory.activeWorkbookSource(routeHistory);
         const inboxRelation = workbookRouteRelation(
             routeHistory,
             inbox.updatedAt,
+            additionBase,
         );
+        if (inbox.routeAddition && (inboxRelation === "older" || inboxRelation === "same")) return inboxRelation;
+        if (inbox.routeAddition) {
+            const pending = routeHistory.pending?.routeAddition ? routeHistory.pending : null;
+            inbox = selectWorkbookAddition(rawInbox, inbox, additionBase,
+                Object.values(pending?.orderIdsByStopId || {}).flat(),
+                (routeHistory.activePlan?.workItems || []).filter(item => item.kind === "workbook").map(item => item.workItemId));
+        }
+        inbox = applyCorrectionsToInbox(inbox, corrections, jobs);
 
         const exportedToday = isAddressInboxExportedToday(inbox);
         const importApproved =
@@ -3960,7 +4325,8 @@ async function syncWorkbookInboxFrom(
                 confirm(
                     `This workbook inbox was exported on ${new Date(inbox.updatedAt).toLocaleString()}, not today. ` +
                     `It contains ${inbox.addresses.length} job${inbox.addresses.length === 1 ? "" : "s"}. ` +
-                    "Loading it will save the jobs as New Route Available without replacing your Google or Basic route. Load it anyway?",
+                    (inbox.routeAddition ? "Loading it will stage added jobs without replacing your current route. Load it anyway?" :
+                        "Loading it will save the jobs as New Route Available without replacing your Google or Basic route. Load it anyway?"),
                 ));
 
         if (inbox.addresses.length > 0 && inboxRelation === "older") {
@@ -3980,6 +4346,18 @@ async function syncWorkbookInboxFrom(
                     "Google Route and Basic Route were kept.";
             }
             return "not-approved";
+        }
+        if (inbox.routeAddition && inbox.addresses.length === 0 &&
+            inboxRelation === "newer" && allowDeletedReaddConfirmation && !isolatedReview &&
+            !routeHistory.pending && !globalThis.FMRLocalWorkWriterGate?.readBoundary()) {
+            const staged = stageWorkbookRoute(routeHistory, [], inbox.updatedAt, savedJobIds(),
+                {}, {}, inbox.planningDate || null, additionBase);
+            routeHistory = writeRouteHistory(localStorage, staged.history, savedJobIds(),
+                {ownerAction:"workbook-pending"});
+            renderAll();
+            if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
+                "Workbook jobs already assigned. Route order kept.";
+            return staged.result;
         }
         if (inbox.addresses.length === 0) {
             if (els.googleDriveInboxStatus) {
@@ -4055,7 +4433,7 @@ async function syncWorkbookInboxFrom(
                         if ((verifiedStops?JSON.stringify(jobs)!==JSON.stringify(verifiedStops):jobs!==expectedJobs) || routeProjectionBusyReason() ||
                             (typeof pendingAddressDeletion !== "undefined" && pendingAddressDeletion) ||
                             (typeof sharedCorrectionQueue !== "undefined" && sharedCorrectionQueue?.count()) ||
-                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt)!=="newer")
+                            workbookRouteRelation(readRouteHistory(localStorage,savedJobIds()),inbox.updatedAt,additionBase)!=="newer")
                             return review();
                         // Rebuild exact Order IDs against the acknowledged
                         // local identities, including interrupted creates.
@@ -4064,7 +4442,7 @@ async function syncWorkbookInboxFrom(
                         const staged=globalThis.FMRRouteHistory.writeVerifiedPendingWorkbookRoute(
                             localStorage,accepted.routeIds,inbox.updatedAt,savedJobIds(),
                             accepted.orderIdsByStopId,accepted.workbookPayByStopId,inbox.planningDate||null,
-                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true});
+                            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},additionBase);
                         if(staged.result!=="newer")return review();
                         routeHistory=staged.history;
                         routeIds=routeHistory[activeRouteSlot]?.routeIds.slice()||[];
@@ -4072,7 +4450,7 @@ async function syncWorkbookInboxFrom(
                         // draft or unrelated editor awaiting review.
                         renderNewRouteAvailable();
                         if (els.googleDriveInboxStatus) els.googleDriveInboxStatus.textContent =
-                            formatInboxImportStatus(inbox,accepted.importedCount)+" New Route Available. Existing routes kept; unrelated shared data still needs review.";
+                            formatInboxImportStatus(inbox,accepted.importedCount)+(inbox.routeAddition?" New Job Available.":" New Route Available.")+" Existing routes kept; unrelated shared data still needs review.";
                         return staged.result;
                     };
                 if(needsWrite){
@@ -4104,7 +4482,7 @@ async function syncWorkbookInboxFrom(
                     if (inboxRelation !== "newer")
                         return review("Previously deleted addresses require a new workbook export. Saved work kept.");
                     if (!allowDeletedReaddConfirmation || globalThis.FMRRouteConnection?.isConnected?.() === false)
-                        return review("Returning deleted addresses need review. Connect and tap Check Workbook Route. Saved work kept.");
+                        return review("Returning deleted addresses need review. Connect and tap Check for New Jobs. Saved work kept.");
                     const controller=sharedAddressController;
                     const connection=globalThis.FMRRouteConnection;
                     const sameInbox=async()=>typeof connection?.request==="function"&&
@@ -4117,7 +4495,7 @@ async function syncWorkbookInboxFrom(
                             fallback.push(stop);continue;
                         }
                         if(!await sameInbox()||jobs!==expectedJobs)
-                            return review("Workbook export or saved addresses changed. Check Workbook Route again.");
+                            return review("Workbook export or saved addresses changed. Check for New Jobs again.");
                         if(!await controller.readdWorkbookStop(stop,rawInbox,inbox.updatedAt,imported.orderIdsByStopId[stop.id])){
                             fallback.push(stop);continue;
                         }
@@ -4132,10 +4510,10 @@ async function syncWorkbookInboxFrom(
                         fallback.map(stop=>stop.address).join("\n")+
                         "\n\nRestore these addresses to shared data and load the workbook route?"))
                         return review("Returning addresses were not restored. Saved work kept.");
-                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check Workbook Route again.");
+                    if(jobs!==expectedJobs)return review("Saved addresses changed during review. Check for New Jobs again.");
                     for(const stop of fallback){
                         if(!await sameInbox()||jobs!==expectedJobs)
-                            return review("Workbook export or saved addresses changed during review. Check Workbook Route again.");
+                            return review("Workbook export or saved addresses changed during review. Check for New Jobs again.");
                         await controller.readdStop(stop);
                         const result=await (controller.resumeAddresses?.()??controller.resume());
                         if(!result||result.paused||result.status==="paused"||result.pending||result.count||
@@ -4157,6 +4535,21 @@ async function syncWorkbookInboxFrom(
         // and releases this flag before the deferred synchronization retry.
         workbookInboxApplying = true;
         await saveSharedStopList(imported.stops, expectedJobs, {resumeAfter:false});
+        if(sharedAddressController&&globalThis.FMRLocalWorkWriterGate){
+            if(globalThis.FMRRouteConnection?.isConnected?.()===false){
+                // Keep an offline preview local until its address intent settles.
+                publishPreview=false;
+            }else{
+                const controller=sharedAddressController;
+                const settled=await (controller.resumeAddresses?.({settleOnly:true})??
+                    controller.resume({settleOnly:true}));
+                if(!settled||settled.paused||settled.pending||settled.count)return review();
+                if(globalThis.FMRRouteConnection?.isConnected?.()===false)publishPreview=false;
+                // A receipt may change the local mapping. Never stage stale IDs.
+                imported=applyAddressInbox(jobs,inbox);
+                if(JSON.stringify(imported.stops)!==JSON.stringify(jobs))return review();
+            }
+        }
         const stagedRoute = stageWorkbookRoute(
             routeHistory,
             imported.routeIds,
@@ -4165,12 +4558,13 @@ async function syncWorkbookInboxFrom(
             imported.orderIdsByStopId,
             imported.workbookPayByStopId,
             inbox.planningDate || null,
+            additionBase,
         );
         routeHistory = writeRouteHistory(
             localStorage,
             stagedRoute.history,
             savedJobIds(),
-            allowDeletedReaddConfirmation?{ownerAction:"workbook-pending"}:{localOnly:true},
+            publishPreview?{ownerAction:"workbook-pending"}:{localOnly:true},
         );
         routeIds = routeHistory[activeRouteSlot]?.routeIds.slice() || [];
         renderAll();
@@ -4182,7 +4576,8 @@ async function syncWorkbookInboxFrom(
                 ) + " " +
                 (stagedRoute.result === "newer" ||
                 stagedRoute.result === "pending"
-                    ? "New Route Available. Google Route and Basic Route were kept until Start New Route. Saved addresses were kept."
+                    ? (inbox.routeAddition ? "New Job Available. Existing route kept until Find Best Position." :
+                        "New Route Available. Google Route and Basic Route were kept until Start New Route. Saved addresses were kept.")
                     : "Workbook route is already loaded. Google Route and Basic Route were kept. Saved addresses were kept.");
         }
         return stagedRoute.result;
@@ -4196,8 +4591,14 @@ async function syncWorkbookInboxFrom(
         const applied = workbookInboxApplying;
         workbookInboxApplying = false;
         driveInboxSyncPromise = null;
-        if(stagedResult==="newer"&&allowDeletedReaddConfirmation){
-            try { globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"}); } catch { /* keep committed local work */ }
+        let publicationUnconfirmed=false;
+        if((stagedResult==="newer"||stagedResult==="pending")&&publishPreview&&globalThis.FMRLocalWorkWriterGate){
+            try{
+                const preview=JSON.stringify(routeHistory.pending);
+                const result=await globalThis.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"workbook-pending"});
+                publicationUnconfirmed=!["synced","unchanged"].includes(result?.status)||
+                    JSON.stringify(routeHistory.pending)!==preview;
+            }catch{publicationUnconfirmed=true;}
         }
         if (applied && sharedAddressController) {
             const controller = sharedAddressController;
@@ -4205,6 +4606,7 @@ async function syncWorkbookInboxFrom(
                 if (els.googleDriveStatus) els.googleDriveStatus.textContent = "Shared save pending. Local work is kept.";
             });
         }
+        if(publicationUnconfirmed)return "local-pending";
     }
 }
 
@@ -4237,7 +4639,9 @@ async function checkWorkbookRouteFromDrive() {
         if (checkStatus) {
             if (result === "newer" || result === "pending") {
                 checkStatus.textContent =
-                    "New Route Available — tap Start New Route.";
+                    routeHistory.pending?.routeAddition ? "New Job Available — tap Find Best Position." : "New Route Available — tap Start New Route.";
+            } else if (result === "local-pending") {
+                checkStatus.textContent = "Workbook route checked. Shared publication not confirmed; check Shared data.";
             } else if (result === "older") {
                 checkStatus.textContent = "Older workbook route ignored.";
             } else if (result === "empty") {
@@ -4378,11 +4782,7 @@ if (els.jobForm) {
         const previousAddress = editingJobId
             ? jobs.find((job) => job.id === editingJobId)?.address || ""
             : "";
-        if (guided && jobs.some(job =>
-            [job.address, ...(job.addressAliases || [])].some(value => addressKey(value) === addressKey(address)))) {
-            alert("This address is already saved. Cancel new address entry and choose the saved address instead.");
-            return;
-        }
+        if (guided && useExistingManualRouteAddress(address)) return;
         if (editingJobId) {
             try {
                 const edited = applyStopEdit(jobs, editingJobId, draft);
@@ -4594,7 +4994,9 @@ globalThis.FMRRouteBridge = Object.freeze({
         };
     },
     canProjectActiveRoute() {
-        return !routeProjectionBusy() && !homeDraftChanged() && !pendingAddressDeletion;
+        return !routeProjectionBusy() && !homeDraftChanged() &&
+            (!pendingAddressDeletion||pendingAddressDeletion.running&&
+                globalThis.FMRLocalWorkWriterGate?.readBoundary()?.kind==="compound-address-delete");
     },
     refreshProjectedRoute(expected) {
         const stored=readRouteHistory(localStorage,savedJobIds());
@@ -4704,8 +5106,9 @@ globalThis.FMRRouteBridge = Object.freeze({
                 request,
                 response,
             );
-        if (!request.insertion ||
-            request.insertion.newStopId !== expected.newStopId) {
+        const movingIds = current.movingIds;
+        const insertion = movingIds.length === 1 ? { newStopId: movingIds[0] } : { newStopIds: movingIds };
+        if (JSON.stringify(request.insertion) !== JSON.stringify(insertion)) {
             throw new Error("The Google insertion request does not match the chosen address.");
         }
         const expectedOrigin = expected.fieldOrigin
@@ -4714,21 +5117,31 @@ globalThis.FMRRouteBridge = Object.freeze({
             JSON.stringify(request.origin ?? null) !== JSON.stringify(expectedOrigin)) {
             throw new Error("The Google insertion starting location does not match the confirmed field origin.");
         }
-        const written = globalThis.FMRRouteHistory.commitGoogleInsertion(
-            localStorage,
-            {
-                planId: expected.planId,
-                planRevision: expected.planRevision,
-                dayId: expected.dayId,
-                originalIds: expected.originalIds,
-                newStopId: expected.newStopId,
-                orderedIds: validated.orderedStopIds,
-                schedule,
-                fieldStart: current.fieldStart,
-            },
-            savedJobIds(),
-            {ownerAction:"google-insert"},
-        );
+        const insertionWrite = {
+            planId: expected.planId,
+            planRevision: expected.planRevision,
+            dayId: expected.dayId,
+            originalIds: expected.originalIds,
+            newStopId: expected.newStopId,
+            orderedIds: validated.orderedStopIds,
+            schedule,
+            fieldStart: current.fieldStart,
+            confirmedAction: current.decision?.kind,
+            movedPlan: current.move?.plan,
+        };
+        const routeApi = globalThis.FMRRouteHistory;
+        let written;
+        if (current.move) {
+            const history = readRouteHistory(localStorage, savedJobIds());
+            const next = routeApi.prepareGoogleInsertion(history, insertionWrite, savedJobIds());
+            written = globalThis.FMRRoutePlanControls.commitPlanAndPlanning({
+                expectedHistory: history, beforePlanning: current.beforePlanning,
+                nextPlan: next.activePlan, nextPlanning: current.move.planningRecords,
+                stops: readStops(localStorage).stops,
+            });
+        } else {
+            written = routeApi.commitGoogleInsertion(localStorage, insertionWrite, savedJobIds(), {ownerAction:"google-insert"});
+        }
         routeHistory = written;
         activeRouteSlot = "google";
         routeIds = written.google?.routeIds.slice() || [];
@@ -4743,6 +5156,7 @@ globalThis.FMRRouteBridge = Object.freeze({
     setGoogleInsertionBusy(value) {
         googleInsertionBusy = Boolean(value);
         renderGoogleInsertionChoices();
+        renderNewRouteAvailable();
     },
 
     async applyWorkbookInboxFromBackend(
@@ -5080,12 +5494,11 @@ function plannerWorkIdentity(item, card) {
     return `${source} Gig ${item.workItemId}${workOrder}`;
 }
 
-function plannerWorkFacts(item) {
-    const facts = [
-        item.serviceMinutes === null
-            ? "Service unknown"
-            : `Service ${plannerMinutesText(item.serviceMinutes)}`,
-    ];
+function plannerWorkFacts(item, omitService = false) {
+    const facts = [];
+    if (!omitService) facts.push(item.serviceMinutes === null
+        ? "Service unknown"
+        : `Service ${plannerMinutesText(item.serviceMinutes)}`);
     if (item.assignedDate) facts.push(`Assigned ${item.assignedDate}`);
     if (item.lockedDay) facts.push("Locked day");
     if (item.dueDate) facts.push(`Due ${item.dueDate}`);
@@ -5118,7 +5531,7 @@ function plannerStopHeader(card, timeZone) {
     }
     const mapState = document.createElement("span");
     mapState.className = "plannerMapTag";
-    mapState.textContent = card.mapPlottable ? "Mapped" : "No saved pin";
+    mapState.textContent = card.mapPlottable ? "Mapped" : "No saved map pin";
     meta.appendChild(mapState);
     const service = document.createElement("span");
     service.dataset.fmrStopServiceTime = "true";
@@ -5148,7 +5561,10 @@ function plannerWorkRows(card) {
         identity.textContent = plannerWorkIdentity(item, card);
         const facts = document.createElement("div");
         facts.className = "plannerWorkFacts";
-        facts.textContent = plannerWorkFacts(item);
+        // Only suppress a duplicate if the exact single-item and stop totals agree.
+        facts.textContent = plannerWorkFacts(item, card.workItems.length === 1 &&
+            card.serviceComplete === true && item.serviceMinutes !== null &&
+            item.serviceMinutes === card.serviceMinutes);
         row.append(identity, facts);
         list.appendChild(row);
     }
@@ -5222,7 +5638,7 @@ function renderRemainingReplanDialog(state) {
     replanElement("replanGps").disabled = !state || state.calculating;
     replanElement("replanHeading").disabled = !state?.context.assumedStop || state.calculating;
     replanElement("replanHeading").textContent = state?.context.assumedStop
-        ? "Use Heading Here — " + state.context.assumedStop.address : "Use Heading Here (not set)";
+        ? "Use Saved Location — " + state.context.assumedStop.address : "Use Saved Location (not set)";
     const addresses = state?.context.startingAddresses || [];
     const search = replanElement("replanAddressSearch");
     search.disabled = !state || state.calculating || !addresses.length;
@@ -5253,10 +5669,12 @@ function renderRemainingReplanDialog(state) {
         !matches.some(row => row.origin.savedStopId === state.selectedAddressId);
     replanElement("replanApply").disabled = !ready || state.calculating;
     replanElement("replanPreview").hidden = !ready;
-    replanElement("replanStatus").textContent = state?.message || "";
+    const status = replanElement("replanStatus");
+    status.textContent = state?.message || "";
+    status.setAttribute("aria-busy", String(Boolean(state?.calculating)));
     replanElement("replanPreview").textContent = "";
     if (ready) {
-        replanElement("replanOriginSummary").textContent = "Start: " + state.origin.label + " • End: Home";
+        replanElement("replanOriginSummary").textContent = "Starting from: " + state.origin.label.replace(/^(Heading Here|Assumed start) — /, "") + " • End: Home";
         const list = replanElement("replanPreview");
         for (const id of state.result.orderedIds) {
             const li = document.createElement("li");
@@ -5591,13 +6009,12 @@ function plannerCard(card, index, timeZone) {
     const stopId = document.createElement("div");
     stopId.className = "plannerStopId";
     stopId.textContent = `Stop ID: ${card.stopId}`;
-    li.appendChild(stopId);
     const actions = document.createElement("div");
     actions.className = "plannerCardActions";
     const headingHereBtn = document.createElement("button");
     headingHereBtn.type = "button";
-    headingHereBtn.textContent = "Heading Here";
-    headingHereBtn.setAttribute("aria-label", `Heading Here: ${card.address || card.stopId}`);
+    headingHereBtn.textContent = "Set My Location";
+    headingHereBtn.setAttribute("aria-label", `Set My Location: ${card.address || card.stopId}`);
     headingHereBtn.addEventListener("click", (event) => {
         event.stopPropagation();
         beginAssumedRouteLocation(card.stopId);
@@ -5650,7 +6067,15 @@ function plannerCard(card, index, timeZone) {
         showPage("addresses");
         startEditJob(card.stopId, true);
     });
-    actions.append(headingHereBtn, upBtn, downBtn, editBtn, removeBtn);
+    actions.appendChild(headingHereBtn);
+    const manage = document.createElement("details");
+    manage.className = "plannerManageStop frnDisclosure";
+    const summary = document.createElement("summary");
+    summary.textContent = "Manage Stop";
+    const managementActions = document.createElement("div");
+    managementActions.className = "plannerManagementActions";
+    managementActions.append(upBtn, downBtn, editBtn, removeBtn);
+    manage.append(summary, managementActions, stopId);
     // Reuse the existing completion control only on the current first stop.
     // Reparenting preserves its original Done & Navigate Next event handler.
     if (
@@ -5660,14 +6085,14 @@ function plannerCard(card, index, timeZone) {
     ) {
         actions.prepend(els.completeAndNavigateNext);
     }
-    li.appendChild(actions);
+    li.append(actions, manage);
     li.addEventListener("click", (event) => {
-        if (event.target?.closest?.("button")) return;
+        if (event.target?.closest?.("button, summary")) return;
         focusPlannerStop(card.stopId);
     });
     li.addEventListener("keydown", (event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
-        if (event.target?.closest?.("button")) return;
+        if (event.target?.closest?.("button, summary")) return;
         event.preventDefault();
         focusPlannerStop(card.stopId);
     });
@@ -5748,13 +6173,13 @@ function renderPlannerRouteCards(model) {
     if (!home) {
         const li = document.createElement("li");
         li.className = "plannerEndpoint";
-        li.textContent = "Save your Home / Route Base first.";
+        li.textContent = "Save your Home Address first.";
         list.appendChild(li);
         return;
     }
     const start = document.createElement("li");
     start.className = "plannerEndpoint";
-    start.textContent = `Start — ${currentReplanMapOrigin()?.label || home.address}`;
+    start.textContent = `Starting from — ${(currentReplanMapOrigin()?.label || home.address).replace(/^(Heading Here|Assumed start) — /, "")}`;
     list.appendChild(start);
     if (!model.stopCards.length) {
         const li = document.createElement("li");
@@ -5903,7 +6328,7 @@ globalThis.FMRRouteBridge = Object.freeze({
         renderRouteList();
         const text = String(message || "");
         if (
-            text.startsWith("Tap Check Workbook Route to connect Google Drive") &&
+            (text.startsWith("Tap Check for New Jobs to connect Google Drive") || text.startsWith("Tap Check Workbook Route to connect Google Drive")) &&
             els.workbookRouteCheckStatus
         ) {
             els.workbookRouteCheckStatus.textContent = text;

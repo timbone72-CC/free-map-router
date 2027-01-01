@@ -165,7 +165,13 @@ test("actual Basic controls: open, request GPS, preview without writes, then app
     assert.equal(origin.latitude, 35.9);
     assert.equal(new URL(Routing.buildGoogleMapsDirectionsUrl(home, s.selectedRouteJobs(), origin)).searchParams.get("origin"), "35.9,-99");
     const raw = h.localStorage.getItem(Routes.STORAGE_KEY);
-    assert.equal(raw.includes("35.9"), false, "GPS coordinates must not be persisted in route history");
+    // Inspect actual JSON values, not substrings of unrelated timestamps.
+    const gpsValues = new Set([origin.latitude, origin.longitude,
+        String(origin.latitude), String(origin.longitude), `${origin.latitude},${origin.longitude}`]);
+    JSON.parse(raw, (_key, value) => {
+        assert.equal(gpsValues.has(value), false, "GPS coordinates must not be persisted in route history");
+        return value;
+    });
     const saved = Backup.createBackup({home, stops: jobs, gigs: [], planning: [], routes: after});
     const restored = Backup.parseBackup(JSON.stringify(saved));
     assert.equal(restored.routes.basic.fieldStart, true);
@@ -186,7 +192,7 @@ test("actual Google controls use the authenticated request shape and a confirmed
     assert.equal(h.gpsCalls(), 0);
     assert.equal(h.googleCalls(), 1);
     assert.equal(h.writes(), writes);
-    assert.match(h.get("replanOriginSummary").textContent, /Heading Here — Near field/);
+    assert.match(h.get("replanOriginSummary").textContent, /Starting from: Near field/);
     assert.equal(h.sandbox.applyRemainingReplan(), true);
     assert.equal(h.current().google.fieldStart, true);
     assert.equal(h.current().google.schedule, null);
@@ -388,7 +394,7 @@ test("laptop GPS rejection offers an address fallback without weakening the accu
     select.children.find(o=>o.value==="done").listeners.click();
     assert.equal(h.get("replanUseAddress").disabled, false);
     await s.calculateRemainingReplan("address");
-    assert.match(h.get("replanOriginSummary").textContent, /Assumed start — Completed/);
+    assert.match(h.get("replanOriginSummary").textContent, /Starting from: Completed/);
     assert.equal(h.writes(), writes);
     assert.equal(h.gpsCalls(), 1);
     assert.equal(h.googleCalls(), 0);

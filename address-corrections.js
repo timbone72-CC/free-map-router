@@ -411,7 +411,7 @@
             });
         }
 
-        function applyCorrectionsToInbox(inbox, record) {
+        function applyCorrectionsToInbox(inbox, record, savedStops = []) {
             const byOriginalKey = new Map(
                 (record?.corrections || []).map((correction) => [
                     correction.originalAddressKey,
@@ -419,26 +419,95 @@
                 ]),
             );
 
+            const saved = savedStops.map(stop => normalizeStop(stop)).filter(Boolean);
+            const review = (address) => {
+                throw new Error("Conflicting address corrections for " + address + ". Review the saved address before importing.");
+            };
+
             return {
                 ...inbox,
                 addresses: (inbox?.addresses || []).map((incoming) => {
                     const originalAddress = normalizeAddress(incoming?.address);
-                    const correction = byOriginalKey.get(
-                        addressKey(originalAddress),
+                    // The workbook can send a formatted address together with
+                    // its exact original spelling. Both are property identities.
+                    const originals = [...new Set([
+                        originalAddress,
+                        incoming?.originalAddress,
+                        ...(incoming?.originalAddresses || []),
+                    ].map(normalizeAddress).filter(Boolean))];
+                    const originalKeys = new Set(originals.map(addressKey));
+                    const exact = originals.map(address => byOriginalKey.get(addressKey(address))).filter(Boolean);
+                    const streets = originals.map(address => streetDecisionForAddress(address, record)).filter(Boolean);
+                    const exactTargets = new Set(exact.map(c => c.correctedAddressKey));
+                    const circular = exact.some(entry => {
+                        const visited = new Set();
+                        let next = entry;
+                        while (next) {
+                            if (visited.has(next.originalAddressKey)) return true;
+                            visited.add(next.originalAddressKey);
+                            next = byOriginalKey.get(next.correctedAddressKey);
+                        }
+                        return false;
+                    });
+                    const conflictingExact = circular || exactTargets.size > 1;
+                    // Exact non-conflicting property corrections still precede
+                    // street-wide rules. Only use the latter to resolve an
+                    // ambiguous exact correction when a saved property proves it.
+                    const targetKeys = new Set(exactTargets);
+                    if ((!exact.length || conflictingExact) && !streets.some(s => s.status === "conflict")) {
+                        for (const street of streets) targetKeys.add(addressKey(street.address));
+                    }
+                    const owners = saved.filter(stop =>
+                        targetKeys.has(stop.addressKey) ||
+                        (stop.addressAliases || []).some(alias => originalKeys.has(addressKey(alias))),
                     );
+                    if (owners.length > 1) review(originalAddress);
+                    const owner = owners[0];
+                    let correction = exact[0];
+                    if (owner) {
+                        if (conflictingExact && owner.pinStatus !== "manual" &&
+                            !(owner.addressAliases || []).some(alias => originalKeys.has(addressKey(alias)))) {
+                            review(originalAddress);
+                        }
+                        // Never silently collapse two separately saved identities.
+                        if (saved.some(stop => stop.id !== owner.id && originalKeys.has(stop.addressKey))) {
+                            review(originalAddress);
+                        }
+                        const matching = exact.filter(c => c.correctedAddressKey === owner.addressKey);
+                        const pin = owner.pinStatus === "manual" ? {
+                            latitude: owner.latitude, longitude: owner.longitude,
+                            placeId: owner.placeId, pinStatus: owner.pinStatus,
+                        } : {};
+                        if (!matching.length || owner.pinStatus === "manual") {
+                            return {
+                                ...incoming,
+                                address: owner.address,
+                                originalAddresses: originals,
+                                originalAddress: incoming?.originalAddress || originalAddress,
+                                ...pin,
+                            };
+                        }
+                        // An unpinned saved address can still receive its own
+                        // exact remembered pin, but not conflicting manual pins.
+                        if (new Set(matching.filter(c => c.pinStatus === "manual")
+                            .map(c => JSON.stringify([c.latitude, c.longitude]))).size > 1) review(originalAddress);
+                        correction = matching.find(c => c.pinStatus === "manual") || matching[0];
+                    } else if (conflictingExact || new Set(exact.filter(c => c.pinStatus === "manual")
+                        .map(c => JSON.stringify([c.latitude, c.longitude]))).size > 1) {
+                        review(originalAddress);
+                    }
                     if (!correction) {
-                        const street = streetDecisionForAddress(originalAddress, record);
+                        const street = streets.find(s => s.status === "conflict") || streets[0];
                         if (!street) return incoming;
                         if (street.status === "conflict") {
                             return { ...incoming, streetCorrectionConflict: street };
                         }
+                        if (new Set(streets.map(s => addressKey(s.address))).size > 1) review(originalAddress);
                         // Never copy a different property's coordinates or metadata.
                         return {
                             ...incoming,
                             address: street.address,
-                            originalAddresses: [
-                                originalAddress, ...(incoming?.originalAddresses || []),
-                            ],
+                            originalAddresses: originals,
                             originalAddress: incoming?.originalAddress || originalAddress,
                         };
                     }
@@ -450,10 +519,7 @@
                     return {
                         ...incoming,
                         address: correction.correctedAddress,
-                        originalAddresses: [
-                            originalAddress,
-                            ...(incoming?.originalAddresses || []),
-                        ],
+                        originalAddresses: originals,
                         originalAddress: incoming?.originalAddress || originalAddress,
                         source: normalizeSource(incoming?.source) || correction.source,
                         latitude: correctionHasManualPin

@@ -36,8 +36,12 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
                 !FILE_KINDS.every(k => d.fileIds[k] === pins[k])) throw deny();
             return d;
         }
-        return async ({ action, operation } = {}) => {
-            if (!["read","write"].includes(action)) throw deny();
+        // Retain only the expected identity/version from this request's first
+        // successful read. Never cache authorization or a Drive access token.
+        let readBasis = null;
+        return async ({ action, operation, confirmOnly = false } = {}) => {
+            if (!["read","write"].includes(action) || typeof confirmOnly !== "boolean" ||
+                (confirmOnly && (action !== "read" || operation || !readBasis))) throw deny();
             const write = action === "write";
             const removal = write && operation?.changes?.some(c => ["delete","readd"].includes(c.kind));
             if (write && (!verifyOperation || !revalidateSession ||
@@ -47,22 +51,31 @@ function createSharedSyncAccess({ workspaceStore, grant, workspaceId, subject, f
             const intent = removal ? "delete" : action;
             expiry();
             if (revalidateSession && await revalidateSession() !== true) throw deny();
-            const first = check(await workspaceStore.authorizeSharedSync(identity, device, intent));
+            const first = confirmOnly ? null : check(await workspaceStore.authorizeSharedSync(identity, device, intent));
             const binding = await grant.currentBinding();
             if (binding?.subject !== subject || !nonempty(binding.generation)) throw deny();
-            const access = await grant.access(binding);
-            if (access?.subject !== subject || access.generation !== binding.generation ||
-                !nonempty(access.accessToken)) throw deny();
-            const latestBinding = await grant.currentBinding();
-            if (latestBinding?.subject !== subject || latestBinding.generation !== binding.generation) throw deny();
+            let access;
+            if (confirmOnly) {
+                // Provider I/O has ended. Revalidate the exact grant and current
+                // workspace/claim decision; no bearer will be used or returned.
+                if (binding.generation !== readBasis.generation || binding.email !== readBasis.email) throw deny();
+            } else {
+                access = await grant.access(binding);
+                if (access?.subject !== subject || access.generation !== binding.generation ||
+                    !nonempty(access.accessToken)) throw deny();
+                const latestBinding = await grant.currentBinding();
+                if (latestBinding?.subject !== subject || latestBinding.generation !== binding.generation) throw deny();
+            }
             const last = check(await workspaceStore.authorizeSharedSync(identity, device, intent));
             if (revalidateSession && await revalidateSession() !== true) throw deny();
             expiry();
-            if (first.version !== last.version) throw deny();
+            if (confirmOnly ? last.version !== readBasis.version : first.version !== last.version) throw deny();
+            if (action === "read" && !confirmOnly)
+                readBasis = Object.freeze({ generation: binding.generation, email: binding.email, version: last.version });
             return { environment: "candidate", workspaceId, subject, role: last.role,
                 deviceId: last.deviceId, fullOwnerScope: true, folderId, fileId,
                 grantSubject: subject, policyVersion: last.version,
-                grantGeneration: binding.generation, accessToken: access.accessToken,
+                grantGeneration: binding.generation, ...(confirmOnly ? {} : { accessToken: access.accessToken }),
                 ...(write ? { observedBasesVerified: true } : {}) };
         };
     }

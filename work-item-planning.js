@@ -300,9 +300,8 @@
                 : DEFAULT_WORKBOOK_SERVICE_MINUTES;
         }
 
-        // A manual gig still starts unknown. Saving its planning with blank
-        // service minutes is the operator's explicit choice to use the default.
-        return record ? DEFAULT_MANUAL_SERVICE_MINUTES : null;
+        // Manual work uses the existing default without requiring a planning save.
+        return DEFAULT_MANUAL_SERVICE_MINUTES;
     }
 
     function uniqueIds(values) {

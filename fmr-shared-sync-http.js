@@ -22,14 +22,25 @@ function createSharedSyncService({ workspaceId, subject, folderId, fileId, exist
     const storage = createSharedSyncStorage({ environment: "candidate", workspaceId, subject, folderId, fileId,
         existingFileIds: Object.values(existingFileIds), exclusiveWriter: true, fetchImpl, request, store, clock, protectedCheck,
         workbookRead,workbookCorrections });
+    // Internal composition only. The same shared-owner access and proof
+    // issuer are used by a paired read; no browser-supplied grant or record.
+    function bindRead(context) {
+        const {actor,credential,sessionExpiresAt,revalidateSession}=context??{};
+        if(typeof revalidateSession!=="function")throw fail(403,"SHARED_ACCESS_DENIED");
+        return Object.freeze({
+            authorize:access.bind({actor,credential,sessionExpiresAt,revalidateSession}),
+            issue:record=>({record,proofs:proofs.issue(record,credential.deviceId)})
+        });
+    }
     async function handle(method, context) {
         const { actor, credential, input, sessionExpiresAt, revalidateSession } = context ?? {};
         if (typeof revalidateSession !== "function") throw fail(403,"SHARED_ACCESS_DENIED");
         try {
             const bound = { actor, credential, sessionExpiresAt, revalidateSession };
             if (method === "GET") {
-                const { record } = await storage.read(access.bind(bound));
-                return { record, proofs: proofs.issue(record,credential.deviceId) };
+                const read=bindRead(bound);
+                const {record}=await storage.read(read.authorize);
+                return read.issue(record);
             }
             if(method!=="POST")throw fail(400,"INVALID_SHARED_DATA");
             const checking=exact(input,["workbookCheck"]),envelope=checking?input.workbookCheck:input;
@@ -55,6 +66,6 @@ function createSharedSyncService({ workspaceId, subject, folderId, fileId, exist
             throw e;
         }
     }
-    return Object.freeze({ handle });
+    return Object.freeze({ handle,bindRead });
 }
 module.exports = { createSharedSyncService };

@@ -60,14 +60,14 @@ test("saving a manual gig attempts permanent property storage and reports failur
     assert.doesNotMatch(manualGigSource, /deleteGig\([^\n]+savePropertyPermanently/);
 });
 
-test("Delete Gig and Build Route removal do not delete the permanent property", () => {
+test("Delete Job and Build Route removal do not delete the permanent property", () => {
     assert.match(
         manualGigSource,
-        /Delete this \$\{gig\.source\} manual gig\? The saved address and Manual Work Library property will be kept\./,
+        /Delete this \$\{gig\.source\} manual job\? The saved address and Saved Properties record will be kept./,
     );
     assert.match(manualGigSource, /setPropertyArchived\(/);
     assert.doesNotMatch(manualGigSource, /Archive the property first/);
-    assert.doesNotMatch(manualGigSource, /Delete Gig[\s\S]{0,500}setPropertyArchived/);
+    assert.doesNotMatch(manualGigSource, /Delete Job[\s\S]{0,500}setPropertyArchived/);
 });
 
 test("Manual Work Library uses archive and restore without a permanent delete control", () => {
@@ -78,7 +78,7 @@ test("Manual Work Library uses archive and restore without a permanent delete co
 });
 
 test("repeat schedule editor stays inside Work Library and keeps the initial cadence small", () => {
-    assert.match(manualGigSource, /Add Schedule/);
+    assert.match(manualGigSource, /Schedule Repeat Job/);
     assert.match(manualGigSource, /Edit Schedule/);
     assert.match(manualGigSource, /Save Repeat Schedule/);
     assert.match(manualGigSource, /recurrenceCount/);
@@ -94,7 +94,7 @@ test("repeat schedule editor stays inside Work Library and keeps the initial cad
 test("due work is automatic to display but route insertion requires the Add to Route button", () => {
     assert.match(manualGigSource, /renderHomeDueSummary\(\)/);
     assert.match(manualGigSource, /dueCounts\(manualWorkLibrary, new Date\(\)\)/);
-    assert.match(manualGigSource, /button\.textContent = "View Due Work"/);
+    assert.match(manualGigSource, /button\.textContent = "View Due Jobs"/);
     assert.match(manualGigSource, /add\.textContent = "Add to Route"/);
     assert.match(
         manualGigSource,

@@ -27,6 +27,24 @@
         if (!document || !container || !controller || typeof window?.addEventListener !== "function")
             throw Error("Workspace controls configuration incomplete.");
         let active = true, busy = false, stage = "unknown", observedVersion = null, codesVisible = false, recovering = false;
+        let recoveryNeedsVerification = false;
+        // The same-tab marker remembers only an already selected screen, not
+        // identity, a recovery code, a passkey challenge or authorization.
+        const continuationKey = "fmr_workspace_recovery_continuation";
+        function rememberRecovery(value) {
+            try {
+                if (value) window.sessionStorage.setItem(continuationKey, "recovery");
+                else window.sessionStorage.removeItem(continuationKey);
+            } catch {} // Sign-in remains available if session storage is blocked.
+        }
+        try { recovering = resumeVerifiedIdentity && window.sessionStorage.getItem(continuationKey) === "recovery"; }
+        catch {}
+        rememberRecovery(false);
+        async function startSignIn() {
+            rememberRecovery(recovering);
+            try { await controller.startSignIn(); }
+            catch (e) { rememberRecovery(false); throw e; }
+        }
         const panel = document.createElement("section");
         panel.className = "panel";
         panel.setAttribute("aria-label", "Workspace connection");
@@ -65,7 +83,10 @@
             for (const b of panel.querySelectorAll("button")) b.disabled = true;
             try { await fn(); }
             catch (e) {
-                if (e?.code === "IDENTITY_REQUIRED") say(stage === "codes"
+                if (e?.code === "IDENTITY_REQUIRED" && recovering) {
+                    recoveryNeedsVerification = true; render();
+                    say("Google verification expired. Refresh Google verification to return to recovery, then enter your saved code.");
+                } else if (e?.code === "IDENTITY_REQUIRED") say(stage === "codes"
                     ? "Google verification expired. Save your codes first, then use Refresh Google verification. Your device and passkey are retained."
                     : "Google verification is required to check this registered device. Use Sign in with Google to resume; do not register again.");
                 else say(Object.hasOwn(messages, e?.code) ? messages[e.code] : "Action could not be confirmed. Check status before trying again.");
@@ -77,6 +98,7 @@
         }
         function connected(result) {
             if (!active) return;
+            recovering = false; recoveryNeedsVerification = false;
             stage = "connected"; clearSecrets(); render();
             say("Device session connected. Normal work does not need another sign-in.");
             return onConnected(result);
@@ -89,12 +111,16 @@
             if (result.connected) return connected(result);
             onDisconnected();
             if (!result.installationRegistered) {
+                recovering = false; recoveryNeedsVerification = false;
                 stage = "unregistered"; render(); say("This browser has no device registration. Sign in with Google, then register this device."); return;
             }
             stage = "unknown"; render();
             const inspected = await controller.inspectInstallation();
             if (!active) return;
-            stage = inspected.stage; observedVersion = inspected.version; recovering = false; render();
+            stage = inspected.stage; observedVersion = inspected.version;
+            // Server inspection is authoritative even with a callback marker.
+            recovering = recovering && stage === "recovery";
+            recoveryNeedsVerification = false; render();
             const stateText = { pending: "Waiting for approval on an authorized administrator device.",
                 bootstrap: "First owner device. Enter the private enrollment approval.",
                 recovery: "Waiting for owner device approval. Use recovery only if access to the other owner devices is lost.",
@@ -102,7 +128,7 @@
                 approved: "Device approved. Connect this device to continue.",
                 expired: "Device registration expired. Contact the owner for replacement.",
                 revoked: "Device access revoked. Contact the owner for replacement." };
-            say(stateText[stage]);
+            say(recovering ? "Use a saved recovery code to replace lost owner access." : stateText[stage]);
             // The fixed callback marker is only a UX hint. Session issuance
             // still requires the server's fresh proof and approved credential.
             if (stage === "approved" && resumeVerifiedIdentity) {
@@ -117,6 +143,7 @@
         }
         function showCodes() {
             if (!active) return;
+            recovering = false; recoveryNeedsVerification = false;
             stage = "codes"; render();
             controller.revealCodes(values => {
                 if (!active) return;
@@ -131,6 +158,10 @@
                 codesVisible = true;
             });
             say("Passkey created. Save all eight recovery codes, check the box, paste one code, then confirm. This is the final setup step.");
+        }
+        function cancelRecovery() {
+            recovering = false; recoveryNeedsVerification = false; rememberRecovery(false);
+            render(); say(stage === "recovery" ? "Waiting for owner device approval." : "Check status before continuing.");
         }
         function render() {
             if (!active) return;
@@ -147,8 +178,12 @@
                 return;
             }
             if (stage !== "codes") {
-                button(actions, "Sign in with Google", () => controller.startSignIn());
+                button(actions, recoveryNeedsVerification ? "Refresh Google verification" : "Sign in with Google", startSignIn);
                 button(actions, "Check status", check);
+            }
+            if (recovering && recoveryNeedsVerification) {
+                button(actions, "Cancel recovery", cancelRecovery);
+                return;
             }
             if (stage === "unregistered") {
                 const label = field(details, "Device name"); label.maxLength = 80;
@@ -165,11 +200,11 @@
             } else if (stage === "recovery" && !recovering) {
                 button(actions, "Recover lost owner access", async () => {
                     if (!window.confirm("Recovery revokes the other owner devices. Continue only if you have lost access to them.")) return;
-                    recovering = true; render(); say("Use a saved recovery code to replace lost owner access.");
+                    recovering = true; await check();
                 });
             } else if (stage === "bootstrap" || stage === "recovery") {
                 const first = stage === "bootstrap", input = field(details, first ? "Private approval secret" : "Saved recovery code", "password");
-                if (!first) button(actions, "Cancel recovery", async () => { recovering = false; render(); say("Waiting for owner device approval."); });
+                if (!first) button(actions, "Cancel recovery", cancelRecovery);
                 button(details, first ? "Enroll owner device" : "Recover owner access", async () => {
                     const secret = input.value.trim(); input.value = "";
                     if (first) await controller.bootstrapOwner(observedVersion, secret);

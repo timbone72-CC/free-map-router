@@ -53,7 +53,7 @@ function configuredFixture(ownerMode=false){
     const actorScope={...scope,workspaceId};
     const config={...env,FMR_WORKSPACE_ID:workspaceId};
     if(ownerMode){config.FMR_WORKSPACE_ACTIVE_ROUTE_MODE="owner-sync";delete config.FMR_WORKSPACE_ACTIVE_ROUTE_TEST_UNTIL;}
-    let time=start,wrong={},denied=false,routeChecks=0,driveReads=0,grantCalls=0;
+    let time=start,wrong={},denied=false,routeChecks=0,driveReads=0,grantCalls=0,sharedChecks=0,denySharedAt=Infinity;
     const approvals=loadModule("../fmr-active-route-test-scope.js",source.replace(/const SCOPE_DIGEST="[a-f0-9]{64}";/,'const SCOPE_DIGEST="'+fixtureDigest+'";'));
     const grants={async currentBinding(){grantCalls++;return {subject,generation:"g"};},
         async access(){grantCalls++;return {subject,generation:"g",accessToken:"fixture-only"};}};
@@ -78,7 +78,10 @@ function configuredFixture(ownerMode=false){
         assert.equal(opts.method,"GET");assert.equal(opts.headers.authorization,"Bearer fixture-only");
         if(id===folderId)return Response.json({id:folderId,name:"Free Map Router",mimeType:"application/vnd.google-apps.folder",trashed:false});
         if(u.pathname==="/drive/v3/files"){
-            const key=Object.keys(files).find(k=>u.searchParams.get("q")==="name = '"+files[k].name+"' and '"+folderId+"' in parents and trashed = false");
+            const q=u.searchParams.get("q"),tail=" and '"+folderId+"' in parents and trashed = false";
+            const pair="(name = '"+files[fileId].name+"' or name = '"+files[sharedFileId].name+"')"+tail;
+            if(q===pair)return Response.json({files:[meta(fileId),meta(sharedFileId)]});
+            const key=Object.keys(files).find(k=>q==="name = '"+files[k].name+"'"+tail);
             assert.ok(key);return Response.json({files:[meta(key)]});
         }
         assert.ok(files[id]);return u.searchParams.get("alt")==="media"?new Response(files[id].raw):Response.json(meta(id));
@@ -87,10 +90,10 @@ function configuredFixture(ownerMode=false){
     const deps={workspaceId,clock:()=>time,offlineSigner,vault:{},fetchImpl,request:async()=>assert.fail("unexpected provider request"),
         workspaceStore:{async authorizeBusiness(){return decision(actorScope);},
             async authorizeActiveRoute(){routeChecks++;if(denied)throw Error("claim not verified");return decision({...actorScope,...wrong});},
-            async authorizeSharedSync(){return decision(actorScope);}}};
+            async authorizeSharedSync(){sharedChecks++;if(sharedChecks>=denySharedAt)throw Object.assign(Error("shared denied"),{code:"SHARED_ACCESS_DENIED"});return decision(actorScope);}}};
     const service=business.createConfiguredWorkspaceBusiness(config,deps);
     return {service,approvals,business,deps,offlineSigner,record,config,actorScope,
-        time:v=>{time=v;},wrong:v=>{wrong=v;},denied:()=>{denied=true;},counts:()=>({routeChecks,driveReads,grantCalls})};
+        time:v=>{time=v;},wrong:v=>{wrong=v;},denied:()=>{denied=true;},denySharedAt:v=>{denySharedAt=v;},counts:()=>({routeChecks,driveReads,grantCalls,sharedChecks})};
 }
 test("production pins reject synthetic scope; ordinary activation holds and private API absence remain",async()=>{
     const actual=require("../fmr-active-route-test-scope.js");
@@ -128,7 +131,7 @@ test("actual configured business entry verifies claims and serves guarded route 
     const r=await s.handle(routePath,"GET",ctx);
     assert.equal(r.record.revision,0);assert.equal(r.record.epoch,f.record.epoch);
     assert.equal(r.record.workspaceId,WORKSPACE);assert.equal(typeof r.base.proof==="string"||typeof r.base==="object",true);
-    assert.ok(f.counts().driveReads>0&&f.counts().grantCalls>0);
+    assert.equal(f.counts().driveReads,7);assert.ok(f.counts().grantCalls>0);
     f.wrong({activeRouteFileId:"foreign"});
     await assert.rejects(s.handle(entry+"/isolated-route-test","GET",ctx),{code:"BUSINESS_DENIED"});
     await assert.rejects(s.handle(routePath,"GET",ctx),{code:"ROUTE_SYNC_ACCESS_DENIED"});
@@ -184,7 +187,7 @@ test("rendered test app and offline manifest share exact isolated marker; ordina
     const manifest=JSON.parse(/const FMR_OFFLINE_MANIFEST = (.*);/.exec(worker.body)[1]);
     assert.equal(manifest.entries.find(e=>e.path==="/app").digest,hash(isolated.body));
     assert.notEqual(manifest.entries.find(e=>e.path==="/app").digest,hash(ordinary.body));
-    assert.ok(manifest.entries.some(e=>e.path==="/fmr-startup.js?v=1.3.4"));
+    assert.ok(manifest.entries.some(e=>e.path==="/fmr-startup.js?v="+e.digest));
 });
 
 test("owner mode uses normal entry, exact registered resource authority and the existing active-route service",async()=>{
@@ -243,4 +246,43 @@ test("owner shell and offline worker use same active-route capability without ex
     assert.doesNotMatch(html.body,/fmr-isolated-route-test/);
     const manifest=JSON.parse(/const FMR_OFFLINE_MANIFEST = (.*);/.exec(worker.body)[1]);
     assert.equal(manifest.entries.find(e=>e.path==="/app").digest,hash(html.body));
+});
+
+test("configured combined read requires both owner decisions before and after the same Drive snapshot",async()=>{
+    for(const ownerMode of [false,true]){
+        const f=configuredFixture(ownerMode),s=f.service;
+        const context={...ctx,actor:{...actor,workspaceId:f.actorScope.workspaceId}};
+        const result=await s.handle(routePath+"/combined","GET",context);
+        assert.deepEqual(Object.keys(result).sort(),["route","shared"]);
+        assert.deepEqual(Object.keys(result.route).sort(),["addressRevision","base","digest","record"]);
+        assert.deepEqual(Object.keys(result.shared).sort(),["proofs","record"]);
+        assert.equal(result.route.record.addressEpoch,result.shared.record.epoch);
+        assert.equal(result.route.addressRevision,result.shared.record.revision);
+        assert.equal(Object.hasOwn(result.shared.record,"receipts"),false);
+        assert.equal(Object.hasOwn(result.route.record,"lastOperation"),false);
+        assert.equal(f.counts().driveReads,7);
+        assert.equal(f.counts().routeChecks,3);
+        assert.equal(f.counts().sharedChecks,3);
+        // Old clients retain exact response shapes and independent access.
+        const routeOnly=await s.handle(routePath,"GET",context);
+        assert.deepEqual(routeOnly,result.route);
+        const sharedOnly=await s.handle("/workspace-auth/business/shared-sync","GET",context);
+        assert.deepEqual(sharedOnly,result.shared);
+        assert.equal(f.counts().driveReads,18);
+    }
+});
+test("combined read never returns either record when one permission boundary fails",async()=>{
+    for(const denyAt of [1,3]){
+        const f=configuredFixture(true),context={...ctx,actor:{...actor,workspaceId:"working"}};
+        f.denySharedAt(denyAt);
+        await assert.rejects(f.service.handle(routePath+"/combined","GET",context));
+        assert.equal(f.counts().driveReads,denyAt===1?0:7);
+        const ordinary=await f.service.handle(routePath,"GET",context);
+        assert.equal(ordinary.record.workspaceId,"working");
+        assert.equal(Object.hasOwn(ordinary,"shared"),false);
+    }
+    const f=configuredFixture(true),context={...ctx,actor:{...actor,workspaceId:"working"}};
+    f.wrong({activeRouteFileId:"wrong"});
+    await assert.rejects(f.service.handle(routePath+"/combined","GET",context),{code:"ROUTE_SYNC_ACCESS_DENIED"});
+    assert.equal(f.counts().driveReads,0);
 });

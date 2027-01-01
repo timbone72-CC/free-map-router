@@ -1,8 +1,8 @@
 "use strict";
 
 // Server-only candidate storage boundary. Not an HTTP handler. Caller must
-// obtain a fresh, full-owner authorization decision and scoped Google grant
-// on every gate call, including verification of observed field baselines.
+// obtain a fresh full-owner decision and verify the current Google grant on
+// every gate; a bearer is required whenever provider I/O follows the gate.
 const { createHash, randomUUID } = require("node:crypto");
 const { createSharedSyncTransport, createFirestoreDriveSaveStore, DriveRecordError, validWorkbookFence } = require("./fmr-drive-records.js");
 const {observation,verifyWorkbookReadd,validWorkbookIntent}=require("./fmr-workbook-readd-proof.js");
@@ -52,22 +52,23 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
     // authorize is a trusted per-request closure, never supplied by a browser.
     // It verifies full owner read/write scope, device session, resource claims,
     // current grant and (for mutations) observed bases and protected references.
-    async function gate(authorize, action, operation, previous = null) {
-        if (typeof authorize !== "function") throw deny();
-        const g = await authorize({ action, ...(operation ? { operation: structuredClone(operation) } : {}) });
+    async function gate(authorize, action, operation, previous = null, confirmOnly = false) {
+        if (typeof authorize !== "function" || (confirmOnly && (action !== "read" || !previous || operation))) throw deny();
+        const g = await authorize({ action, ...(operation ? { operation: structuredClone(operation) } : {}),
+            ...(confirmOnly ? { confirmOnly: true } : {}) });
         if (!g || g.environment !== environment || g.workspaceId !== workspaceId ||
             g.subject !== subject || g.role !== "owner" || g.fullOwnerScope !== true ||
             g.folderId !== folderId || g.fileId !== fileId || g.grantSubject !== subject ||
             typeof g.deviceId !== "string" || !ID.test(g.deviceId) ||
             !text(g.policyVersion) || !text(g.grantGeneration) ||
-            !text(g.accessToken) || /[\r\n]/.test(g.accessToken) ||
+            (!confirmOnly && (!text(g.accessToken) || /[\r\n]/.test(g.accessToken))) ||
             (action === "write" && (g.observedBasesVerified !== true ||
                 (operation.changes.some(c => ["delete","readd"].includes(c.kind)) && protectedCheck === null && g.protectedReferencesClear !== true))) ||
             (action === "reconcile" && g.recoveryAuthorized !== true)) throw deny();
         if (previous && ["deviceId","policyVersion","grantGeneration"].some(k => g[k] !== previous[k])) throw deny();
         // Capture scalar decision values; do not keep a mutable caller object.
         return { deviceId: g.deviceId, policyVersion: g.policyVersion, grantGeneration: g.grantGeneration,
-            accessToken: g.accessToken };
+            ...(confirmOnly ? {} : { accessToken: g.accessToken }) };
     }
     async function current() {
         const row = await reservations.read(KIND);
@@ -94,7 +95,7 @@ function createSharedSyncStorage({ environment, workspaceId, subject, folderId, 
         const data = await snapshot(first.accessToken);
         const after = await current();
         if (after?.pending || (before?.version ?? null) !== (after?.version ?? null)) throw stale();
-        await gate(authorize, "read", null, first);
+        await gate(authorize, "read", null, first, true);
         // Receipt history is internal; owner-only data projection.
         const { receipts, ...record } = data.record;
         return { record };

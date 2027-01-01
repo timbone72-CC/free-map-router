@@ -19,7 +19,7 @@ const mutations = Object.freeze({
 // go through the existing policy-owning store, with a request-local proof
 // callback invoked inside the mutation. No mutable global request state.
 function createWorkspaceManagement({ environment, sessions, passkeys, challengeStore,
-    workspaceOptions = {}, clock = Date.now, consumeMemberAcceptance = null, adminEnrollment = null, delivery = null } = {}) {
+    workspaceOptions = {}, clock = Date.now, consumeMemberAcceptance = null, adminEnrollment = null, delivery = null, ownerProduction = null } = {}) {
     if (!["candidate", "production"].includes(environment) ||
         ["authenticationOptions", "verifyAssertion"].some(k => typeof passkeys?.[k] !== "function") ||
         !workspaceOptions || typeof workspaceOptions !== "object" || Array.isArray(workspaceOptions) ||
@@ -27,16 +27,21 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
         (delivery !== null && ["issue", "consume", "deliver", "take"].some(k => typeof delivery?.[k] !== "function")) ||
         (consumeMemberAcceptance !== null && typeof consumeMemberAcceptance !== "function") ||
         (adminEnrollment !== null && (!exact(adminEnrollment, ["verifyIdentity", "deliver"]) ||
-            typeof adminEnrollment.verifyIdentity !== "function" || typeof adminEnrollment.deliver !== "function")))
+            typeof adminEnrollment.verifyIdentity !== "function" || typeof adminEnrollment.deliver !== "function")) ||
+        (ownerProduction !== null && (environment !== "candidate" || !adminEnrollment ||
+            !exact(ownerProduction, ["mode", "ceremony", "delivery"]) || !["authorize", "finish"].includes(ownerProduction.mode) ||
+            ["begin", "verify"].some(k => typeof ownerProduction.ceremony?.[k] !== "function") ||
+            ["deliver", "take"].some(k => typeof ownerProduction.delivery?.[k] !== "function"))))
         throw Error("Management configuration incomplete.");
     const ceremony = adminEnrollment ? createAdminEnrollmentProof({
         environment, clock, passkeys, store: challengeStore, verifyIdentity: adminEnrollment.verifyIdentity,
     }) : null;
-    const options = Object.freeze({ ...workspaceOptions, environment, clock, adminEnrollment: ceremony });
+    const options = Object.freeze({ ...workspaceOptions, environment, clock, adminEnrollment: ceremony, ownerProductionEnrollment: ownerProduction?.ceremony ?? null });
     const allowed = Object.freeze({ ...mutations,
         ...(consumeMemberAcceptance || delivery ? { "member.invite": "updateMembership" } : {}),
         ...(delivery ? { "member.prepareInvite": "prepareMemberInvitation" } : {}),
         ...(ceremony ? { "admin.enrollFactor": "beginAdminEnrollment" } : {}),
+        ...(ownerProduction?.mode === "authorize" ? { "owner.enrollProductionFactor": "beginAdminEnrollment" } : {}),
     });
     const read = createFirestoreWorkspaceStore(options);
     const proofs = createPrivilegedProofService({ environment, sessions, workspaceStore: read, store: challengeStore,
@@ -53,7 +58,8 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             return { version: members.version, self: { subject: self.subject, role: self.role },
                 members: members.members, devices: devices.devices,
                 invitationAvailable: Boolean(delivery), enrollmentAvailable: Boolean(ceremony), deviceChangesAvailable: options.allowDeviceRegistration === true,
-                membershipChangesAvailable: options.allowMembershipChanges === true };
+                membershipChangesAvailable: options.allowMembershipChanges === true,
+                ...(self.role === "owner" && ownerProduction ? { ownerProductionEnrollment: ownerProduction.mode } : {}) };
         }
         if (path === "/workspace-auth/manage/members") return read.listMembers(actor, credential);
         if (path === "/workspace-auth/manage/devices") return read.listDevices(actor, credential);
@@ -67,8 +73,11 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             if (!exact(verified, ["environment", "workspaceId", "subject"]) ||
                 Object.keys(actor).some(k => actor[k] !== verified[k])) throw denied();
             const members = await read.listMembers(actor, credential);
-            if (!members.members.some(m => m.subject === actor.subject && m.role === "admin" && m.status === "active")) throw denied();
-            return delivery.take({ identity: actor, deviceId: credential.deviceId, version: members.version });
+            const member = members.members.find(m => m.subject === actor.subject && m.status === "active");
+            const productionOwner = ownerProduction?.mode === "finish" && member?.role === "owner";
+            if (member?.role !== "admin" && !productionOwner) throw denied();
+            return (productionOwner ? ownerProduction.delivery : delivery).take({
+                identity: actor, deviceId: credential.deviceId, version: members.version });
         }
         if (path === "/workspace-auth/manage/admin-enrollment/finish") {
             if (!ceremony || !exact(input, ["ownerDeviceId", "version", "registrationChallenge", "possessionChallenge", "registration", "assertion"]) ||
@@ -77,10 +86,11 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             const verified = await adminEnrollment.verifyIdentity(loginProof);
             if (!exact(verified, ["environment", "workspaceId", "subject"]) ||
                 Object.keys(actor).some(k => actor[k] !== verified[k])) throw denied();
+            const productionOwner = ownerProduction?.mode === "finish" && (await read.listMembers(actor, credential)).members.some(m => m.subject === actor.subject && m.role === "owner" && m.status === "active");
             return read.finishAdminEnrollment(actor, credential, input.ownerDeviceId, input.version, {
                 loginProof, registrationChallenge: input.registrationChallenge,
                 possessionChallenge: input.possessionChallenge, registration: input.registration, assertion: input.assertion,
-            });
+            }, productionOwner);
         }
         const begin = path === "/workspace-auth/manage/challenge";
         const prepare = path === "/workspace-auth/manage/invite/prepare";
@@ -114,13 +124,15 @@ function createWorkspaceManagement({ environment, sessions, passkeys, challengeS
             if (!consumed) throw denied();
             return delivery.issue(context);
         }
-        const result = await store[allowed[input.intent.action]](actor, credential, input.intent, input.version);
+        const productionOwner = input.intent.action === "owner.enrollProductionFactor";
+        if (productionOwner && input.intent.targetSubject !== actor.subject) throw denied();
+        const result = await store[allowed[input.intent.action]](actor, credential, input.intent, input.version, ...(productionOwner ? [true] : []));
         if (!consumed) throw denied();
-        if (input.intent.action === "admin.enrollFactor") {
+        if (input.intent.action === "admin.enrollFactor" || productionOwner) {
             // No registration material returned to the approving owner's
             // browser. Trusted delivery must bind to the target installation.
             const target = Object.freeze({ ...actor, subject: input.intent.targetSubject });
-            const send = delivery ? args => delivery.deliver(args) : adminEnrollment.deliver;
+            const send = productionOwner ? args => ownerProduction.delivery.deliver(args) : delivery ? args => delivery.deliver(args) : adminEnrollment.deliver;
             const delivered = await send(Object.freeze({
                 identity: target, deviceId: input.intent.deviceId, ceremony: result,
             }));

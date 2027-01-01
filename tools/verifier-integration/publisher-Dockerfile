@@ -1,0 +1,8 @@
+FROM python:3.12-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --create-home publisher
+WORKDIR /opt/frn-verifier
+COPY --chown=publisher:publisher . .
+RUN python -c 'import pathlib,re; assert re.fullmatch(r"[^@]+@sha256:[0-9a-f]{64}",pathlib.Path("trusted-worker-image.txt").read_text().strip()), "Trusted worker digest required"' && python test-publish-policy.py && python test-head-binding.py && python test-production-approval.py && python test-dynamic-approval.py
+RUN chmod -R u+rX,go-rwx /opt/frn-verifier && chmod 755 /opt/frn-verifier
+USER publisher
+ENTRYPOINT ["python","/opt/frn-verifier/github-publisher.py"]

@@ -53,8 +53,6 @@ test("C2 keeps the approved five top-level pages and every protected Build Route
         "exportRoute",
         "sendRouteOrder",
         "downloadGarminGpx",
-        "clearInspectorAdeJobs",
-        "clearManualGigWork",
         "googleRouteSignIn",
         "googleRouteAuthStatus",
         "routeMapLinks",
@@ -95,8 +93,8 @@ test("C2 Build Route contains one day summary, one map, one route list, and a bo
         countMatches(html, /<button[\s\S]{0,180}data-planner-view="map"/g),
         1,
     );
-    assert.match(html, /<details class="plannerUtilities">/);
-    assert.match(html, /<summary>Route tools &amp; maintenance<\/summary>/);
+    assert.match(html, /<div class="plannerUtilities">/);
+    assert.match(html, /<details id="routeMapTools" class="frnDisclosure">/);
 });
 
 test("C2 loads planning and planner model dependencies before app.js without a new package or map provider", () => {
@@ -109,8 +107,8 @@ test("C2 loads planning and planner model dependencies before app.js without a n
     assert.ok(planningRuntime > routeWorkPlanning);
     assert.ok(plannerModel > planningRuntime);
     assert.ok(appScript > plannerModel);
-    assert.match(html, /planner-model\.js\?v=1\.0\.0/);
-    assert.match(html, /app\.js\?v=3\.36\.31/);
+    assert.match(html, /planner-model\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /app\.js\?v=\d+\.\d+\.\d+/);
     assert.doesNotMatch(html, /maps\.googleapis\.com\/maps\/api\/js/);
 });
 

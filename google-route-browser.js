@@ -41,14 +41,13 @@
     }
 
     function buildGoogleInsertionPreview(snapshot, orderedIds, newStopId, assumedStopId, routingApi) {
+        const newIds = Array.isArray(newStopId) ? newStopId : [newStopId];
         const originalIds = (snapshot?.stops || [])
             .map((stop) => stop.id)
-            .filter((id) => id !== newStopId);
+            .filter(id => !newIds.includes(id));
         const proposedIds = Array.isArray(orderedIds) ? orderedIds : [];
-        const insertionIndex = proposedIds.indexOf(newStopId);
-        if (insertionIndex < 0 ||
-            proposedIds.filter((id) => id === newStopId).length !== 1 ||
-            !sameIds(proposedIds.filter((id) => id !== newStopId), originalIds)) {
+        if (!newIds.length || newIds.some(id => proposedIds.filter(value => value === id).length !== 1) ||
+            !sameIds(proposedIds.filter(id => !newIds.includes(id)), originalIds)) {
             throw new GoogleRouteBrowserError(
                 "INVALID_INSERTION",
                 "Google did not preserve the existing stop order. Nothing was inserted.",
@@ -62,36 +61,41 @@
                 "Google returned an unknown stop. Nothing was inserted.",
             );
         }
-        const newStop = stopsById.get(newStopId);
-        const before = insertionIndex === 0
-            ? (snapshot.origin || snapshot.home)
-            : proposedStops[insertionIndex - 1];
-        const after = insertionIndex === proposedStops.length - 1
-            ? snapshot.home
-            : proposedStops[insertionIndex + 1];
         const sections = routingApi?.buildGoogleMapsRouteSections?.(
             snapshot.home, proposedStops, 9, snapshot.origin || snapshot.home, { avoidTolls: snapshot.avoidTolls },
         ) || [];
-        // A boundary stop may also be the following map's origin. Identify the
-        // map where the driver ARRIVES at the inserted stop, not the next one.
-        const section = sections.find((item) =>
-            item.destination?.id === newStopId ||
-            item.waypoints?.some((stop) => stop.id === newStopId),
-        );
         const assumedIndex = proposedIds.indexOf(assumedStopId);
-        const backtracking = assumedIndex < 0 ? null : insertionIndex <= assumedIndex;
+        const descriptions = newIds.map(id => {
+            const index = proposedIds.indexOf(id);
+            const before = index === 0 ? (snapshot.origin || snapshot.home) : proposedStops[index - 1];
+            const after = index === proposedStops.length - 1 ? snapshot.home : proposedStops[index + 1];
+            // Use the map where the driver arrives, not a following map starting at this stop.
+            const section = sections.find(item => item.destination?.id === id || item.waypoints?.some(stop => stop.id === id));
+            return {
+                address: stopsById.get(id).address,
+                position: `After: ${index === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}`,
+                map: section ? `Proposed Map ${section.number} of ${section.total}` : "Proposed map section unavailable",
+            };
+        });
+        const attached = (snapshot.workbookAdditionIds || []).filter(id => !newIds.includes(id));
+        const backtracking = assumedIndex < 0 ? null : newIds.some(id => proposedIds.indexOf(id) <= assumedIndex);
+        const multiple = descriptions.length > 1 || attached.length > 0;
         return {
-            address: newStop.address,
-            position: `After: ${insertionIndex === 0 && snapshot.origin ? (snapshot.origin.label || "Field starting location") : before?.address || "Home"}\nBefore: ${after?.address || "Home"}` +
-                (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location") + " • End: Home" : ""),
-            mapSection: section
-                ? `Proposed Map ${section.number} of ${section.total}`
-                : "Proposed map section unavailable",
+            compact: multiple,
+            address: multiple
+                ? `${newIds.length} new stop${newIds.length === 1 ? "" : "s"}` +
+                    (attached.length ? ` · Work added at ${attached.length} existing stop${attached.length === 1 ? "" : "s"}` : "") +
+                    ". Existing stop order preserved."
+                : descriptions[0].address,
+            position: descriptions.map(item => (multiple ? item.address + "\n" : "") + item.position +
+                (multiple ? "\n" + item.map : "")).concat(attached.map(id => stopsById.get(id).address + " (existing stop)")).join("\n\n") +
+                (snapshot.origin ? "\nStart: " + (snapshot.origin.label || "Field starting location").replace(/^(Heading Here|Assumed start) — /, "") + " • End: Home" : ""),
+            mapSection: multiple ? "" : descriptions[0].map,
             backtrackingMessage: backtracking === null
-                ? "Backtracking check unavailable: select Heading Here on a Google-route stop to set your assumed position."
+                ? "Backtracking check unavailable: use Set My Location on a Google-route stop to set your assumed position."
                 : backtracking
-                    ? "Possible backtracking: Google placed this stop before your Heading Here location in route order. This is not a GPS check."
-                    : "This stop is after your Heading Here location in route order. This is not a GPS check.",
+                    ? "Possible backtracking: Google placed " + (multiple ? "a new stop" : "this stop") + " before your selected location in route order. This is not a GPS check."
+                    : (multiple ? "All new stops are" : "This stop is") + " after your selected location in route order. This is not a GPS check.",
             backtracking,
         };
     }
@@ -462,10 +466,15 @@
             ? await bridge.prepareGoogleInsertionSnapshot(options.insertionStopId, options.fieldOrigin)
             : await prepareSnapshotForGoogle(bridge);
         const stopIds = (snapshot.stops || []).map((stop) => String(stop.id || ""));
-        const existingIds = snapshot.insertion ? stopIds.slice(0, -1) : stopIds;
+        const newIds = snapshot.insertion
+            ? snapshot.insertion.newStopIds || [snapshot.insertion.newStopId] : [];
+        const existingIds = newIds.length ? stopIds.slice(0, -newIds.length) : stopIds;
         let history = routeHistoryContract.readRouteHistory(storage);
         const googleSnapshot = history.google;
-        if (!googleSnapshot || !sameIds(googleSnapshot.routeIds, existingIds)) {
+        const currentIds = snapshot.insertion
+            ? googleSnapshot?.routeIds.filter(id => !newIds.includes(id))
+            : googleSnapshot?.routeIds;
+        if (!googleSnapshot || !sameIds(currentIds, existingIds)) {
             throw new GoogleRouteBrowserError(
                 "STALE_ROUTE",
                 "The Google route changed while it was being prepared. Try Google Optimize again.",
@@ -497,7 +506,12 @@
         }
         dayContext = validation.dayContext;
 
-        const projection = planningRuntime.projectRoute(googleSnapshot);
+        const additionSnapshot = snapshot.insertion && routeHistoryContract.googleInsertionWorkbookSnapshot?.(
+            history, snapshot.workbookAdditionIds || snapshot.insertion.newStopId);
+        if (snapshot.workbookAdditionIds && !additionSnapshot) {
+            throw new GoogleRouteBrowserError("STALE_ROUTE", "The added workbook jobs changed. Nothing was inserted.");
+        }
+        const projection = planningRuntime.projectRoute(snapshot.projectionSnapshot || additionSnapshot || googleSnapshot);
         if (!projection?.complete) {
             throw new GoogleRouteBrowserError(
                 "MISSING_SERVICE_DURATION",
@@ -550,6 +564,7 @@
                 ...(snapshot.origin ? { origin: snapshot.origin } : {}),
                 ...(timing ? { timing } : {}),
                 ...(snapshot.insertion ? { insertion: snapshot.insertion } : {}),
+                ...(snapshot.workbookAdditionIds ? { workbookAdditionIds: snapshot.workbookAdditionIds } : {}),
                 stops: snapshot.stops.map((stop) => ({
                     ...stop,
                     serviceDurationSeconds: serviceByStopId[stop.id] ?? 0,
@@ -710,7 +725,7 @@
             if (controller?.signal.aborted) {
                 throw new GoogleRouteBrowserError(
                     "WORKBOOK_INBOX_TIMEOUT",
-                    "The automatic route check timed out. Tap Check Workbook Route.",
+                    "The automatic route check timed out. Tap Check for New Jobs.",
                     408,
                 );
             }
@@ -733,6 +748,13 @@
         }
 
         return body;
+    }
+
+    function assertOptimizationWritable(runtimeRoot){
+        const gate=runtimeRoot?.FMRLocalWorkWriterGate;
+        if(gate&&gate.canWrite?.()!==true)
+            throw new GoogleRouteBrowserError("LOCAL_WRITER_RECOVERY_REQUIRED",
+                "A saved route operation is still finishing. No Google calculation was requested. Try Google Optimize when the save is ready.");
     }
 
     async function prepareSnapshotForGoogle(bridge) {
@@ -803,13 +825,21 @@
         return ` Field work finishes about ${fieldText}; Home about ${homeText}.${preferredText}`;
     }
 
-    function formatWorkbookRefreshStatus(result, addressCount) {
+    function formatWorkbookRefreshStatus(result, addressCount, pending) {
         const count = Number.isInteger(addressCount) && addressCount >= 0
             ? addressCount
             : 0;
         if (result === "newer" || result === "pending") {
-            return `New Route Available — ${count} address${count === 1 ? "" : "es"}`;
+            if (pending?.routeAddition) {
+                const stops = pending.routeIds.length;
+                const jobs = pending.routeIds.reduce((n, id) => n + (pending.orderIdsByStopId[id] || []).length, 0);
+                return `New Job${jobs === 1 ? "" : "s"} Available — ${jobs} job${jobs === 1 ? "" : "s"} at ${stops} stop${stops === 1 ? "" : "s"}`;
+            }
+            if (pending === null) return "Workbook route is up to date.";
+            const stops = pending?.routeIds.length ?? count;
+            return `New Route Available — ${stops} address${stops === 1 ? "" : "es"}`;
         }
+        if (result === "local-pending") return "Workbook route checked. Shared publication not confirmed; check Shared data.";
         if (result === "older") return "Older workbook route ignored.";
         if (result === "not-approved") return "Workbook route was not loaded.";
         if (result === "sync-review") return "Workbook route waiting for shared data review. Saved work kept.";
@@ -909,6 +939,10 @@
                     "The new-stop preview is unavailable. Nothing was inserted. Refresh FMR.",
                 );
             }
+            const details = document.getElementById("googleInsertionPreviewDetails");
+            const detailsSummary = document.getElementById("googleInsertionPreviewDetailsSummary");
+            if (details) details.open = !preview.compact;
+            if (detailsSummary) detailsSummary.hidden = !preview.compact;
             document.getElementById("googleInsertionPreviewAddress").textContent = preview.address;
             document.getElementById("googleInsertionPreviewPosition").textContent = preview.position;
             document.getElementById("googleInsertionPreviewMap").textContent = preview.mapSection;
@@ -1021,6 +1055,7 @@
                     formatWorkbookRefreshStatus(
                         result,
                         inbox.addresses.length,
+                        runtimeRoot.FMRRouteHistory?.readRouteHistory?.(runtimeRoot.localStorage)?.pending,
                     ),
                 );
                 return result;
@@ -1128,6 +1163,7 @@
             setOptimizationStatus("Preparing work times and selected addresses for Google…");
 
             try {
+                assertOptimizationWritable(runtimeRoot);
                 const workdayContext = runtimeRoot?.FMRWorkdayContext;
                 const enforceHomeBy =
                     typeof workdayContext?.homeByRestrictionEnabled === "function"
@@ -1142,6 +1178,9 @@
                         ? "Google is calculating the traffic-aware workday…"
                         : "Google is calculating the traffic-aware route with the Home By limit off…",
                 );
+                // Preparation is asynchronous. Recheck at the last
+                // synchronous boundary before requesting a paid calculation.
+                assertOptimizationWritable(runtimeRoot);
                 const result = await optimizeWithGoogle({
                     snapshot: prepared.snapshot,
                     idToken,
@@ -1226,8 +1265,7 @@
             newStopSelect.addEventListener("change", () => {
                 newStopButton.disabled = !authorized() || !newStopSelect.value || newStopSelect.disabled;
             });
-            newStopButton.addEventListener("click", async () => {
-                const newStopId = String(newStopSelect.value || "").trim();
+            async function findBestPosition(newStopId) {
                 if (!authorized() || !newStopId) {
                     setInsertionStatus(
                         !authorized()
@@ -1301,10 +1339,11 @@
                     const preview = buildGoogleInsertionPreview(
                         prepared.snapshot,
                         validated.orderedStopIds,
-                        newStopId,
+                        result.request.insertion.newStopIds || result.request.insertion.newStopId,
                         expected.originalIds.includes(assumed?.stopId) ? assumed.stopId : "",
                         runtimeRoot.FMRRouting,
                     );
+                    if (expected.decision?.message) preview.position = expected.decision.message + " " + preview.position;
                     setInsertionStatus("Review the proposed map and stop order. Your route has not changed.");
                     if (!await reviewGoogleInsertion(preview)) {
                         setInsertionStatus("New stop cancelled. Existing route unchanged.");
@@ -1331,11 +1370,15 @@
                         response: result.response,
                         schedule,
                     });
-                    try { runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
+                    try { if (expected.decision?.kind !== "move") runtimeRoot.FMRActiveRouteOwnerEvents?.notify?.({kind:"route",action:"google-insert"}); }
                     catch { /* keep the accepted local result */ }
                     const metrics = formatMetrics(result.response);
                     setInsertionStatus(
-                        "New stop inserted. All previous stops kept their order." +
+                        (Array.isArray(newStopId) && newStopId.length > 1
+                            ? "Workbook jobs inserted. All previous stops kept their order."
+                            : expected.originalIds.includes(newStopId)
+                                ? "Manual job positioned. All other stops kept their order."
+                                : "New stop inserted. All previous stops kept their order.") +
                             (metrics ? ` ${metrics}.` : "") +
                             (prepared.context.enforceHomeBy
                                 ? formatScheduleOutcome(result.response, prepared.context)
@@ -1353,7 +1396,9 @@
                         !authorized() || !newStopSelect.value || newStopSelect.disabled;
                     optimizeButton.disabled = !authorized();
                 }
-            });
+            }
+            newStopButton.addEventListener("click", () => findBestPosition(String(newStopSelect.value || "").trim()));
+            if (runtimeRoot.FMRGoogleRouteBrowser) runtimeRoot.FMRGoogleRouteBrowser.findBestPosition = findBestPosition;
         }
 
         runtimeRoot.addEventListener?.("focus", refreshBackendWorkbookInboxOnReturn);

@@ -201,6 +201,11 @@
         },validIds));
     }
 
+    function isWholePlanClear(before,after) {
+        return JSON.stringify(clearEntireLocalPlan(before))===
+            JSON.stringify(normalizeRouteHistory(after));
+    }
+
     function removeSelectedStops(history, stopIds, now = new Date().toISOString()) {
         const before=normalizeRouteHistory(history);
         const remove=new Set(stopIds);
@@ -234,6 +239,7 @@
     return Object.freeze({
         removeSelectedStops,
         clearEntireLocalPlan,
+        isWholePlanClear,
         clearInspectorAdeRouteWork,
         clearManualGigRouteWork,
     });

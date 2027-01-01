@@ -29,6 +29,32 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(s['traffic'][1]['revision'], OLD)
         self.assertEqual(set(body), {'name', 'etag', 'traffic'})
 
+    def test_promoted_baseline_split_and_restore_keep_named_production(self):
+        s = state()
+        combined = dict(revision=PROD, percent=100, tag='auth-candidate', type=TYPE)
+        for desired in ([combined], [s['traffic'][0], dict(s['traffic'][1], revision=PROD)]):
+            with self.subTest(desired=desired):
+                promoted = dict(s, traffic=copy.deepcopy(desired), trafficStatuses=[combined])
+                self.assertIn('--no-traffic', stage_command(promoted, CREATE, ACCOUNT))
+                body = move_request(promoted, dict(MOVE, **{'from': PROD}))
+                self.assertEqual(body['traffic'][0], s['traffic'][0])
+                self.assertEqual(body['traffic'][1]['revision'], NEW)
+                active = dict(s, traffic=body['traffic'], trafficStatuses=copy.deepcopy(body['traffic']))
+                restored = move_request(active, dict(MOVE, action='restore_candidate_tag_only',
+                                        **{'from': NEW, 'to': PROD}))
+                self.assertEqual(restored['traffic'][0], s['traffic'][0])
+                self.assertEqual(restored['traffic'][1]['revision'], PROD)
+                self.assertEqual(promoted['traffic'], desired)
+
+    def test_promoted_baseline_rejects_ambiguous_or_unnamed_allocations(self):
+        combined = dict(revision=PROD, percent=100, tag='auth-candidate', type=TYPE)
+        for invalid in ([dict(combined, percent=99)], [dict(combined, tag='other')],
+                        [dict(combined, latestRevision=True)], [dict(combined, type='LATEST')],
+                        [combined, dict(combined, revision=OLD, percent=0)]):
+            s = dict(state(), traffic=invalid, trafficStatuses=copy.deepcopy(invalid))
+            with self.assertRaises(ValueError):
+                stage_command(s, CREATE, ACCOUNT)
+
     def test_reject_wrong_source_and_production_target(self):
         for action in (dict(MOVE, **{'from': NEW}), dict(MOVE, to=PROD)):
             with self.assertRaises(ValueError):

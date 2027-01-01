@@ -30,6 +30,7 @@ const {createActiveRouteDeletionGuard}=require("./fmr-active-route-deletion-guar
 const {settings:routeTestSettings}=require("./fmr-active-route-test-scope.js");
 const specs = Object.freeze({
     "GET active-route": { kind: "activeRouteRead", activeRoute: true },
+    "GET active-route/combined": { kind: "activeRouteCombinedRead", activeRoute: true },
     "POST active-route/intent": { kind: "activeRouteIntent", maxBytes: WRITE_BODY_MAX, activeRoute: true },
     "POST active-route": { kind: "activeRouteSave", maxBytes: WRITE_BODY_MAX, activeRoute: true },
     "POST active-route/retire": { kind: "activeRouteRetire", maxBytes: 1024, activeRoute: true },
@@ -283,7 +284,7 @@ function createConfiguredWorkspaceBusiness(env, { workspaceStore, workspaceId, v
             if(routeTest)activeRoute=createActiveRouteHttpService({
                 workspaceId,subject:routeTest.subject,folderId,fileId:routeTest.fileId,
                 sharedFileId:routeTest.sharedFileId,existingFileIds:pins,key:env.FMR_WORKSPACE_SHARED_SYNC_KEY,
-                workspaceStore,grant,fetchImpl,store:syncGuard.store,clock,exclusiveWriter:true});
+                workspaceStore,grant,fetchImpl,store:syncGuard.store,clock,exclusiveWriter:true,sharedSync});
         }
     }
     if (!Object.keys(operations).length && !sharedSync) throw Error("At least one explicitly configured business operation required.");

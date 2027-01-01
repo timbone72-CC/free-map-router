@@ -24,6 +24,7 @@
         }
         return Object.freeze({
             read:()=>request("activeRouteRead"),
+            readCombined:()=>request("activeRouteCombinedRead"),
             prepareIntent:(operation,base)=>request("activeRouteIntent",clone({operation,base})),
             save:(operation,proof)=>request("activeRouteSave",clone({operation,proof})),
             retireDeletedReferences:()=>request("activeRouteRetire",{})
@@ -155,7 +156,7 @@
                         retainSelection:e.kind==="route"&&e.action==="clear-plan",
                         ...(e.kind==="route"&&(e.action==="route-slot"||writerGate&&
                             ["complete-stop","map-complete","remaining-replan","day-context","workbook-pending",
-                                "workbook-start","clear-workbook","google-optimize","google-insert","day-assignment","scheduled-gig"].includes(e.action))
+                                "workbook-start","clear-plan","clear-workbook","google-optimize","google-insert","day-assignment","scheduled-gig"].includes(e.action))
                             ?{routeWrite:true,...(e.action==="route-slot"?{}:{ownerAction:e.action})}:{}),
                         ...(e.kind==="route"&&e.action==="clear-manual-work"?{clearIndependentSelections:true}:{}),
                         ...(e.kind==="route"&&["route-slot","complete-stop","map-complete","remaining-replan","day-context"].includes(e.action)
@@ -191,6 +192,17 @@
                     if(["route-slot","work-row","compound-gig","compound-plan","compound-scheduled"].includes(s.boundary)){
                         let release=()=>{};
                         try{
+                            // Let the unified receiver evaluate a newer
+                            // verified replacement before replaying an
+                            // obsolete route-slot write. If no replacement is
+                            // available it returns the existing boundary
+                            // review and normal recovery continues below.
+                            if(s.boundary==="route-slot"&&!s.pending){
+                                const incoming=await runtime.receiveNewer();
+                                if(!(incoming.status==="review"&&
+                                    incoming.code==="ROUTE_DEVICE_LOCAL_BOUNDARY"))
+                                    return emit(incoming);
+                            }
                             if(writerGate)release=writerGate.beginCapture();
                             if(s.boundary!=="route-slot")await runtime.recoverWorkWrite();
                             else await runtime.recoverRouteWrite();
@@ -203,6 +215,7 @@
                             status:"review",code:"ROUTE_DEVICE_LOCAL_CHANGED"
                         });
                         if(sent.pending)return emit({status:"queued",...sent});
+                        if(sent.projected)return emit({status:"synced",projected:true});
                         s=await runtime.localReviewStatus();
                     }
                     return emit(await runtime.receiveNewer());
@@ -241,7 +254,17 @@
             tail=next;
             return next;
         }
-        return Object.freeze({notify,refresh,recoverInterrupted,flush:()=>tail,dispose:()=>{disposed=true;}});
+        function discardInterruptedRoute(expectedHistory){
+            const expected=clone(expectedHistory);
+            const next=tail.catch(()=>{}).then(()=>{
+                if(disposed||canRun()!==true)throw fail("LOCAL_WORK_BUSY");
+                if(isConnected()!==true)throw fail("ROUTE_DEVICE_OFFLINE");
+                return runtime.discardInterruptedRoute(expected);
+            });
+            tail=next;
+            return next;
+        }
+        return Object.freeze({notify,refresh,recoverInterrupted,discardInterruptedRoute,flush:()=>tail,dispose:()=>{disposed=true;}});
     }
     async function createConfiguredUnified({
         root,addressController,enabled=false,onState=()=>{},prepared=null

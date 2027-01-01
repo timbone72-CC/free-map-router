@@ -2,10 +2,9 @@
 
 // Derive exact reference retirement from the authoritative shared record,
 // never from an arbitrary client list. This is not address recreation.
-const { isDeepStrictEqual }=require("node:util");
 const engine=require("./fmr-active-route-sync.js");
 const shared=require("./fmr-shared-sync.js");
-const routes=require("./route-history.js");
+const {removeSelectedStops}=require("./route-work-clear.js");
 const work=require("./fmr-route-work-sync.js");
 const portable=require("./fmr-portable-route-state.js");
 function planRetirement(record,address,now=Date.now()){
@@ -30,21 +29,8 @@ function planRetirement(record,address,now=Date.now()){
     if(!Number.isSafeInteger(now)||now<0)fail();
     const timestamp=new Date(now).toISOString();
     const old=record.payload.history;
-    const history=JSON.parse(JSON.stringify(routes.normalizeRouteHistory(old,new Set(Object.keys(generations)))));
-    if(old.activePlan){
-        if(!history.activePlan||history.activePlan.planId!==old.activePlan.planId)fail();
-        const plan=history.activePlan;
-        plan.days=plan.days.map(day=>{
-            const previous=old.activePlan.days.find(d=>d.dayId===day.dayId);
-            if(!previous)fail();
-            if(isDeepStrictEqual(previous,day))return previous;
-            return {...day,revision:previous.revision+1,updatedAt:timestamp};
-        });
-        if(!isDeepStrictEqual(plan,old.activePlan)){
-            plan.revision=old.activePlan.revision+1;
-            plan.updatedAt=timestamp;
-        }
-    }
+    const history=JSON.parse(JSON.stringify(removeSelectedStops(old,retired,timestamp)));
+    if(old.activePlan&&(!history.activePlan||history.activePlan.planId!==old.activePlan.planId))fail();
     const payload={history,generations,...(Object.hasOwn(record.payload,"work")?{work:work.retain(history,record.payload.work)}:{})};
     portable.retain(record.payload,payload);
     engine.validatePayload(payload);

@@ -62,7 +62,9 @@ function renderTestCard(savedStops) {
         context,
     );
     const card = plannerCard({ stopId: "stop-2", address: "Test address", workItems: [] }, 1, "America/Chicago");
-    const actions = card.children.find((child) => child.className === "plannerCardActions");
+    const manage = card.children.find(child => child.className === "plannerManageStop frnDisclosure");
+    assert.ok(manage);
+    const actions = manage.children.find(child => child.className === "plannerManagementActions");
     assert.ok(actions);
     const edit = actions.children.find((child) => child.textContent === "Edit");
     const remove = actions.children.find((child) => child.textContent === "Remove");

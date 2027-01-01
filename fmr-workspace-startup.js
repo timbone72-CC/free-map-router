@@ -12,7 +12,8 @@
         if (!status || !connection || !management) return;
         const openApp = doc.getElementById("workspaceOpenApp");
         if (openApp) openApp.hidden = true;
-        if (root.location.origin !== "https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app") {
+        if (!["https://auth-candidate---fmr-route-optimizer-nigrg27taq-uc.a.run.app",
+            "https://fmr-route-optimizer-nigrg27taq-uc.a.run.app"].includes(root.location.origin)) {
             status.textContent = "This workspace connection is not available on this address."; return;
         }
         // Hard reload can be uncontrolled while an older root worker remains
@@ -33,15 +34,15 @@
             updateButton.textContent = "Update App (keep saved work)";
             connection.append(updateButton);
             updateButton.addEventListener("click", async () => {
-                if (updateButton.disabled || !root.confirm("Finish pending saves and close other FNR candidate tabs before updating. Saved work will stay on this device. Continue?")) return;
+                if (updateButton.disabled || !root.confirm("Finish pending saves and close other FNR tabs before updating. Saved work will stay on this device. Continue?")) return;
                 updateButton.disabled = true;
                 try {
                     if (registration && !await registration.unregister()) throw Error("Worker removal not confirmed");
                     // No cache or site-data clearing; the legacy cache is left
-                    // inert, and only this exact candidate registration retires.
+                    // inert, and only this exact origin registration retires.
                     root.location.replace("/?update=1" + (root.location.hash === callback ? callback : ""));
                 } catch {
-                    status.textContent = "Update could not be confirmed. Close other candidate tabs and try again.";
+                    status.textContent = "Update could not be confirmed. Close other FNR tabs and try again.";
                     updateButton.disabled = false;
                 }
             });

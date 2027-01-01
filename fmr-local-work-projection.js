@@ -19,7 +19,7 @@
         check(equal(h,value),"LOCAL_WORK_HISTORY");
         return h;
     }
-    function createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,canProject,validIds,verifyTarget,returnSnapshot=false,writerGate=null,
+    function createProjection({scope,store,locks,crypto,routeStorage,gigOwner,planningOwner,canProject,validIds,verifyTarget,returnSnapshot=false,writerGate=null,addressDeletion=null,
         commitProjection=null}={}){
         check(exact(scope,["environment","workspaceId","subject","deviceId"])&&scope.environment==="candidate"&&
             Object.values(scope).every(v=>typeof v==="string"&&v.length>0)&&
@@ -161,7 +161,7 @@
             return {target,beforeDigest:await digest(before),differences:p.differences};
         });}
         const guarded=fn=>writerGate
-            ?writerGate.runProjection(fn):fn();
+            ?writerGate.runProjection(fn,addressDeletion):fn();
 
         async function apply(review){return serial(()=>guarded(async()=>{
             review=copy(review);

@@ -484,9 +484,13 @@ test("actual Send control path writes the same-send gig handoff before the activ
     assert.match(status.textContent, /3 physical stops \(1 address-only\)/);
 
     const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
-    const routeOrderIndex = html.indexOf("route-order.js?v=1.2.1");
-    const routeOrderUiIndex = html.indexOf("route-order-ui.js?v=1.2.2");
-    const appIndex = html.indexOf("app.js?v=3.36.31");
+    const routeOrderMatch = html.match(/route-order\.js\?v=\d+\.\d+\.\d+/);
+    const routeOrderUiMatch = html.match(/route-order-ui\.js\?v=\d+\.\d+\.\d+/);
+    const appMatch = html.match(/app\.js\?v=\d+\.\d+\.\d+/);
+    assert.ok(routeOrderMatch && routeOrderUiMatch && appMatch);
+    const routeOrderIndex = html.indexOf(routeOrderMatch[0]);
+    const routeOrderUiIndex = html.indexOf(routeOrderUiMatch[0]);
+    const appIndex = html.indexOf(appMatch[0]);
     assert.ok(routeOrderIndex >= 0);
     assert.ok(routeOrderUiIndex > routeOrderIndex);
     assert.ok(appIndex > routeOrderUiIndex);

@@ -33,14 +33,11 @@ def revision(name):
 
 
 def topology(entries):
-    require(isinstance(entries, list) and len(entries) == 2, 'Unsupported routing')
-    prod = [x for x in entries if not x.get('tag') and x.get('percent') == 100]
-    cand = [x for x in entries if x.get('tag') == TAG and x.get('percent', 0) == 0]
-    require(len(prod) == len(cand) == 1 and all(x.get('type') == TYPE for x in entries),
+    from candidate_release_plan import traffic
+    require(isinstance(entries, list) and all(x.get('type') == TYPE for x in entries),
             'Unexpected traffic allocations')
-    p, c = revision(prod[0]['revision']), revision(cand[0]['revision'])
-    require(p != c, 'Candidate cannot be production')
-    return p, c
+    p, c = traffic({'traffic': entries})
+    return revision(p), revision(c)
 
 
 def check_service(service):
@@ -57,9 +54,15 @@ def move_request(service, action):
     require(action['action'] in ('move_candidate_tag_only', 'restore_candidate_tag_only') and
             action.get('tag') == TAG and action['from'] == c, 'Wrong candidate transition')
     target = revision(action['to'])
-    require(target not in (p, c), 'Invalid candidate target')
+    require(target != c and (target != p or action['action'] == 'restore_candidate_tag_only'),
+            'Invalid candidate target')
     traffic = copy.deepcopy(service['traffic'])
-    next(x for x in traffic if x.get('tag') == TAG)['revision'] = target
+    if len(traffic) == 1:
+        # Split the combined named allocation; production stays pinned.
+        traffic = [dict(revision=p, percent=100, type=TYPE),
+                   dict(revision=target, tag=TAG, type=TYPE)]
+    else:
+        next(x for x in traffic if x.get('tag') == TAG)['revision'] = target
     require(topology(traffic) == (p, target), 'Production traffic changed')
     return {'name': NAME, 'etag': service['etag'], 'traffic': traffic}
 

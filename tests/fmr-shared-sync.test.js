@@ -218,3 +218,39 @@ test("receipt capacity rejects new operations rather than evicting acknowledged 
     code(() => apply(r, [create()]), "SHARED_LIMIT");
     assert.deepEqual(r, before);
 });
+
+test("alias-only edit on surviving address settles a mixed batch without reviving the deleted duplicate", () => {
+    const raw = "10 SWH Ave, Test, OK 00000", alternate = "10 S WH Ave, Test, OK 00000";
+    const canonical = "10 SW H Ave, Test, OK 00000", retiredAddress="10 S W H Ave, Test, OK 00000";
+    const seeded = apply(empty(), [
+        create("retired", {identity:ident(retiredAddress,[raw,alternate])}),
+        create("survivor", {identity:ident(canonical)}),
+    ]);
+    const retired = seeded.receipt.idRemap.retired, survivor = seeded.receipt.idRemap.survivor;
+    let r=apply(seeded.record,[remove(retired)]).record;
+    r=apply(r,[readd(retired,2,1,{identity:ident(retiredAddress,[raw,alternate])})]).record;
+    r=apply(r,[remove(retired,3,2)]).record;
+    const history=structuredClone(r.tombstones);
+    code(()=>apply(r,[edit(survivor,{identity:delta(1,ident(raw,[canonical]))})]),"IDENTITY_CONFLICT");
+    const changes=[edit(survivor,{identity:delta(1,ident(canonical,[raw,alternate]))}),
+        ...[11,12,13].map(n=>create("new-"+n,{identity:ident(n+" Example St")}))];
+    const request=op(r,changes);
+    const result=applyOperation(r,request,ctx);
+    const next=result.record;
+    // A stale alias adoption is not a fresh, observed correction.
+    code(()=>apply(r,changes,3),"STALE_DELETION");
+    assert.deepEqual(next.tombstones,history);
+    assert.deepEqual(next.stops[survivor].identity.value,ident(canonical,[raw,alternate]));
+    assert.deepEqual(next.stops[survivor].pin.value,manual);
+    assert.equal(Object.keys(next.stops).length,4);
+    assert.equal(applyOperation(next,request,ctx).replay,true);
+    code(()=>apply(next,[create("stale",{identity:ident(raw)})],3),"STALE_DELETION");
+    assert.equal(apply(next,[create("fresh",{identity:ident(raw)})]).receipt.idRemap.fresh,survivor);
+    code(()=>apply(next,[readd(retired,4,2,{identity:ident(retiredAddress)})]),"IDENTITY_CONFLICT");
+    const deleted=apply(next,[remove(survivor,5)]).record;
+    assert.deepEqual(Object.fromEntries(Object.entries(deleted.tombstones).filter(([k])=>Object.hasOwn(history,k))),history);
+    code(()=>apply(deleted,[readd(retired,4,2,{identity:ident(retiredAddress)})]),"IDENTITY_CONFLICT");
+    const restored=apply(deleted,[readd(survivor,6,1,{identity:ident(canonical,[raw,alternate])})]).record;
+    assert.equal(restored.stops[survivor].generation,2);
+    assert.deepEqual(restored.tombstones,deleted.tombstones);
+});

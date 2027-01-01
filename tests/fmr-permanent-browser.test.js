@@ -219,3 +219,47 @@ test("quiet library checks never upload a local delta or hydrate an absent share
     assert.equal(library.readManualWork(clean.localStorage).properties.length,1);
     assert.equal(f.calls.filter(c=>c.options.method==="POST").length,0);
 });
+
+test("exact unchanged nonempty library skips merge and delta work only after a fresh verified read",async()=>{
+    const f=fixture(),key=library.MANUAL_WORK_STORAGE_KEY,observed="fmr_manual_work_observed_v1";
+    let local=library.upsertPropertyFromStop(library.emptyLibrary(date),
+        {id:"a",address:"100 Main St, Elk City, OK"},{now:date,idFactory:()=>"property-1"});
+    local=library.upsertRepeatTemplate(local,"property-1",
+        {source:"HNP",expectedPay:"18",recurrenceCount:30,recurrenceUnit:"days",nextDueDate:"2026-12-01"},
+        {now:date,idFactory:()=>"template-1"});
+    const exact=JSON.stringify(local);
+    f.files.manualWork=exact;
+    const owner=libraryOwner(f,local);
+    owner.localStorage.setItem(observed,exact);
+    let merges=0,deltas=0,reads=0,normalizations=0;
+    owner.mergeManualWorkLibraries=(...args)=>{merges++;return library.mergeManualWorkLibraries(...args);};
+    owner.readManualWork=(...args)=>{normalizations++;return library.readManualWork(...args);};
+    owner.root.FMRPermanentRecords={...f.api,
+        read:async(...args)=>{reads++;return f.api.read(...args);},
+        planDelta:(...args)=>{deltas++;return f.api.planDelta(...args);}};
+    assert.equal(JSON.stringify(owner.manualWorkLibrary),exact);
+    assert.equal(owner.localStorage.getItem(key),exact);
+    assert.deepEqual(JSON.parse(JSON.stringify(await owner.syncManualWorkLibrary("Synced",{quiet:true}))),
+        {saved:true,restoredCount:0});
+    assert.deepEqual({reads,merges,deltas,normalizations},{reads:1,merges:0,deltas:0,normalizations:0});
+    assert.equal(owner.persistCount,0);assert.equal(owner.renderCount,0);
+    // Any differing copy, even just formatting, must use the ordinary path.
+    owner.localStorage.setItem(key,JSON.stringify(local,null,2));
+    assert.equal((await owner.syncManualWorkLibrary("Synced",{quiet:true})).saved,true);
+    assert.equal(merges,1);assert.equal(deltas,1);assert.ok(normalizations>0);
+    owner.localStorage.setItem(key,exact);
+    owner.localStorage.setItem(observed,JSON.stringify(local,null,2));
+    assert.equal((await owner.syncManualWorkLibrary("Synced",{quiet:true})).saved,true);
+    assert.equal(merges,2);assert.equal(deltas,2);
+    owner.localStorage.setItem(observed,exact);
+    // Manual refresh is never swallowed by the quiet optimization.
+    assert.equal((await owner.syncManualWorkLibrary("Synced")).saved,true);
+    assert.equal(merges,3);assert.equal(deltas,3);
+    // Newer verified remote content still reaches the local owner.
+    const changed=library.setPropertyArchived(local,"property-1",true,new Date(date.getTime()+1000));
+    f.files.manualWork=JSON.stringify(changed);
+    assert.equal((await owner.syncManualWorkLibrary("Synced",{quiet:true})).saved,true);
+    assert.equal(merges,4);assert.equal(deltas,4);
+    assert.equal(library.readManualWork(owner.localStorage).properties[0].archived,true);
+    assert.equal(f.calls.filter(c=>c.options.method==="POST").length,0);
+});

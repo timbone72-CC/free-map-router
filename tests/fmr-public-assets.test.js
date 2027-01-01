@@ -12,6 +12,10 @@ const { createRequestHandler } = require("../google-route-server.js");
 
 const host = new URL(ORIGINS.candidate).host;
 const root = path.join(__dirname, "..");
+const digestRef = ref => {
+    const file = ref.split("?")[0];
+    return file+"?v="+createHash("sha256").update(fs.readFileSync(path.join(root,file))).digest("hex");
+};
 
 async function fixture(t, candidate = true, origin = ORIGINS.candidate) {
     const host = new URL(origin).host;
@@ -59,14 +63,14 @@ test("candidate serves actual app and versioned assets, with browser OAuth and l
     assert.equal(res.headers["x-content-type-options"], "nosniff");
     assert.match(res.body, /id="settingsForm"/);
     assert.match(res.body, /id="fmrConnectionPanel"/);
-    assert.match(res.body, /data-fmr-src="fmr-connection-ui.js\?v=1.4.1"/);
+    assert.ok(res.body.includes('data-fmr-src="'+digestRef("fmr-connection-ui.js")+'"'));
     assert.match(res.body, /<main hidden inert/);
-    assert.match(res.body, /<script src="fmr-startup.js\?v=1.1.2"><\/script>/);
+    assert.ok(res.body.includes('<script src="'+digestRef("fmr-startup.js")+'"></script>'));
     const oldIndex = fs.readFileSync(path.join(root, "index.html"), "utf8");
     const ordered = [...oldIndex.matchAll(/<script src="([^"]+)"\s*><\/script>/g)].map(m => m[1]);
     const candidate = [...res.body.matchAll(/<script type="application\/json" data-fmr-src="([^"]+)"><\/script>/g)].map(m => m[1]);
-    assert.deepEqual(candidate, [...ordered, "fmr-connection-ui.js?v=1.4.1"]);
-    assert.deepEqual([...res.body.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]), ["fmr-startup.js?v=1.1.2"]);
+    assert.deepEqual(candidate, [...ordered, "fmr-connection-ui.js"].map(digestRef));
+    assert.deepEqual([...res.body.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]), [digestRef("fmr-startup.js")]);
     assert.doesNotMatch(oldIndex, /fmrStartupPanel|data-fmr-src/);
     assert.match(oldIndex, /id="deviceRecoveryFile"/);
     assert.doesNotMatch(oldIndex, /id="deviceRecoveryFile"[^>]*checked/);
@@ -158,7 +162,15 @@ test("unified worker manifest exactly matches the rendered shell and public vers
             const response = await f.request(entry.path);
             assert.equal(response.status, 200, entry.path);
             assert.equal(createHash("sha256").update(response.body).digest("hex"), entry.digest, entry.path);
+            if (/\.(?:js|css)\?/.test(entry.path))
+                assert.equal(entry.path.split("?")[1],"v="+entry.digest);
         }
+        const appRef = digestRef("app.js");
+        assert.equal((await f.request("/"+appRef)).status,200);
+        const wrong = appRef.replace(/.$/,appRef.endsWith("0")?"1":"0");
+        assert.equal((await f.request("/"+wrong)).status,404);
+        assert.equal((await f.request("/"+wrong,{method:"HEAD"})).body,"");
+        assert.equal((await f.request("/app.js?v=3.36.29")).status,200);
         assert.equal((await f.request("/fmr-offline-worker.js?file=other")).status, 400);
         const other = origin === ORIGINS.candidate ? ORIGINS.production : ORIGINS.candidate;
         assert.equal((await f.request("/fmr-offline-worker.js", { headers: { host: new URL(other).host } })).status, 403);

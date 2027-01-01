@@ -57,6 +57,19 @@
         return aliases;
     }
 
+    // Keep every deletion receipt; only the latest deletion of an exact
+    // key is its historical claim for a fresh operation.
+    function latestAddressTombstones(record) {
+        const latest = new Map();
+        for (const tomb of Object.values(record.tombstones)) {
+            for (const key of tomb.addressKeys) {
+                const prior = latest.get(key);
+                if (!prior || prior.deletedRevision < tomb.deletedRevision) latest.set(key, tomb);
+            }
+        }
+        return latest;
+    }
+
     function finiteCoordinate(value, min, max) {
         if (value === null || value === undefined || text(value) === "") {
             return null;
@@ -359,6 +372,7 @@
         applyStopEdit,
         normalizeAddress,
         normalizeAddressAliases,
+        latestAddressTombstones,
         normalizeSource,
         addressKey,
         normalizeCoordinates,

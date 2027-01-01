@@ -35,7 +35,7 @@
             if(!s)return;
             // These facts have additional device-local owners. Until their
             // projection is implemented, refuse, never strip them.
-            check(s.schedule===null&&!s.fieldStart&&(allowWork||
+            check(s.schedule===null&&(!s.fieldStart||allowWork)&&(allowWork||
                 Object.keys(s.gigIdsByStopId).length===0&&s.gigManagedStopIds.length===0),"ROUTE_DEVICE_FEATURE_REVIEW");
             for(const k of s.routeIds)ids.add(k);
         };

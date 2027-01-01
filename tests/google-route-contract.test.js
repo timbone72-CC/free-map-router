@@ -243,3 +243,24 @@ test("applying a valid order keeps the original stop objects unchanged", () => {
     assert.equal(ordered[2], stops[1]);
     assert.deepEqual(stops, before);
 });
+
+test("bulk insertion accepts only distinct trailing new stops and keeps the original chain", () => {
+    const stops = [...sampleStops(), { id: "job-d", address: "Address D" },
+        { id: "job-e", address: "Address E" }];
+    const input = { requestId: "bulk", home: { latitude: 35, longitude: -99 }, stops };
+    const request = buildBackendRequest({ ...input, insertion: { newStopIds: ["job-d", "job-e"] } });
+    assert.deepEqual(request.insertion, { newStopIds: ["job-d", "job-e"] });
+    const response = { requestId: "bulk", orderedStopIds: ["job-d", "job-a", "job-b", "job-e", "job-c"] };
+    assert.deepEqual(validateBackendResponse(request, response).orderedStopIds, response.orderedStopIds);
+    for (const orderedStopIds of [
+        ["job-d", "job-b", "job-a", "job-e", "job-c"],
+        ["job-d", "job-a", "job-b", "job-d", "job-c"],
+        ["job-d", "job-a", "job-b", "job-c"],
+    ]) assert.throws(() => validateBackendResponse(request, { ...response, orderedStopIds }), RouteContractError);
+    for (const insertion of [
+        { newStopIds: ["job-d", "job-d"] }, { newStopIds: ["job-a", "job-e"] },
+        { newStopIds: ["job-e", "job-d"] }, { newStopIds: ["job-e"] },
+        { newStopId: "job-e", newStopIds: ["job-d", "job-e"] },
+        { newStopIds: stops.map(stop => stop.id) },
+    ]) assert.throws(() => buildBackendRequest({ ...input, insertion }), RouteContractError);
+});
