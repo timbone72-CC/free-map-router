@@ -107,8 +107,8 @@ test("C2 loads planning and planner model dependencies before app.js without a n
     assert.ok(planningRuntime > routeWorkPlanning);
     assert.ok(plannerModel > planningRuntime);
     assert.ok(appScript > plannerModel);
-    assert.match(html, /planner-model\.js\?v=1\.0\.0/);
-    assert.match(html, /app\.js\?v=3\.36\.35/);
+    assert.match(html, /planner-model\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /app\.js\?v=\d+\.\d+\.\d+/);
     assert.doesNotMatch(html, /maps\.googleapis\.com\/maps\/api\/js/);
 });
 

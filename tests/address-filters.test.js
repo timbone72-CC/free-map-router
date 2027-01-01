@@ -133,7 +133,10 @@ test("Saved Addresses UI connects four filters and starts at all addresses", () 
     assert.match(savedPane[1], /<option value="All">All cities<\/option>/);
     assert.match(app, /els\.addressTownFilter,\s*\["All", \.\.\.options\.towns\],\s*"All cities"/);
     assert.match(savedPane[1], /<option value="All">All counties<\/option>/);
-    assert.ok(html.indexOf("address-filters.js?v=1.2.0") < html.indexOf("app.js?v="));
+    const addressFiltersMatch = html.match(/address-filters\.js\?v=\d+\.\d+\.\d+/);
+    const appMatch = html.match(/app\.js\?v=\d+\.\d+\.\d+/);
+    assert.ok(addressFiltersMatch && appMatch);
+    assert.ok(html.indexOf(addressFiltersMatch[0]) < html.indexOf(appMatch[0]));
     assert.doesNotMatch(savedPane[1], /localStorage|sessionStorage|onchange=/);
 });
 

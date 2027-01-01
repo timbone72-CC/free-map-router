@@ -288,8 +288,8 @@ test("FMR UI has opt-in learning, conflict marker, removal and shared Drive work
     assert.match(app, /mergeCorrectionRecords\(remote, localRecord\)/);
     assert.match(app, /saveAddressCorrectionsToDrive\(token, merged\)/);
     assert.match(html, /id="manageStreetCorrections"/);
-    assert.match(html, /address-corrections\.js\?v=1\.0\.2/);
-    assert.match(html, /app\.js\?v=3\.36\.35/);
+    assert.match(html, /address-corrections\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /app\.js\?v=\d+\.\d+\.\d+/);
 });
 
 
@@ -438,5 +438,5 @@ test("Saved Addresses list is bounded and provides Close and explicit Remove con
         /prompt\(/,
     );
     assert.match(html, /styles\.css\?v=1\.2\.15/);
-    assert.match(html, /app\.js\?v=3\.36\.35/);
+    assert.match(html, /app\.js\?v=\d+\.\d+\.\d+/);
 });

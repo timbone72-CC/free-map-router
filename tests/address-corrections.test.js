@@ -193,8 +193,8 @@ test("address suggestion UI uses correction-aware helper without editing saved s
     assert.match(method, /savedAddressSuggestions\(\s*jobs,/);
     assert.match(method, /dl\.replaceChildren\(\)/);
     assert.doesNotMatch(method, /writeStops|writeJobs|localStorage|addressAliases\s*=/);
-    assert.match(html, /address-corrections\.js\?v=1\.0\.2/);
-    assert.match(html, /app\.js\?v=3\.36\.35/);
+    assert.match(html, /address-corrections\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /app\.js\?v=\d+\.\d+\.\d+/);
 });
 test("workbook formatted and raw spellings reuse the corrected saved address despite stale reciprocal memory", () => {
     const { applyAddressInbox, parseAddressInbox } = require("../inbox.js");

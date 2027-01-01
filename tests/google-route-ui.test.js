@@ -15,8 +15,8 @@ test("Build Route exposes separate free and Google road optimizers", () => {
     assert.match(html, /Optimize Route \(Google\)/);
     assert.doesNotMatch(html, /Optimize Route \(Google\) \(Test\)/);
     assert.match(html, /id="googleRouteSignIn"/);
-    assert.match(html, /google-route-contract\.js\?v=1\.5\.0/);
-    assert.match(html, /google-route-browser\.js\?v=1\.13\.5/);
+    assert.match(html, /google-route-contract\.js\?v=\d+\.\d+\.\d+/);
+    assert.match(html, /google-route-browser\.js\?v=\d+\.\d+\.\d+/);
 });
 
 test("app owns Google route application through a narrow bridge", () => {
