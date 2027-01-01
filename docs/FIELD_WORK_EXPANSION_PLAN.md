@@ -478,11 +478,11 @@ Existing capabilities to preserve, not rebuild: Replan Remaining From Here, Opti
 | --- | --- |
 | 4A — Pause and resume | Interrupt an unfinished driving route, retain position in the work sequence, both usable route orders and exact completion, and resume the remaining work later, including after closing and reopening FRN. Reuse the current route/Day/navigation owners. Determine the smallest pause/resume design from current code and contracts before editing; no continuous GPS or assumption that FRN controls external navigation. |
 | 4B — New work and route changes | Stage new work without silently replacing or reshuffling the active plan. Operator can choose to insert into the current route, assign to another Day, or leave unplanned. Reuse existing pending workbook route, Optimize New Stop Only, Replan Remaining From Here and Day planning where compatible; preserve exact Order IDs, Gig IDs, both route versions and started/completed/printed/locked work. Keep deliberate Start New Route behavior and workbook ownership intact. Establish exact placement semantics before implementation; no automatic paid optimization. |
-| 4C — Recovery and field acceptance | Verify affected pause/resume, placement, replan preview/Cancel/Apply, navigation, completion, reopen and approved-device continuation using realistic workflows. Verify existing rolling backup and recovery independently of live synchronization; review legacy clear/backup coupling separately and do not change Clear Route semantics without approved reconciliation. Preserve one current rolling backup and exact multi-day work identities. Credit existing evidence; do not repeat unrelated accepted checks. |
+| 4C — Recovery and field acceptance | Verify affected ordinary route continuation, placement, replan preview/Cancel/Apply, navigation, completion, reopen and approved-device continuation using realistic workflows. Verify existing rolling backup and recovery independently of live synchronization; review legacy clear/backup coupling separately and do not change Clear Route semantics without approved reconciliation. Preserve one current rolling backup and exact multi-day work identities. Credit existing evidence; do not repeat unrelated accepted checks. |
 
 **Finish line — all applicable outcomes evidenced in normal field use:**
 
-- [ ] Pause an unfinished route and resume it later.
+- [ ] Resume unfinished work naturally when returning to FRN; the explicit Pause Navigation control is not required for this outcome. Dedicated button acceptance is [deferred to cleanup](#deferred-cleanup).
 - [ ] Close and reopen FRN without losing progress.
 - [ ] Receive new jobs without automatically replacing the active route.
 - [ ] Insert new work or assign it to another Day, with the choice to leave it unplanned.
@@ -567,6 +567,12 @@ The following are deliberately **not** locked into the first route-planner imple
 - a new top-level page merely for planner controls.
 
 Deferring these items does not mean they are forgotten. The audit remains the evidence record for revisiting them when real use justifies the added complexity.
+
+### Deferred Cleanup
+
+- **Pause Navigation / Resume (Package 4A, PR #321).** Owner direction, December 10, 2026 Central: “put it in a cleanup section. i can ignore it.” Leave the optional control in the app; it is not required to stop work and return later using existing route persistence. PR #321 implemented the control and [candidate activation evidence](https://github.com/timbone72-CC/free-map-router/pull/321#issuecomment-7608464978) records a healthy deployment, not dedicated button acceptance. Defer dedicated button acceptance and any removal decision until separately authorized cleanup. Preserve ordinary route order, completion, reopening, navigation and approved-device continuation/recovery; their applicable outstanding acceptance checks remain in force. See the [archived December 24 checkpoint](2026-12-31_FIELD_WORK_EXPANSION_PLAN_ARCHIVE.md#historical-checkpoint--2026-12-24-central-canonical-production-and-remaining-route-focused-work) for later 4A reconciliation. No new pause system, feature removal or runtime work is authorized.
+
+**Change record:** Level 1 roadmap-only reconciliation of PR #323; owner authorized resolving its outstanding documentation. Baseline `2b6a6062dde0d63f988226881408a55a1822afbd`. Preserve later roadmap decisions, historical evidence, outstanding acceptance and the five existing deferments. No workbook/router integration impact. No runtime, tests, data, permissions, workflow or deployment changes. Diff/contract review and existing required PR checks; no local runtime tests. Rollback by protected revert of this documentation change.
 
 ### Phase 3 — HNP Work-Order View and Field Photo Evidence
 
