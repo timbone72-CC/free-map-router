@@ -34,12 +34,16 @@ function select(value = "") {
     return e;
 }
 
-function setup({ shared = false, reject = false, deleted = false, approveReadd = true, wrongSlot = false, ineligible = false } = {}) {
+function setup({ shared = false, reject = false, deleted = false, approveReadd = true, wrongSlot = false, ineligible = false, ambiguous = false } = {}) {
     const data = new Map();
     const storage = { getItem: k => data.get(k) ?? null, setItem: (k,v) => data.set(k,v) };
     const originalJobs = contract.writeStops(storage, [
         { id: "first", address: "111 First St, Elk City, OK", addressAliases: ["111 Old First St, Elk City, OK"] },
-        { id: "second", address: "222 Second St, Elk City, OK" }
+        { id: "second", address: "222 Second St, Elk City, OK" },
+        { id: "saved", address: "333 Saved St, Elk City, OK", addressAliases: ["333 Old Saved St, Elk City, OK"],
+            latitude: 35.4, longitude: -99.4, pinStatus: "manual", label: "Saved property", notes: "Keep this" },
+        ...(ambiguous ? [{ id: "other", address: "334 Other St, Elk City, OK",
+            addressAliases: ["333 Old Saved St, Elk City, OK"] }] : [])
     ]);
     const originalHistory = history.writeRouteHistory(storage, history.normalizeRouteHistory({
         version: 5,
@@ -69,7 +73,7 @@ function setup({ shared = false, reject = false, deleted = false, approveReadd =
         routeHistory: originalHistory, routeIds: ["first","second"], activeRouteSlot: wrongSlot ? "basic" : "google",
         routeOrderSendPromise: null, googleInsertionBusy: false, pendingAddressDeletion: null,
         routeProjectionBusyReason: () => null, FMRAddressFilters: filters,
-        FMRRouteHistory: ineligible ? {...history, canInsertSavedStop: () => false} : history,
+        FMRRouteHistory: ineligible ? {...history, googleInsertionDecision: () => ({kind:"blocked", message:"This saved address is not available for insertion."})} : history,
         normalizeAddress: contract.normalizeAddress, addressKey: contract.addressKey,
         normalizeStop: contract.normalizeStop, toNumberOrNull: v => v === "" ? null : Number(v),
         uid: () => "new-stop", readRouteHistory: history.readRouteHistory,
@@ -110,16 +114,18 @@ function setup({ shared = false, reject = false, deleted = false, approveReadd =
 
 test("one existing address editor is hosted by a native route dialog, not a second form", () => {
     assert.equal(html.split('id="jobForm"').length - 1, 1);
-    assert.match(html, /id="manualRouteNewAddress"[^>]*>Add New Address/);
+    assert.match(html, /id="manualRouteNewAddress"[^>]*>Use Entered Address/);
     assert.match(html, /<dialog id="manualRouteAddressDialog"/);
     assert.match(html, /id="manualRouteAddressFormHost"/);
     assert.match(html, /Saving alone does not change your route/);
 });
 test("route dialog reuses the editor; cancel returns it without saving or changing the plan", () => {
-    const h=setup(); h.open();
+    const h=setup();
+    h.e.googleInsertStopSearch.value="999 New St, Elk City, OK";
+    h.open();
     assert.equal(h.dialog.open,true);
     assert.equal(h.form.parentElement,h.e.manualRouteAddressFormHost);
-    h.e.address.value="999 New St, Elk City, OK";
+    assert.equal(h.e.address.value,"999 New St, Elk City, OK");
     h.cancel();
     assert.equal(h.dialog.open,false);
     assert.equal(h.form.parentElement,h.originalParent);
@@ -151,15 +157,61 @@ test("local and shared saves select only the exact new eligible address and neve
         h.unchanged();
     }
 });
-test("duplicate or alias entry and failed shared save keep the dialog open without route writes", async () => {
-    for (const address of ["111 First St, Elk City, OK","111 Old First St, Elk City, OK"]) {
-        const h=setup(); h.open(); h.e.address.value=address; await h.submit();
-        assert.equal(h.dialog.open,true); assert.deepEqual(h.saves,[]);
-        assert.match(h.alerts[0],/already saved/); h.unchanged();
+test("exact saved address or alias selects the existing ID without saving, geocoding or route changes", () => {
+    for (const address of ["333 Saved St, Elk City, OK", "333 OLD SAVED ST, Elk City, OK"]) {
+        const h=setup({shared:true});
+        const before=h.stored();
+        h.e.googleInsertStopSearch.value=address;
+        h.open();
+        assert.equal(h.dialog.open,false);
+        assert.equal(h.e.googleInsertStopChoice.value,"saved");
+        assert.deepEqual(h.changes,["saved"]);
+        assert.deepEqual(h.saves,[]);
+        assert.deepEqual(h.stored(),before);
+        assert.match(h.e.manualRouteInsertionStatus.textContent,/Saved address selected/);
+        h.unchanged();
     }
-    const h=setup({shared:true,reject:true}); h.open(); h.e.address.value="999 New St, Elk City, OK";
-    await h.submit(); assert.equal(h.dialog.open,true); assert.equal(h.e.address.value,"999 New St, Elk City, OK");
-    assert.match(h.alerts[0],/Shared save rejected/); assert.deepEqual(h.changes,[]); h.unchanged();
+});
+test("already routed or otherwise unavailable saved matches are not recreated", () => {
+    for (const [address, ineligible] of [["111 First St, Elk City, OK",false],["333 Saved St, Elk City, OK",true]]) {
+        const h=setup({ineligible});
+        h.e.googleInsertStopSearch.value=address;
+        h.open();
+        assert.equal(h.dialog.open,false);
+        assert.equal(h.e.googleInsertStopChoice.value,"");
+        assert.deepEqual(h.saves,[]); assert.deepEqual(h.changes,[]);
+        assert.match(h.e.manualRouteInsertionStatus.textContent,/already on the Google Route|not available/);
+        h.unchanged();
+    }
+});
+test("ambiguous alias shows saved candidates without automatically selecting one", () => {
+    const h=setup({ambiguous:true});
+    h.e.googleInsertStopSearch.value="333 Old Saved St, Elk City, OK";
+    h.open();
+    assert.equal(h.dialog.open,false);
+    assert.deepEqual(h.e.googleInsertStopChoice.options.map(o=>o.value),["","saved","other"]);
+    assert.equal(h.e.googleInsertStopChoice.value,"");
+    assert.deepEqual(h.saves,[]);
+    assert.match(h.e.manualRouteInsertionStatus.textContent,/More than one/);
+    h.unchanged();
+});
+test("a recognized address entered in the existing editor reuses the saved record; unsaved details require consent", async () => {
+    const h=setup({shared:true}); h.open(); h.e.address.value="333 Old Saved St, Elk City, OK";
+    await h.submit();
+    assert.equal(h.dialog.open,false);
+    assert.equal(h.e.googleInsertStopChoice.value,"saved");
+    assert.deepEqual(h.saves,[]); h.unchanged();
+
+    const draft=setup({approveReadd:false}); draft.open();
+    draft.e.address.value="333 Saved St, Elk City, OK"; draft.e.notes.value="New draft";
+    await draft.submit();
+    assert.equal(draft.dialog.open,true);
+    assert.equal(draft.e.notes.value,"New draft");
+    assert.deepEqual(draft.saves,[]); draft.unchanged();
+
+    const failed=setup({shared:true,reject:true}); failed.open(); failed.e.address.value="999 New St, Elk City, OK";
+    await failed.submit(); assert.equal(failed.dialog.open,true); assert.equal(failed.e.address.value,"999 New St, Elk City, OK");
+    assert.match(failed.alerts[0],/Shared save rejected/); assert.deepEqual(failed.changes,[]); failed.unchanged();
 });
 test("existing explicit re-add confirmation and eligibility checks remain authoritative", async () => {
     const denied=setup({shared:true,deleted:true,approveReadd:false}); denied.open();

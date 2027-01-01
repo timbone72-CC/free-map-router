@@ -395,8 +395,14 @@ test("2I-C Build Route controls are bounded, load before app.js, and contain no 
     ]) {
         assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1);
     }
-    assert.ok(html.indexOf("route-plan-days.js?v=1.0.0") < html.indexOf("route-history.js?v=7.2.4"));
-    assert.ok(html.indexOf("route-plan-controls.js?v=1.0.2") < html.indexOf("app.js?v=3.36.35"));
+    const routePlanDaysMatch = html.match(/route-plan-days\.js\?v=\d+\.\d+\.\d+/);
+    const routeHistoryMatch = html.match(/route-history\.js\?v=\d+\.\d+\.\d+/);
+    const routePlanControlsMatch = html.match(/route-plan-controls\.js\?v=\d+\.\d+\.\d+/);
+    const appMatch = html.match(/app\.js\?v=\d+\.\d+\.\d+/);
+    assert.ok(routePlanDaysMatch && routeHistoryMatch);
+    assert.ok(html.indexOf(routePlanDaysMatch[0]) < html.indexOf(routeHistoryMatch[0]));
+    assert.ok(routePlanControlsMatch && appMatch);
+    assert.ok(html.indexOf(routePlanControlsMatch[0]) < html.indexOf(appMatch[0]));
     assert.doesNotMatch(controls, /fetch\s*\(/);
     assert.doesNotMatch(controls, /FMRGoogleRouteBrowser/);
     assert.doesNotMatch(pure, /fetch\s*\(/);
