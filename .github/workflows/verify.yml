@@ -24,6 +24,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_FORCED: ${{ github.event.forced }}
         shell: bash
         run: |
           set -euo pipefail
@@ -65,32 +66,144 @@ jobs:
                       return False
               return True
 
+          def verified_merge():
+              # A push is redundant only when GitHub proves an ordinary PR merge
+              # with the same tree and successful, full pre-merge checks.
+              # Public read-only API evidence; no token or extra permissions.
+              repo = 'timbone72-CC/free-map-router'
+              if (os.environ.get('GITHUB_EVENT_NAME') != 'push' or
+                  os.environ.get('GITHUB_REF') != 'refs/heads/main' or
+                  os.environ.get('GITHUB_REPOSITORY') != repo or
+                  os.environ.get('PUSH_FORCED') != 'false'):
+                  return False
+              import json, urllib.request
+              def api(path):
+                  request = urllib.request.Request(
+                      'https://api.github.com/repos/' + repo + '/' + path,
+                      headers={'Accept': 'application/vnd.github+json',
+                               'User-Agent': 'frn-verify-existing-merge'})
+                  with urllib.request.urlopen(request, timeout=8) as response:
+                      return json.load(response)
+
+              head = git('rev-parse', 'HEAD').strip().decode()
+              before = os.environ.get('PUSH_BEFORE', '')
+              if head != os.environ.get('GITHUB_SHA') or not re.fullmatch(r'[0-9a-f]{40}', before):
+                  return False
+              parents = git('show', '-s', '--format=%P', head).decode().split()
+              if not parents or parents[0] != before or len(parents) > 2:
+                  return False
+              prs = api('commits/' + head + '/pulls?per_page=100')
+              matches = [p for p in prs if p.get('merge_commit_sha') == head and
+                         p.get('merged_at') and p.get('state') == 'closed' and
+                         p['base']['ref'] == 'main' and p['base']['sha'] == before and
+                         p['base']['repo']['full_name'] == repo and
+                         p['head']['repo']['full_name'] == repo]
+              if len(prs) >= 100 or len(matches) != 1:
+                  return False
+              pr = matches[0]
+              tested = pr['head']['sha']
+              merged_at = pr['merged_at']
+              if (not re.fullmatch(r'[0-9a-f]{40}', tested) or tested == head or
+                  (len(parents) == 2 and parents[1] != tested)):
+                  return False
+              tree = api('git/commits/' + tested)
+              if (tree['sha'] != tested or tree['tree']['sha'] !=
+                  git('show', '-s', '--format=%T', head).decode().strip()):
+                  return False
+
+              checks = api('commits/' + tested + '/check-runs?filter=latest&per_page=100')
+              verify = [c for c in checks['check_runs'] if c['name'] == 'verify']
+              if checks['total_count'] != len(checks['check_runs']) or len(verify) != 1:
+                  return False
+              check = verify[0]
+              detail = re.fullmatch(
+                  r'https://github\.com/' + repo +
+                  r'/actions/runs/([0-9]+)/job/([0-9]+)', check['details_url'])
+              if (not detail or int(detail[2]) != check['id'] or
+                  check['head_sha'] != tested or check['app']['id'] != 15368 or
+                  check['app']['slug'] != 'github-actions' or
+                  check['status'] != 'completed' or check['conclusion'] != 'success' or
+                  not check['started_at'] <= check['completed_at'] <= merged_at):
+                  return False
+              run = api('actions/runs/' + detail[1])
+              if (run['id'] != int(detail[1]) or run['workflow_id'] != 324498563 or
+                  run['path'] != '.github/workflows/verify.yml' or
+                  run['head_sha'] != tested or run['event'] != 'pull_request' or
+                  run['repository']['full_name'] != repo or
+                  run['head_repository']['full_name'] != repo or
+                  run['check_suite_id'] != check['check_suite']['id'] or
+                  run['status'] != 'completed' or run['conclusion'] != 'success' or
+                  not run['created_at'] <= check['started_at'] <= check['completed_at']
+                      <= run['updated_at'] <= merged_at):
+                  return False
+              jobs = api('actions/runs/' + detail[1] + '/jobs?filter=latest&per_page=100')
+              if jobs['total_count'] != 1 or len(jobs['jobs']) != 1:
+                  return False
+              job = jobs['jobs'][0]
+              if (job['id'] != check['id'] or job['head_sha'] != tested or
+                  job['run_id'] != run['id'] or job['name'] != 'verify' or
+                  job['status'] != 'completed' or job['conclusion'] != 'success'):
+                  return False
+              for name in ('Check out repository', 'Classify exact checked-out changes',
+                           'Install locked dependencies', 'Run complete regression suite',
+                           'Check first-party JavaScript syntax'):
+                  steps = [s for s in job['steps'] if s['name'] == name]
+                  if len(steps) != 1 or steps[0]['conclusion'] != 'success':
+                      return False
+
+              current = api('commits/' + tested + '/status?per_page=100')
+              statuses = [s for s in current['statuses']
+                          if s['context'] == 'frn/feature-preservation']
+              if (current['sha'] != tested or current['total_count'] != len(current['statuses'])
+                  or len(statuses) != 1 or statuses[0]['state'] != 'success'):
+                  return False
+              status = statuses[0]
+              records = api('commits/' + tested + '/statuses?per_page=100')
+              matches = [s for s in records if s['id'] == status['id']]
+              if len(records) >= 100 or len(matches) != 1:
+                  return False
+              proof = matches[0]
+              return (all(proof[k] == status[k] for k in
+                          ('context', 'state', 'created_at', 'updated_at')) and
+                      proof['creator']['login'] == 'frn-preservation-verifier[bot]' and
+                      proof['creator']['id'] == 364872243 and
+                      run['created_at'] <= proof['created_at'] <= proof['updated_at'] <= merged_at)
+
           try:
               documentation = docs_only()
           except (OSError, ValueError, subprocess.CalledProcessError):
               documentation = False
+          reuse = False
+          if not documentation:
+              try:
+                  reuse = verified_merge()
+              except Exception:
+                  # Missing, inaccessible, malformed or stale evidence never skips tests.
+                  reuse = False
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               print('docs_only=' + str(documentation).lower(), file=output)
+              print('verified_merge=' + str(reuse).lower(), file=output)
           print('Documentation-only changes; retain independent review.' if documentation
+                else 'Reusing successful exact-tree pre-merge verification.' if reuse
                 else 'Full verification required.')
           PY
 
       - name: Set up Node.js
-        if: steps.scope.outputs.docs_only != 'true'
+        if: steps.scope.outputs.docs_only != 'true' && steps.scope.outputs.verified_merge != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Install locked dependencies
-        if: steps.scope.outputs.docs_only != 'true'
+        if: steps.scope.outputs.docs_only != 'true' && steps.scope.outputs.verified_merge != 'true'
         run: npm ci --ignore-scripts --engine-strict
 
       - name: Run complete regression suite
-        if: steps.scope.outputs.docs_only != 'true'
+        if: steps.scope.outputs.docs_only != 'true' && steps.scope.outputs.verified_merge != 'true'
         run: npm test
 
       - name: Check first-party JavaScript syntax
-        if: steps.scope.outputs.docs_only != 'true'
+        if: steps.scope.outputs.docs_only != 'true' && steps.scope.outputs.verified_merge != 'true'
         shell: bash
         run: |
           set -euo pipefail
